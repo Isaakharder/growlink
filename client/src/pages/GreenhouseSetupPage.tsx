@@ -1,6 +1,13 @@
 import { FormEvent, useEffect, useMemo, useState } from "react";
 import { apiFetch } from "../lib/api";
 import { ModalOverlay } from "../components/ModalOverlay";
+import {
+  blockingReason,
+  needsReview,
+  SectionPlan,
+  SectionSaveDecision,
+  SectionSaveReview
+} from "../components/greenhouse/SectionSaveReview";
 
 type GroupType = "phase" | "zone" | "color";
 type StatusType = "active" | "inactive";
@@ -42,6 +49,8 @@ type GreenhouseRow = {
   stems_per_plant: number;
   width_meters: number | null;
   length_meters: number | null;
+  // Values corrected on this row itself; a section save keeps them.
+  overridden_fields?: string[];
   created_at: string;
   updated_at: string;
 };
@@ -312,6 +321,9 @@ export function GreenhouseSetupPage() {
   const [assignmentModalOpen, setAssignmentModalOpen] = useState(false);
   const [editingGroupId, setEditingGroupId] = useState<string | null>(null);
   const [editingRowSectionId, setEditingRowSectionId] = useState<string | null>(null);
+  // Review step before a section save that touches existing rows.
+  const [sectionReview, setSectionReview] = useState<{ plan: SectionPlan; payload: Record<string, unknown> } | null>(null);
+  const [sectionReviewError, setSectionReviewError] = useState<string | null>(null);
   const [editingAssignmentId, setEditingAssignmentId] = useState<string | null>(null);
 
   const [groupForm, setGroupForm] = useState<GroupFormState>(INITIAL_GROUP_FORM);
@@ -955,28 +967,81 @@ export function GreenhouseSetupPage() {
     setSaving(true);
 
     try {
-      const method = editingRowSectionId ? "PUT" : "POST";
-      const url = editingRowSectionId
-        ? `${ROW_SECTIONS_URL}/${editingRowSectionId}`
-        : ROW_SECTIONS_URL;
-
-      const response = await apiFetch(url, {
-        method,
-        body: JSON.stringify(payload)
-      });
-
-      if (!response.ok) {
-        throw new Error("Failed to save row section");
+      // Preview first: a section save never silently changes existing rows.
+      const previewUrl = editingRowSectionId
+        ? `${ROW_SECTIONS_URL}/${editingRowSectionId}/preview`
+        : `${ROW_SECTIONS_URL}/preview`;
+      const previewResponse = await apiFetch(previewUrl, { method: "POST", body: JSON.stringify(payload) });
+      if (!previewResponse.ok) {
+        throw new Error(await responseMessage(previewResponse, "Failed to check row section"));
       }
-
-      closeRowSectionModal();
-      await fetchSetup();
+      const { plan } = (await previewResponse.json()) as { plan: SectionPlan };
+      const blocked = blockingReason(plan);
+      if (blocked) {
+        throw new Error(blocked);
+      }
+      if (needsReview(plan)) {
+        setSectionReviewError(null);
+        setSectionReview({ plan, payload });
+        return;
+      }
+      await applyRowSection(payload, null);
     } catch (submitError) {
       setError(
         submitError instanceof Error
           ? submitError.message
           : "Failed to save row section"
       );
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function responseMessage(response: Response, fallback: string) {
+    try {
+      const body = (await response.json()) as { message?: string };
+      return body.message ?? fallback;
+    } catch {
+      return fallback;
+    }
+  }
+
+  // Saves the section with the reviewed decision (null = nothing to confirm).
+  async function applyRowSection(payload: Record<string, unknown>, decision: SectionSaveDecision | null) {
+    const method = editingRowSectionId ? "PUT" : "POST";
+    const url = editingRowSectionId ? `${ROW_SECTIONS_URL}/${editingRowSectionId}` : ROW_SECTIONS_URL;
+    const response = await apiFetch(url, {
+      method,
+      body: JSON.stringify({
+        ...payload,
+        ...(decision ?? { confirm: { rows_to_remove: 0, valve_links_removed: 0, corrected_rows_overwritten: 0 } })
+      })
+    });
+    if (response.status === 409) {
+      const body = (await response.json()) as { code?: string; message?: string; plan?: SectionPlan };
+      // The rows changed since the preview: show the new plan and ask again.
+      if (body.code === "confirmation_required" && body.plan) {
+        setSectionReview({ plan: body.plan, payload });
+        throw new Error("The rows changed since you reviewed them. Check the updated summary and save again.");
+      }
+      throw new Error(body.message ?? "Failed to save row section");
+    }
+    if (!response.ok) {
+      throw new Error(await responseMessage(response, "Failed to save row section"));
+    }
+    setSectionReview(null);
+    closeRowSectionModal();
+    await fetchSetup();
+  }
+
+  async function confirmSectionReview(decision: SectionSaveDecision) {
+    if (!sectionReview) return;
+    setSaving(true);
+    setSectionReviewError(null);
+    try {
+      await applyRowSection(sectionReview.payload, decision);
+    } catch (reviewError) {
+      setSectionReviewError(reviewError instanceof Error ? reviewError.message : "Failed to save row section");
     } finally {
       setSaving(false);
     }
@@ -1748,7 +1813,19 @@ export function GreenhouseSetupPage() {
 
                       return (
                         <tr key={row.id}>
-                          <td>{row.row_number}</td>
+                          <td>
+                            {row.row_number}
+                            {row.overridden_fields && row.overridden_fields.length > 0 ? (
+                              <span
+                                className="row-corrected-badge"
+                                title={`Corrected on this row: ${row.overridden_fields
+                                  .map((f) => f.replace("_meters", "").replace(/_/g, " "))
+                                  .join(", ")}. Section saves keep these values.`}
+                              >
+                                Corrected
+                              </span>
+                            ) : null}
+                          </td>
                           <td>
                             {editRowsMode ? (
                               <input
@@ -1991,6 +2068,17 @@ export function GreenhouseSetupPage() {
               </div>
             </form>
         </ModalOverlay>
+      ) : null}
+
+      {sectionReview ? (
+        <SectionSaveReview
+          key={JSON.stringify(sectionReview.plan)}
+          plan={sectionReview.plan}
+          saving={saving}
+          error={sectionReviewError}
+          onCancel={() => setSectionReview(null)}
+          onConfirm={(decision) => void confirmSectionReview(decision)}
+        />
       ) : null}
 
       {rowSectionModalOpen ? (

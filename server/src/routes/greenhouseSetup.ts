@@ -1,8 +1,15 @@
-import { Router } from "express";
+import { Request, Response, Router } from "express";
 import { supabase } from "../config/supabase";
 import { sendSafeError } from "../utils/safeError";
 import { fetchCsvSizeSettings } from "../utils/csvSizeSettings";
 import { requirePermission, requireAnyPermission } from "../middleware/requirePermission";
+import {
+  mapSafeguardError,
+  parseConfirmation,
+  parseOverwriteCorrections,
+  publicPlan,
+  toSectionRpcPayload
+} from "./greenhouseSectionSafeguards";
 
 type GroupType = "phase" | "zone" | "color";
 type StatusType = "active" | "inactive";
@@ -88,14 +95,6 @@ function parsePattern(value: unknown): RowPattern {
 
 function normalizeRowPattern(value: unknown): RowPattern {
   return value === "all" ? "all" : "every_other";
-}
-
-function toStoredRowPattern(pattern: RowPattern, startRow: number): LegacyRowPattern {
-  if (pattern === "all") {
-    return "all";
-  }
-
-  return startRow % 2 === 0 ? "even" : "odd";
 }
 
 function parseAssignmentPattern(value: unknown): AssignmentPattern {
@@ -247,17 +246,6 @@ function validateVarietyAssignmentPayload(
   };
 }
 
-function generateRowNumbers(startRow: number, endRow: number, pattern: RowPattern) {
-  const rowNumbers: number[] = [];
-  const rowStep = pattern === "every_other" ? 2 : 1;
-
-  for (let rowNumber = startRow; rowNumber <= endRow; rowNumber += rowStep) {
-    rowNumbers.push(rowNumber);
-  }
-
-  return rowNumbers;
-}
-
 async function ensureGroupExists(groupId: string, organizationId: string) {
   const { data, error } = await supabase
     .from("greenhouse_groups")
@@ -313,41 +301,6 @@ async function ensureAssignmentRangeWithinGeneratedRows(
         `Row range ${startRow}-${endRow} is outside the selected group's generated rows`
       );
     }
-  }
-}
-
-async function upsertRowsFromSection(
-  sectionId: string,
-  organizationId: string,
-  payload: GreenhouseRowSectionPayload
-) {
-  const rowNumbers = generateRowNumbers(payload.start_row, payload.end_row, payload.row_pattern);
-
-  if (rowNumbers.length === 0) {
-    return;
-  }
-
-  const now = new Date().toISOString();
-  const rows = rowNumbers.map((rowNumber) => ({
-    organization_id: organizationId,
-    group_id: payload.group_id,
-    section_id: sectionId,
-    row_number: rowNumber,
-    slab_count: payload.slab_count,
-    plants_per_slab: payload.plants_per_slab,
-    stems_per_plant: payload.stems_per_plant,
-    width_meters: payload.width_meters,
-    length_meters: payload.length_meters,
-    updated_at: now
-  }));
-
-  const { error } = await supabase
-    .from("greenhouse_rows")
-    .upsert(rows, { onConflict: "group_id,row_number" });
-
-  if (error) {
-    console.error("Row upsert error:", error);
-    throw new Error("Failed to generate greenhouse rows.");
   }
 }
 
@@ -514,10 +467,24 @@ greenhouseSetupRouter.delete("/greenhouse-groups/:id", canEdit, async (req, res)
 
 // ── Row sections ──────────────────────────────────────────────────────────────
 
-greenhouseSetupRouter.post("/greenhouse-row-sections", canEdit, async (req, res) => {
+// ── Row sections (protected saves, see 0156_greenhouse_row_overrides.sql) ────
+//
+// Every save goes through one database function, in one transaction:
+// rows corrected individually keep their values unless the editor explicitly
+// confirms overwriting them; removing rows (and their valve links) needs the
+// exact counts from the preview; a section can't take over rows owned by
+// another section; rows with yield samples are never removed.
+
+function sendSafeguardError(res: Response, error: { message?: string; details?: string } | null, fallback: string, logContext: string) {
+  const mapped = mapSafeguardError(error);
+  if (mapped) return res.status(mapped.status).json(mapped.body);
+  return sendSafeError(res, 500, fallback, logContext, error ?? new Error("Unknown error"));
+}
+
+// What saving this section (new or existing) would do. Changes nothing.
+async function previewRowSection(req: Request, res: Response, sectionId: string | null) {
   const organizationId = req.organizationId;
   let payload: GreenhouseRowSectionPayload;
-
   try {
     payload = validateRowSectionPayload(req.body);
     await ensureGroupExists(payload.group_id, organizationId);
@@ -525,45 +492,20 @@ greenhouseSetupRouter.post("/greenhouse-row-sections", canEdit, async (req, res)
     const message = error instanceof Error ? error.message : "Invalid request body";
     return res.status(400).json({ message });
   }
-
-  const { data: sectionData, error: sectionError } = await supabase
-    .from("greenhouse_row_sections")
-    .insert({
-      ...payload,
-      row_pattern: toStoredRowPattern(payload.row_pattern, payload.start_row),
-      organization_id: organizationId
-    })
-    .select("*")
-    .single();
-
-  if (sectionError || !sectionData) {
-    console.error("row section save error", sectionError);
-    return sendSafeError(res, 500, "Failed to create row section.", "Greenhouse row section insert error:", sectionError ?? new Error("No data returned"));
-  }
-
-  try {
-    await upsertRowsFromSection((sectionData as { id: string }).id, organizationId, payload);
-  } catch (error) {
-    await supabase
-      .from("greenhouse_row_sections")
-      .delete()
-      .eq("id", (sectionData as { id: string }).id)
-      .eq("organization_id", organizationId);
-
-    return sendSafeError(res, 500, "Failed to generate greenhouse rows.", "Greenhouse row upsert error:", error);
-  }
-
-  return res.status(201).json({
-    ...sectionData,
-    row_pattern: normalizeRowPattern((sectionData as { row_pattern: unknown }).row_pattern)
+  const { data, error } = await supabase.rpc("greenhouse_section_plan", {
+    p_org: organizationId,
+    p_section_id: sectionId,
+    p_payload: toSectionRpcPayload(payload)
   });
-});
+  if (error || !data) {
+    return sendSafeguardError(res, error, "Failed to preview row section.", "Greenhouse row section preview error:");
+  }
+  return res.json({ plan: publicPlan(data as Record<string, unknown>) });
+}
 
-greenhouseSetupRouter.put("/greenhouse-row-sections/:id", canEdit, async (req, res) => {
+async function saveRowSection(req: Request, res: Response, sectionId: string | null) {
   const organizationId = req.organizationId;
-  const id = req.params.id as string;
   let payload: GreenhouseRowSectionPayload;
-
   try {
     payload = validateRowSectionPayload(req.body);
     await ensureGroupExists(payload.group_id, organizationId);
@@ -571,120 +513,93 @@ greenhouseSetupRouter.put("/greenhouse-row-sections/:id", canEdit, async (req, r
     const message = error instanceof Error ? error.message : "Invalid request body";
     return res.status(400).json({ message });
   }
-
-  const { data: updatedSection, error: sectionError } = await supabase
+  const { data, error } = await supabase.rpc("greenhouse_section_apply", {
+    p_org: organizationId,
+    p_section_id: sectionId,
+    p_payload: toSectionRpcPayload(payload),
+    p_confirm: parseConfirmation(req.body),
+    p_overwrite_corrections: parseOverwriteCorrections(req.body),
+    p_actor: req.userId ?? null
+  });
+  if (error || !data) {
+    return sendSafeguardError(res, error, "Failed to save row section.", "Greenhouse row section save error:");
+  }
+  const result = data as { section_id: string; plan: Record<string, unknown> };
+  const { data: section, error: sectionError } = await supabase
     .from("greenhouse_row_sections")
-    .update({
-      ...payload,
-      row_pattern: toStoredRowPattern(payload.row_pattern, payload.start_row),
-      updated_at: new Date().toISOString()
-    })
-    .eq("id", id)
+    .select("*")
+    .eq("id", result.section_id)
     .eq("organization_id", organizationId)
-    .select("*")
     .single();
-
-  if (sectionError || !updatedSection) {
-    console.error("row section save error", sectionError);
-    return sendSafeError(res, 500, "Failed to update row section.", "Greenhouse row section update error:", sectionError ?? new Error("No data returned"));
+  if (sectionError || !section) {
+    return sendSafeError(res, 500, "Row section saved, but could not be reloaded.", "Greenhouse row section reload error:", sectionError ?? new Error("No data returned"));
   }
-
-  const rowNumbersToKeep = generateRowNumbers(
-    payload.start_row,
-    payload.end_row,
-    payload.row_pattern
-  );
-
-  if (rowNumbersToKeep.length === 0) {
-    const { error: clearError } = await supabase
-      .from("greenhouse_rows")
-      .delete()
-      .eq("section_id", id)
-      .eq("organization_id", organizationId);
-
-    if (clearError) {
-      return sendSafeError(res, 500, "Failed to update greenhouse rows.", "Greenhouse row clear error:", clearError);
-    }
-  } else {
-    const { error: clearError } = await supabase
-      .from("greenhouse_rows")
-      .delete()
-      .eq("section_id", id)
-      .eq("organization_id", organizationId)
-      .not("row_number", "in", `(${rowNumbersToKeep.join(",")})`);
-
-    if (clearError) {
-      return sendSafeError(res, 500, "Failed to update greenhouse rows.", "Greenhouse row clear error:", clearError);
-    }
-  }
-
-  try {
-    await upsertRowsFromSection(id, organizationId, payload);
-  } catch (error) {
-    return sendSafeError(res, 500, "Failed to update greenhouse rows.", "Greenhouse row upsert error:", error);
-  }
-
-  return res.json({
-    ...updatedSection,
-    row_pattern: normalizeRowPattern(
-      (updatedSection as { row_pattern: unknown }).row_pattern
-    )
+  return res.status(sectionId ? 200 : 201).json({
+    ...section,
+    row_pattern: normalizeRowPattern((section as { row_pattern: unknown }).row_pattern),
+    plan: publicPlan(result.plan)
   });
+}
+
+greenhouseSetupRouter.post("/greenhouse-row-sections/preview", canEdit, (req, res) => previewRowSection(req, res, null));
+
+greenhouseSetupRouter.post("/greenhouse-row-sections/:id/preview", canEdit, (req, res) => previewRowSection(req, res, req.params.id as string));
+
+greenhouseSetupRouter.post("/greenhouse-row-sections", canEdit, (req, res) => saveRowSection(req, res, null));
+
+greenhouseSetupRouter.put("/greenhouse-row-sections/:id", canEdit, (req, res) => saveRowSection(req, res, req.params.id as string));
+
+greenhouseSetupRouter.get("/greenhouse-row-sections/:id/delete-preview", canEdit, async (req, res) => {
+  const { data, error } = await supabase.rpc("greenhouse_section_delete_plan", {
+    p_org: req.organizationId,
+    p_section_id: req.params.id
+  });
+  if (error || !data) {
+    return sendSafeguardError(res, error, "Failed to preview row section delete.", "Greenhouse row section delete preview error:");
+  }
+  return res.json({ plan: data });
 });
 
 greenhouseSetupRouter.delete("/greenhouse-row-sections/:id", canEdit, async (req, res) => {
-  const organizationId = req.organizationId;
-  const { id } = req.params;
-
-  const { error: rowsError } = await supabase
-    .from("greenhouse_rows")
-    .delete()
-    .eq("section_id", id)
-    .eq("organization_id", organizationId);
-
-  if (rowsError) {
-    return sendSafeError(res, 500, "Failed to delete greenhouse rows.", "Greenhouse rows delete error:", rowsError);
-  }
-
-  const { error } = await supabase
-    .from("greenhouse_row_sections")
-    .delete()
-    .eq("id", id)
-    .eq("organization_id", organizationId);
-
+  const confirm = parseConfirmation(req.body);
+  const { error } = await supabase.rpc("greenhouse_section_delete", {
+    p_org: req.organizationId,
+    p_section_id: req.params.id,
+    p_confirm: { rows_to_remove: confirm.rows_to_remove, valve_links_removed: confirm.valve_links_removed },
+    p_actor: req.userId ?? null
+  });
   if (error) {
-    return sendSafeError(res, 500, "Failed to delete row section.", "Greenhouse row section delete error:", error);
+    return sendSafeguardError(res, error, "Failed to delete row section.", "Greenhouse row section delete error:");
   }
-
   return res.status(204).send();
 });
 
 // ── Individual row edit ───────────────────────────────────────────────────────
-
+// Values that differ from the row's section are recorded as corrections, so a
+// later section save keeps them. The row number is never changed here.
 greenhouseSetupRouter.put("/greenhouse-rows/:id", canEdit, async (req, res) => {
-  const organizationId = req.organizationId;
-  const { id } = req.params;
   let payload: GreenhouseRowPayload;
-
   try {
     payload = validateRowPayload(req.body);
   } catch (error) {
     const message = error instanceof Error ? error.message : "Invalid request body";
     return res.status(400).json({ message });
   }
-
-  const { data, error } = await supabase
-    .from("greenhouse_rows")
-    .update({ ...payload, updated_at: new Date().toISOString() })
-    .eq("id", id)
-    .eq("organization_id", organizationId)
-    .select("*")
-    .single();
-
-  if (error) {
-    return sendSafeError(res, 500, "Failed to update greenhouse row.", "Greenhouse row update error:", error);
+  const { data, error } = await supabase.rpc("greenhouse_row_update", {
+    p_org: req.organizationId,
+    p_row_id: req.params.id,
+    p_values: {
+      slab_count: payload.slab_count,
+      plants_per_slab: payload.plants_per_slab,
+      stems_per_plant: payload.stems_per_plant,
+      width_meters: payload.width_meters,
+      length_meters: payload.length_meters
+    },
+    p_actor: req.userId ?? null
+  });
+  if (error || !data) {
+    return sendSafeguardError(res, error, "Failed to update greenhouse row.", "Greenhouse row update error:");
   }
-
   return res.json(data);
 });
 
