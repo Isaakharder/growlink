@@ -1,23 +1,12 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { apiFetch } from "../lib/api";
 import { usePermissions } from "../hooks/usePermissions";
-import { CalibrationDevice, DeviceDetail, DueStatus } from "./pestCalibration/types";
+import { CalibrationDevice, DeviceDetail } from "./pestCalibration/types";
 import { DeviceFormModal } from "./pestCalibration/DeviceFormModal";
 import { StartCalibrationModal } from "./pestCalibration/StartCalibrationModal";
 import { DeviceHistoryModal } from "./pestCalibration/DeviceHistoryModal";
-
-function dueStatusLabel(status: DueStatus): string {
-  switch (status) {
-    case "overdue": return "Overdue";
-    case "due_soon": return "Due Soon";
-    case "on_demand": return "On Demand";
-    default: return "OK";
-  }
-}
-
-function dueStatusClass(status: DueStatus): string {
-  return status === "overdue" ? "inactive" : "active";
-}
+import { calibrationDueLabel, dueTone, formatCalendarDate, frequencyLabel, lastCalibratedLabel } from "./pestCalibration/dueLabels";
 
 // Device-centric, like Food Safety's Locations page — there is no separate
 // "Calibration Records" list anymore; each device's history is reached only
@@ -33,6 +22,10 @@ export function PestControlCalibrationPage() {
   const [editingDetail, setEditingDetail] = useState<DeviceDetail | null>(null);
   const [startingDevice, setStartingDevice] = useState<CalibrationDevice | null>(null);
   const [historyDevice, setHistoryDevice] = useState<CalibrationDevice | null>(null);
+  // ?device=<id> (from a Dashboard reminder) opens that device's card.
+  const [searchParams] = useSearchParams();
+  const focusDeviceId = searchParams.get("device");
+  const focusedRef = useRef<HTMLDivElement | null>(null);
 
   async function fetchDevices() {
     setDevicesLoading(true);
@@ -49,6 +42,14 @@ export function PestControlCalibrationPage() {
   }
 
   useEffect(() => { void fetchDevices(); }, []);
+
+  useEffect(() => {
+    if (!focusDeviceId || devicesLoading) return;
+    const card = focusedRef.current;
+    if (!card) return;
+    card.scrollIntoView?.({ block: "center" });
+    card.focus({ preventScroll: true });
+  }, [focusDeviceId, devicesLoading]);
 
   function openAdd() {
     setEditingDetail(null);
@@ -97,9 +98,16 @@ export function PestControlCalibrationPage() {
       {!devicesLoading && devices.length === 0 ? <p>Calibration devices will appear here.</p> : null}
 
       {!devicesLoading && devices.length > 0 ? (
-        <div className="cleaning-locations-list">
+        <div className="cleaning-locations-list calibration-device-list">
           {devices.map((device) => (
-            <div className="cleaning-location-card" key={device.id}>
+            <div
+              className={`cleaning-location-card${device.id === focusDeviceId ? " calibration-device-focused" : ""}`}
+              key={device.id}
+              data-testid={`calibration-device-${device.id}`}
+              ref={device.id === focusDeviceId ? focusedRef : undefined}
+              tabIndex={device.id === focusDeviceId ? -1 : undefined}
+              aria-label={device.id === focusDeviceId ? `${device.name} (opened from a reminder)` : undefined}
+            >
               <div className="cleaning-location-card-info">
                 <div className="cleaning-location-card-name">
                   {device.name}
@@ -112,12 +120,18 @@ export function PestControlCalibrationPage() {
                     Safety locations don't track. */}
                 <div className="cleaning-location-card-stats">
                   <span>{device.task_count} task{device.task_count === 1 ? "" : "s"}</span>
-                  <span>{device.frequency_type === "custom" ? `Every ${device.custom_interval_value} ${device.custom_interval_unit}` : device.frequency_type}</span>
-                  <span className={`status-badge ${dueStatusClass(device.due_status)}`}>{dueStatusLabel(device.due_status)}</span>
-                  <span>
-                    {device.last_completed_at ? `Last: ${new Date(device.last_completed_at).toLocaleDateString()}` : "Never completed"}
-                  </span>
-                  {device.next_due_at ? <span>Next due: {new Date(device.next_due_at).toLocaleDateString()}</span> : null}
+                  <span>{frequencyLabel(device.frequency_type, device.custom_interval_value, device.custom_interval_unit)}</span>
+                  {/* On-demand devices already say so in the frequency; no due badge. */}
+                  {device.due_status !== "on_demand" ? (
+                    <span className={`status-badge calibration-due-badge calibration-due-${dueTone(device.due_status)}`}>
+                      {calibrationDueLabel(device.due_status, device.days_until)}
+                    </span>
+                  ) : null}
+                  {/* "Never calibrated" is already the badge for scheduled devices with no record. */}
+                  {device.due_status !== "never_calibrated" ? (
+                    <span>{lastCalibratedLabel(device.last_performed_date, device.last_performed_entered_at)}</span>
+                  ) : null}
+                  {device.due_date ? <span>Next due: {formatCalendarDate(device.due_date)}</span> : null}
                 </div>
               </div>
 

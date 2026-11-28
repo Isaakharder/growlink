@@ -2,6 +2,8 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { usePermissions } from "../hooks/usePermissions";
+import { CalibrationReminder } from "./pestCalibration/types";
+import { CALIBRATION_NEEDED_LABEL, calibrationDueLabel, formatCalendarDate, frequencyLabel } from "./pestCalibration/dueLabels";
 import { ModalOverlay } from "../components/ModalOverlay";
 import { ExpandChartButton, FullscreenChartOverlay, useFullscreenChart } from "../components/charts/FullscreenChart";
 import { formatWeekAxisTick } from "../components/charts/weekAxis";
@@ -504,7 +506,12 @@ export function DashboardPage() {
   const [yieldProjection, setYieldProjection] = useState<YieldProjectionSummary | null>(null);
 
   // Pest reminders
-  const { canAny } = usePermissions();
+  const { can, canAny } = usePermissions();
+  // Calibration reminders link to the Calibration page, which needs calibration:view.
+  const canViewCalibration = can("calibration:view");
+  const [calibrationReminders, setCalibrationReminders] = useState<CalibrationReminder[]>([]);
+  const [calibrationLoading, setCalibrationLoading] = useState(false);
+  const [calibrationError, setCalibrationError] = useState<string | null>(null);
   const [pestTodos, setPestTodos] = useState<PestReminder[]>([]);
   const [pestLoading, setPestLoading] = useState(false);
 
@@ -601,6 +608,42 @@ export function DashboardPage() {
     return () => { active = false; };
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Calibration reminders: computed server-side by the same due-date
+  // calculation as the Calibration page. Refetched when the tab regains
+  // focus, so a calibration completed elsewhere (another tab, the phone)
+  // drops off or moves to its new due date without a reload.
+  useEffect(() => {
+    if (!canViewCalibration) {
+      setCalibrationReminders([]);
+      return;
+    }
+    let active = true;
+    async function fetchCalibrationReminders() {
+      setCalibrationLoading(true);
+      try {
+        const res = await apiFetch("/api/pest/calibration/reminders");
+        if (!active) return;
+        if (res.status === 403) { setCalibrationReminders([]); setCalibrationError(null); return; }
+        if (!res.ok) throw new Error("Couldn't load calibration reminders.");
+        const data = (await res.json()) as CalibrationReminder[];
+        if (active) { setCalibrationReminders(data); setCalibrationError(null); }
+      } catch {
+        if (active) setCalibrationError("Couldn't load calibration reminders.");
+      } finally {
+        if (active) setCalibrationLoading(false);
+      }
+    }
+    void fetchCalibrationReminders();
+    const onVisible = () => { if (document.visibilityState === "visible") void fetchCalibrationReminders(); };
+    document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("focus", onVisible);
+    return () => {
+      active = false;
+      document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("focus", onVisible);
+    };
+  }, [canViewCalibration]);
 
   useEffect(() => {
     let active = true;
@@ -837,104 +880,85 @@ export function DashboardPage() {
 
       {/* ── Upcoming Pest Applications ──────────────────────────────────────── */}
       {canAny(["pest:view", "pest:edit"]) ? (
-        <div className="coming-soon-card">
+        <div className="coming-soon-card dashboard-reminders-section" data-testid="pest-reminders">
           <h2>Upcoming Pest Applications</h2>
 
           {pestLoading ? (
-            <p style={{ color: "var(--text-muted)", fontSize: "0.9em", marginTop: "0.5rem" }}>
-              Loading…
-            </p>
+            <p className="dashboard-reminders-empty">Loading…</p>
           ) : upcomingReminders.length === 0 ? (
-            <p style={{ color: "var(--text-muted)", fontSize: "0.9em", marginTop: "0.5rem" }}>
-              No pest applications due in the next 7 days.
-            </p>
+            <p className="dashboard-reminders-empty">No pest applications due in the next 7 days.</p>
           ) : (
-            <div style={{ display: "flex", flexDirection: "column", gap: "0.6rem", marginTop: "0.75rem" }}>
+            <ul className="dashboard-reminder-list">
               {upcomingReminders.map((todo) => {
                 const chemName = todo.chemical_snapshot?.name ?? "Unknown chemical";
                 const target   = pestTargetSummary(todo.target_snapshot);
                 const label    = pestReminderLabel(todo.daysUntil);
-                const isOverdue = todo.daysUntil < 0;
-                const isToday   = todo.daysUntil === 0;
-                const accentColor = isOverdue
-                  ? "#b42318"
-                  : isToday
-                    ? "var(--brand, #0f7660)"
-                    : "var(--text-muted)";
+                const tone     = todo.daysUntil < 0 ? "overdue" : todo.daysUntil === 0 ? "today" : "later";
 
                 return (
-                  <div
-                    key={todo.id}
-                    style={{
-                      display: "flex",
-                      alignItems: "flex-start",
-                      gap: "0.75rem",
-                      padding: "0.65rem 0.85rem",
-                      borderRadius: "10px",
-                      background: isOverdue
-                        ? "#fff5f5"
-                        : isToday
-                          ? "var(--brand-soft, #d8f3eb)"
-                          : "var(--surface-soft, #f2f6f4)",
-                      border: `1px solid ${isOverdue ? "#fecdca" : isToday ? "var(--brand, #0f7660)" : "var(--border)"}`,
-                    }}
-                  >
-                    {/* Time indicator */}
-                    <div style={{ flexShrink: 0, minWidth: "120px" }}>
-                      <span
-                        style={{
-                          display: "block",
-                          fontSize: "0.78em",
-                          fontWeight: 700,
-                          color: accentColor,
-                          textTransform: "uppercase",
-                          letterSpacing: "0.05em",
-                        }}
-                      >
-                        {label}
+                  <li key={todo.id} className={`dashboard-reminder-card dashboard-pest-reminder dashboard-reminder-${tone}`}>
+                    <span className="dashboard-reminder-status">{label}</span>
+                    <span className="dashboard-reminder-title">
+                      <strong>{chemName}</strong>{" "}
+                      <span className="pest-todo-type-badge" data-type={todo.type}>
+                        {todo.type === "spray" ? "Spray" : "Drench"}
                       </span>
-                      <span style={{ display: "block", fontSize: "0.78em", color: "var(--text-muted)", marginTop: "0.1rem" }}>
-                        {todo.application_date}
-                      </span>
-                    </div>
-
-                    {/* Details */}
-                    <div style={{ flex: 1, minWidth: 0 }}>
-                      <p style={{ margin: 0, fontSize: "0.9em" }}>
-                        <strong>{chemName}</strong>
-                        {" "}
-                        <span className="pest-todo-type-badge" data-type={todo.type} style={{ fontSize: "0.75em", verticalAlign: "middle" }}>
-                          {todo.type === "spray" ? "Spray" : "Drench"}
-                        </span>
-                        {" "}
-                        <span style={{ fontSize: "0.85em", color: "var(--text-muted)" }}>
-                          for {target}
-                        </span>
-                      </p>
-                    </div>
-
-                    {/* Status badge */}
-                    <div style={{ flexShrink: 0 }}>
-                      <span
-                        style={{
-                          display: "inline-block",
-                          padding: "0.15rem 0.5rem",
-                          borderRadius: "999px",
-                          fontSize: "0.72em",
-                          fontWeight: 600,
-                          background: todo.status === "in_progress" ? "var(--brand-soft, #d8f3eb)" : "var(--surface, #fff)",
-                          color: todo.status === "in_progress" ? "var(--brand, #0f7660)" : "var(--text-muted)",
-                          border: "1px solid var(--border)",
-                          whiteSpace: "nowrap",
-                        }}
-                      >
+                    </span>
+                    <span className="dashboard-reminder-meta">for {target}</span>
+                    <span className="dashboard-reminder-footer">
+                      <span className="dashboard-reminder-date">{todo.application_date}</span>
+                      <span className={`dashboard-pest-progress${todo.status === "in_progress" ? " is-in-progress" : ""}`}>
                         {todo.status === "in_progress" ? "In Progress" : "Not Started"}
                       </span>
-                    </div>
-                  </div>
+                    </span>
+                  </li>
                 );
               })}
-            </div>
+            </ul>
+          )}
+        </div>
+      ) : null}
+
+      {/* ── Calibration Reminders ───────────────────────────────────────────── */}
+      {canViewCalibration ? (
+        <div className="coming-soon-card dashboard-reminders-section" data-testid="calibration-reminders">
+          <h2>Calibration Reminders</h2>
+
+          {calibrationLoading && calibrationReminders.length === 0 ? (
+            <p className="dashboard-reminders-empty">Loading…</p>
+          ) : calibrationError ? (
+            <p className="dashboard-reminders-empty">{calibrationError}</p>
+          ) : calibrationReminders.length === 0 ? (
+            <p className="dashboard-reminders-empty">No calibrations overdue, due in the next 7 days or never done.</p>
+          ) : (
+            <ul className="dashboard-reminder-list">
+              {calibrationReminders.map((reminder) => {
+                // Never calibrated: no due date exists, so none is shown or counted.
+                const neverCalibrated = reminder.due_status === "never_calibrated" || !reminder.due_date;
+                const label = neverCalibrated ? CALIBRATION_NEEDED_LABEL : calibrationDueLabel(reminder.due_status, reminder.days_until);
+                const tone = neverCalibrated ? "needed" : reminder.due_status === "overdue" ? "overdue" : "upcoming";
+                const due = reminder.due_date ? formatCalendarDate(reminder.due_date) : null;
+                return (
+                  <li key={reminder.device_id}>
+                    <Link
+                      to={`/pest-control/calibration?device=${encodeURIComponent(reminder.device_id)}`}
+                      className={`dashboard-reminder-card dashboard-calibration-reminder dashboard-reminder-${tone}`}
+                      aria-label={`${reminder.name}${reminder.area ? `, ${reminder.area}` : ""}: ${label}${due ? `, due ${due}` : ""}. Open calibration device.`}
+                    >
+                      <span className="dashboard-reminder-status">{label}</span>
+                      <span className="dashboard-reminder-title"><strong>{reminder.name}</strong></span>
+                      {reminder.area ? <span className="dashboard-reminder-meta">{reminder.area}</span> : null}
+                      <span className="dashboard-reminder-footer">
+                        {due ? <span className="dashboard-reminder-date">Due {due}</span> : null}
+                        <span className="dashboard-reminder-frequency">
+                          {frequencyLabel(reminder.frequency_type, reminder.custom_interval_value, reminder.custom_interval_unit)}
+                        </span>
+                      </span>
+                    </Link>
+                  </li>
+                );
+              })}
+            </ul>
           )}
         </div>
       ) : null}
