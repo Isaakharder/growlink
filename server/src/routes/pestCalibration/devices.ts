@@ -2,7 +2,7 @@ import { Router } from "express";
 import { supabase } from "../../config/supabase";
 import { sendSafeError } from "../../utils/safeError";
 import { requirePermission, requireAnyPermission } from "../../middleware/requirePermission";
-import { computeDueStatus } from "./services/dueScheduling";
+import { computeDeviceDue, DeviceDue, PerformedCalibration } from "./services/dueScheduling";
 import {
   CUSTOM_INTERVAL_UNITS, FIELD_TYPES, FREQUENCY_TYPES,
   CustomIntervalUnit, FieldType, FrequencyType, Task, TemplateField
@@ -106,14 +106,89 @@ devicesRouter.get("/pest/calibration/devices", canView, async (req, res) => {
     taskCountByDeviceId.set(deviceId, (taskCountByDeviceId.get(deviceId) ?? 0) + 1);
   }
 
-  const now = new Date();
+  let dueByDeviceId: Map<string, DeviceDue>;
+  try {
+    dueByDeviceId = await computeDueForDevices(organizationId, data ?? []);
+  } catch (error) {
+    return sendSafeError(res, 500, "Failed to load calibration devices.", "Calibration devices due-date error:", error);
+  }
+
+  // next_due_at / due_status come from the shared calculation (latest
+  // performed calibration + the current frequency), not the cached column,
+  // so this list and the Dashboard reminders always agree.
   const devices = (data ?? []).map((device) => ({
     ...device,
     task_count: taskCountByDeviceId.get(device.id) ?? 0,
-    due_status: computeDueStatus(device.next_due_at ? new Date(device.next_due_at) : null, now)
+    ...dueByDeviceId.get(device.id)!
   }));
 
   return res.json(devices);
+});
+
+type DeviceScheduleRow = {
+  id: string;
+  frequency_type: FrequencyType;
+  custom_interval_value: number | null;
+  custom_interval_unit: CustomIntervalUnit | null;
+};
+
+// Reads (never writes) each device's saved records and applies the shared
+// due-date calculation. Org-scoped like every other query here.
+async function computeDueForDevices(organizationId: string, devices: DeviceScheduleRow[], now: Date = new Date()) {
+  const { data: records, error } = await supabase
+    .from("pest_calibration_records")
+    .select("device_id, effective_date, completed_at")
+    .eq("organization_id", organizationId);
+  if (error) throw error;
+
+  const recordsByDevice = new Map<string, PerformedCalibration[]>();
+  for (const row of (records ?? []) as Array<PerformedCalibration & { device_id: string }>) {
+    const list = recordsByDevice.get(row.device_id) ?? [];
+    list.push({ effective_date: row.effective_date, completed_at: row.completed_at });
+    recordsByDevice.set(row.device_id, list);
+  }
+  return new Map(devices.map((device) => [device.id, computeDeviceDue(device, recordsByDevice.get(device.id) ?? [], now)]));
+}
+
+// ── dashboard reminders ───────────────────────────────────────────────────
+
+// Active devices that are overdue, due today or due within the next 7 days,
+// most overdue first. Deactivated devices never appear.
+devicesRouter.get("/pest/calibration/reminders", canView, async (req, res) => {
+  const organizationId = req.organizationId;
+
+  const { data, error } = await supabase
+    .from("pest_calibration_devices")
+    .select("id, name, area, identification_number, frequency_type, custom_interval_value, custom_interval_unit, is_active")
+    .eq("organization_id", organizationId)
+    .eq("is_active", true);
+
+  if (error) {
+    return sendSafeError(res, 500, "Failed to load calibration reminders.", "Calibration reminders fetch error:", error);
+  }
+
+  let dueByDeviceId: Map<string, DeviceDue>;
+  try {
+    dueByDeviceId = await computeDueForDevices(organizationId, data ?? []);
+  } catch (error) {
+    return sendSafeError(res, 500, "Failed to load calibration reminders.", "Calibration reminders due-date error:", error);
+  }
+
+  const reminders = (data ?? [])
+    .map((device) => ({
+      device_id: device.id as string,
+      name: device.name as string,
+      area: (device.area as string | null) ?? null,
+      identification_number: (device.identification_number as string | null) ?? null,
+      frequency_type: device.frequency_type,
+      custom_interval_value: device.custom_interval_value,
+      custom_interval_unit: device.custom_interval_unit,
+      ...dueByDeviceId.get(device.id)!
+    }))
+    .filter((r) => r.due_status === "overdue" || r.due_status === "due_today" || r.due_status === "due_soon")
+    .sort((a, b) => (a.days_until! - b.days_until!) || a.name.localeCompare(b.name));
+
+  return res.json(reminders);
 });
 
 // ── create ────────────────────────────────────────────────────────────────

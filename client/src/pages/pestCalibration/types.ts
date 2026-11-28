@@ -16,7 +16,10 @@ export const FREQUENCY_OPTIONS: { value: FrequencyType; label: string }[] = [
 
 export type CustomIntervalUnit = "days" | "weeks" | "months";
 
-export type DueStatus = "on_demand" | "overdue" | "due_soon" | "ok";
+// Mirrors server/src/routes/pestCalibration/services/dueScheduling.ts —
+// computed there (latest performed calibration + current frequency) and
+// shared by the Calibration page and the Dashboard reminders.
+export type DueStatus = "on_demand" | "never_calibrated" | "overdue" | "due_today" | "due_soon" | "ok";
 
 // "repeating_group" is deliberately not a field_type — repeating-ness is a
 // per-task property (Task.is_repeating), not a kind of answer.
@@ -47,10 +50,34 @@ export type CalibrationDevice = {
   // mobile_instructions. Plain text, not a structured document.
   instructions: string | null;
   is_active: boolean;
+  // When the latest calibration was entered (audit time) — not when it was performed.
   last_completed_at: string | null;
   next_due_at: string | null;
   due_status: DueStatus;
+  // YYYY-MM-DD in the org timezone; null for on-demand / never-calibrated devices.
+  due_date: string | null;
+  // Calendar days from today to due_date (negative = overdue).
+  days_until: number | null;
+  // YYYY-MM-DD the latest calibration was performed (may be backdated).
+  last_performed_date: string | null;
+  // When that latest-performed calibration was entered.
+  last_performed_entered_at: string | null;
   task_count: number;
+};
+
+// GET /api/pest/calibration/reminders — active devices overdue, due today or due within 7 days.
+export type CalibrationReminder = {
+  device_id: string;
+  name: string;
+  area: string | null;
+  identification_number: string | null;
+  frequency_type: FrequencyType;
+  custom_interval_value: number | null;
+  custom_interval_unit: CustomIntervalUnit | null;
+  due_status: "overdue" | "due_today" | "due_soon";
+  due_date: string;
+  days_until: number;
+  last_performed_date: string | null;
 };
 
 // The employee-facing card. Always contains one or more TemplateFields.
