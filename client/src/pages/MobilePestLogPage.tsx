@@ -204,8 +204,7 @@ type MixFormState =
   | { kind: "start"; clientKey: string }
   | { kind: "confirm"; mix: JobMix }
   | { kind: "leftover"; mix: JobMix }
-  | { kind: "correct"; mix: JobMix }
-  | { kind: "finish" };
+  | { kind: "correct"; mix: JobMix };
 
 function normalizeMix(m: JobMix): JobMix {
   return {
@@ -298,6 +297,11 @@ export function MobilePestLogPage() {
   const [splitRowOpen, setSplitRowOpen] = useState(false);
   const [splitRowId, setSplitRowId] = useState("");
   const [completionSummary, setCompletionSummary] = useState<ReturnType<typeof summarizeMixes> | null>(null);
+  // Finish job / Save record: the final-tank leftover form is open, and the
+  // last finish attempt's error (shown next to the button, not at the top).
+  const [finishOpen, setFinishOpen] = useState(false);
+  const [finishError, setFinishError] = useState<string | null>(null);
+  const finishCardRef = useRef<HTMLDivElement | null>(null);
   const selectedIdRef = useRef<string | null>(null);
 
   // ── Long-press delete state ────────────────────────────────────────────────
@@ -375,6 +379,8 @@ export function MobilePestLogPage() {
     setMixForm(null);
     setSplitRowOpen(false);
     setSplitRowId("");
+    setFinishOpen(false);
+    setFinishError(null);
     selectedIdRef.current = selectedId;
 
     if (!selectedId) return;
@@ -611,25 +617,38 @@ export function MobilePestLogPage() {
 
   // ── Job completion ─────────────────────────────────────────────────────────
 
-  async function completeJob(todoId: string) {
+  // The server completes a job once: a retry after a lost response or an
+  // error returns already_completed and never writes a second record or
+  // deducts inventory again. So on any failure the Finish job button stays,
+  // with the error beside it, and the operator can simply try again.
+  async function completeJob(todoId: string): Promise<boolean> {
     setCompleting(true);
     setError(null);
+    setFinishError(null);
     try {
-      const res = await apiFetch(`/api/pest/todos/${todoId}/complete`, {
-        method: "POST",
-        body: JSON.stringify({})
-      });
+      let res: Response;
+      try {
+        res = await apiFetch(`/api/pest/todos/${todoId}/complete`, {
+          method: "POST",
+          body: JSON.stringify({})
+        });
+      } catch {
+        setFinishError("Couldn't reach GrowLink, so the record may not be saved. Tap Finish job again — it can't be saved twice.");
+        return false;
+      }
       if (!res.ok) {
         const body = (await res.json().catch(() => null)) as { message?: string } | null;
-        throw new Error(body?.message ?? "Failed to save record");
+        const reason = (body?.message ?? `error ${res.status}`).replace(/\.+$/, "");
+        setFinishError(`The record wasn't saved: ${reason}. Tap Finish job to try again.`);
+        return false;
       }
       const done = (await res.json().catch(() => null)) as { mix_summary?: ReturnType<typeof summarizeMixes> | null } | null;
       setCompletionSummary(done?.mix_summary ?? null);
       setCompletedMessage("Spray record saved.");
+      setFinishOpen(false);
       await fetchTodos();
       setSelectedId(null);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to save record");
+      return true;
     } finally {
       setCompleting(false);
     }
@@ -675,7 +694,12 @@ export function MobilePestLogPage() {
     }
   }
 
-  async function postMix(todo: PestTodo, payload: Record<string, unknown>, optimistic: (prev: MixData) => MixData): Promise<boolean> {
+  async function postMix(
+    todo: PestTodo,
+    payload: Record<string, unknown>,
+    optimistic: (prev: MixData) => MixData,
+    onFail: (message: string) => void = setError
+  ): Promise<boolean> {
     setSavingProgress(true);
     setError(null);
     const body = JSON.stringify(payload);
@@ -688,13 +712,13 @@ export function MobilePestLogPage() {
       const res = await apiFetch(`/api/pest/todos/${todo.id}/mixes`, { method: "POST", body });
       if (!res.ok) {
         const resBody = (await res.json().catch(() => null)) as { message?: string } | null;
-        setError(resBody?.message ?? "Failed to save the mix. Please try again.");
+        onFail(resBody?.message ?? "Failed to save the mix. Please try again.");
         return false;
       }
       await reloadMixes(todo.id);
       return true;
     } catch {
-      setError("Failed to save the mix. Check your connection and try again — the same entry is kept, so retrying won't add a second mix.");
+      onFail("Failed to save the mix. Check your connection and try again — the same entry is kept, so retrying won't add a second mix.");
       return false;
     } finally {
       setSavingProgress(false);
@@ -796,14 +820,52 @@ export function MobilePestLogPage() {
   }
 
   // leftoverL null = not known: the tank is closed with its leftover unrecorded.
+  // Closing the tank reuses its client_key, so retrying after a failure
+  // updates the same mix. Once it's closed, a retry goes straight to saving
+  // the record (there's no open tank left to ask about).
   async function finishWithLeftover(todo: PestTodo, active: JobMix, leftoverL: number | null) {
+    setFinishError(null);
     const ok = await postMix(
       todo,
       { client_key: active.client_key, water_l: active.water_l, chemicals: active.chemicals, leftover_l: leftoverL, status: "completed" },
-      (prev) => prev
+      (prev) => prev,
+      (message) => setFinishError(`Mix #${active.mix_number} wasn't closed: ${message.replace(/\.+$/, "")}. Try again — it won't be closed twice.`)
     );
     if (!ok) return;
-    setMixForm(null);
+    setFinishOpen(false);
+    await completeJob(todo.id);
+  }
+
+  function openFinishForm() {
+    setFinishOpen(true);
+    setTimeout(() => finishCardRef.current?.scrollIntoView?.({ behavior: "smooth", block: "end" }), 0);
+  }
+
+  // Finish job / Save record. Offered whenever every row is checked and the
+  // job is still open — including after the job is closed and reopened — and
+  // it stays until the save succeeds. A section whose "complete?" prompt was
+  // dismissed is marked complete first, since the server requires it.
+  async function startFinish(todo: PestTodo) {
+    if (!progress) return;
+    setFinishError(null);
+    if (progress.phases.some((p) => !p.completed)) {
+      const now = new Date().toISOString();
+      const marked: ProgressSnapshot = {
+        ...progress,
+        phases: progress.phases.map((p) => (p.completed ? p : { ...p, completed: true, completedAt: now }))
+      };
+      const ok = await patchProgress(todo.id, marked);
+      if (!ok) {
+        setFinishError("Couldn't save the finished rows. Check your connection and try again.");
+        return;
+      }
+      setProgress(marked);
+    }
+    const active = mixData?.mixes.find((m) => m.status === "active") ?? null;
+    if (tankPlanFor(todo).hasPlan && mixData?.available === true && active) {
+      openFinishForm();
+      return;
+    }
     await completeJob(todo.id);
   }
 
@@ -827,7 +889,7 @@ export function MobilePestLogPage() {
       }
       // Last tank: ask what was left before the record is saved.
       if (activeMix) {
-        setMixForm({ kind: "finish" });
+        openFinishForm();
         return;
       }
       if (withoutMix.length > 0) {
@@ -843,7 +905,7 @@ export function MobilePestLogPage() {
   function confirmPhaseComplete(phaseIdx: number, currentProgress: ProgressSnapshot, todoId: string) {
     const phase = currentProgress.phases[phaseIdx];
     if (!phase) return;
-    if (!window.confirm(`${phase.phaseName} complete?`)) return;
+    if (!window.confirm(`${phase.phaseName || "Section"} complete?`)) return;
 
     const now = new Date().toISOString();
     const newProgress: ProgressSnapshot = {
@@ -1029,6 +1091,8 @@ export function MobilePestLogPage() {
           { assumeClosed: selectedTodo.status === "completed" }
         )
       : null;
+    const allRowsChecked = !valveDrenchProgress && progress != null && progress.phases.length > 0 &&
+      progress.phases.every((p) => (p.rows.length === 0 ? p.completed : p.rows.every((r) => r.completed)));
     const activeMixRowCount = activeMix
       ? allProgressRows.filter((r) => r.completed && (r.mixNumbers ?? [r.completedByMixNumber]).includes(activeMix.mix_number)).length
       : 0;
@@ -1253,16 +1317,6 @@ export function MobilePestLogPage() {
                 busy={savingProgress}
                 submitLabel="Save leftover"
                 onSubmit={(l) => void recordLeftover(selectedTodo, mixForm.mix, l)}
-                onCancel={() => setMixForm(null)}
-              />
-            ) : mixForm?.kind === "finish" && activeMix ? (
-              <LeftoverForm
-                title={`Close Mix #${activeMix.mix_number} and save the record`}
-                hint="How much mixture is left in the tank (or was drained) and won't be sprayed? Enter 0 if the tank is empty. If nobody checked, tick Not known — the applied total then stays unknown."
-                maxLeftover={activeMix.water_l}
-                busy={savingProgress || completing}
-                submitLabel={completing ? "Saving…" : "Save record"}
-                onSubmit={(l) => void finishWithLeftover(selectedTodo, activeMix, l)}
                 onCancel={() => setMixForm(null)}
               />
             ) : null}
@@ -1587,6 +1641,49 @@ export function MobilePestLogPage() {
           </div>
         ) : null}
 
+        {/* ── Finish job / Save record ─────────────────────────────────────── */}
+        {/* Derived from the saved rows, not from a prompt, so it is there
+            after reopening the job and stays until the record is saved.
+            Pinned above the bottom bar so it's visible from any row. */}
+        {isOpenJob && allRowsChecked ? (
+          <div className="pest-finish-card" data-testid="finish-job" ref={finishCardRef}>
+            {finishOpen && hasTankMix && activeMix ? (
+              <LeftoverForm
+                title={`Close Mix #${activeMix.mix_number} and save the record`}
+                hint="How much mixture is left in the tank (or was drained) and won't be sprayed? Enter 0 if the tank is empty. If nobody checked, tick Not known — the applied total then stays unknown."
+                maxLeftover={activeMix.water_l}
+                busy={savingProgress || completing || !isOnline}
+                submitLabel={completing || savingProgress ? "Saving…" : "Save record"}
+                onSubmit={(l) => void finishWithLeftover(selectedTodo, activeMix, l)}
+                onCancel={() => { setFinishOpen(false); setFinishError(null); }}
+              />
+            ) : (
+              <>
+                <p className="pest-finish-card-title">All {totalRows} rows are done</p>
+                <p className="pest-finish-card-hint">
+                  {hasTankMix && activeMix
+                    ? `Mix #${activeMix.mix_number} is still open — you'll be asked what was left in it.`
+                    : "Save the record to complete the job."}
+                </p>
+                <button
+                  type="button"
+                  className="mobile-action-button pest-finish-button"
+                  disabled={!isOnline || completing || savingProgress || (hasTankMix && (!mixData || mixData.loadFailed === true))}
+                  onClick={() => void startFinish(selectedTodo)}
+                >
+                  {completing ? "Saving…" : "Finish job / Save record"}
+                </button>
+              </>
+            )}
+            {finishError ? <p className="form-error pest-finish-error" role="alert">{finishError}</p> : null}
+            {!isOnline ? (
+              <p className="pest-finish-card-hint">You're offline. Reconnect to save the record.</p>
+            ) : hasTankMix && mixData?.loadFailed ? (
+              <p className="pest-finish-card-hint">This job's mixes didn't load. Reopen the job to finish it.</p>
+            ) : null}
+          </div>
+        ) : null}
+
         {/* ── Instructions ─────────────────────────────────────────────────── */}
         {selectedTodo.instructions ? (
           <div className="mobile-yield-card" style={{ marginTop: "1rem" }}>
@@ -1607,6 +1704,7 @@ export function MobilePestLogPage() {
               >
                 {completing ? "Saving…" : "Mark Complete"}
               </button>
+              {finishError ? <p className="form-error pest-finish-error" role="alert">{finishError}</p> : null}
             </div>
           ) : null
         ) : (

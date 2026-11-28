@@ -460,6 +460,41 @@ test("completion does not depend on H1: works with the H1 table gone, one record
   }
 });
 
+test("Finish job after reopening: last tank closed (retried), then saved once; retries add no record or deduction", async () => {
+  // All rows checked and the section complete before the record is saved —
+  // the state the reopened job is in when Finish job / Save record is tapped.
+  await db.query(`update pest_chemicals set inventory_qty = 10 where id = $1`, [CHEM]);
+  const job = await createJob({ rows: 3, calc: { ...PLAN16, total_volume_l: 1500, total_chemical_ml: 660, tank_count: 3 } });
+  await startMix(job.id, 1, 600, 264);
+  await startMix(job.id, 2, 600, 264);
+  const { key: last } = await startMix(job.id, 3, 200, 88);
+  markRows(job.progress, 1, 1, [1]);
+  markRows(job.progress, 2, 2, [2]);
+  markRows(job.progress, 3, 3, [3]);
+  assert.equal(job.progress.phases[0].completed, true);
+  await saveProgress(job.id, job.progress);
+
+  // Closing the last tank, retried with the same entry (failed save, reopened, tapped again).
+  await closeMix(job.id, last, 200, 88, 0);
+  await closeMix(job.id, last, 200, 88, 0);
+  const mixes = await db.query<{ n: number; status: string; leftover_l: number | null }>(
+    `select mix_number n, status, leftover_l from pest_job_mixes where todo_id = $1 order by mix_number`, [job.id]);
+  assert.deepEqual(mixes.rows.map((m) => [m.n, m.status, Number(m.leftover_l)]), [[1, "completed", 0], [2, "completed", 0], [3, "completed", 0]]);
+
+  const first = await call("POST", `/pest/todos/${job.id}/complete`, {});
+  assert.equal(first.status, 200, JSON.stringify(first.body));
+  assert.notEqual(first.body.already_completed, true);
+  for (const r of await Promise.all([1, 2, 3].map(() => call("POST", `/pest/todos/${job.id}/complete`, {})))) {
+    assert.deepEqual([r.status, r.body.already_completed], [200, true]);
+  }
+  const records = await db.query(`select id from pest_control_records where todo_id = $1`, [job.id]);
+  assert.equal(records.rows.length, 1, "exactly one completion record");
+  // One deduction of what was mixed: 264 + 264 + 88 ml.
+  close(await inventory(), 10 - 0.616);
+  const count = await db.query<{ n: string }>(`select count(*) n from pest_job_mixes where todo_id = $1`, [job.id]);
+  assert.equal(Number(count.rows[0].n), 3, "no extra mix from the retries");
+});
+
 test("0159: mix tables keep organization-scoped read for members and full access for the server only", async () => {
   const grants = await db.query<{ t: string; g: string; p: string }>(
     `select table_name::text t, grantee::text g, string_agg(privilege_type, ',' order by privilege_type)::text p
