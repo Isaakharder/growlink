@@ -18,6 +18,9 @@ export function calibrationDueLabel(status: DueStatus, daysUntil: number | null)
   }
 }
 
+/** Dashboard wording for a scheduled device with no calibration on record. */
+export const CALIBRATION_NEEDED_LABEL = "Calibration needed — never calibrated";
+
 /** Formats a calendar date (YYYY-MM-DD) without shifting it through UTC. */
 export function formatCalendarDate(dateStr: string): string {
   const [y, m, d] = dateStr.split("-").map(Number);

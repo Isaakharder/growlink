@@ -606,14 +606,21 @@ body.native-shell #root {
   color: var(--brand, #0f7660);
 }
 
-/* Calibration: amber for due today / due soon. */
-.dashboard-reminders-section .dashboard-reminder-upcoming {
+/* Calibration: amber for due today / due soon, and for never calibrated
+   (needs doing, but has no due date so it is not shown as overdue). */
+.dashboard-reminders-section .dashboard-reminder-upcoming,
+.dashboard-reminders-section .dashboard-reminder-needed {
   background: #fffbeb;
   border-color: #fcd34d;
 }
 
-.dashboard-reminders-section .dashboard-reminder-upcoming .dashboard-reminder-status {
+.dashboard-reminders-section .dashboard-reminder-upcoming .dashboard-reminder-status,
+.dashboard-reminders-section .dashboard-reminder-needed .dashboard-reminder-status {
   color: #92400e;
+}
+
+.dashboard-reminders-section .dashboard-reminder-needed {
+  border-style: dashed;
 }
 
 .dashboard-reminders-section a.dashboard-reminder-card {

@@ -3,7 +3,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { usePermissions } from "../hooks/usePermissions";
 import { CalibrationReminder } from "./pestCalibration/types";
-import { calibrationDueLabel, formatCalendarDate, frequencyLabel } from "./pestCalibration/dueLabels";
+import { CALIBRATION_NEEDED_LABEL, calibrationDueLabel, formatCalendarDate, frequencyLabel } from "./pestCalibration/dueLabels";
 import { ModalOverlay } from "../components/ModalOverlay";
 import { ExpandChartButton, FullscreenChartOverlay, useFullscreenChart } from "../components/charts/FullscreenChart";
 import { formatWeekAxisTick } from "../components/charts/weekAxis";
@@ -929,25 +929,27 @@ export function DashboardPage() {
           ) : calibrationError ? (
             <p className="dashboard-reminders-empty">{calibrationError}</p>
           ) : calibrationReminders.length === 0 ? (
-            <p className="dashboard-reminders-empty">No calibrations overdue or due in the next 7 days.</p>
+            <p className="dashboard-reminders-empty">No calibrations overdue, due in the next 7 days or never done.</p>
           ) : (
             <ul className="dashboard-reminder-list">
               {calibrationReminders.map((reminder) => {
-                const label = calibrationDueLabel(reminder.due_status, reminder.days_until);
-                const tone = reminder.due_status === "overdue" ? "overdue" : "upcoming";
-                const due = formatCalendarDate(reminder.due_date);
+                // Never calibrated: no due date exists, so none is shown or counted.
+                const neverCalibrated = reminder.due_status === "never_calibrated" || !reminder.due_date;
+                const label = neverCalibrated ? CALIBRATION_NEEDED_LABEL : calibrationDueLabel(reminder.due_status, reminder.days_until);
+                const tone = neverCalibrated ? "needed" : reminder.due_status === "overdue" ? "overdue" : "upcoming";
+                const due = reminder.due_date ? formatCalendarDate(reminder.due_date) : null;
                 return (
                   <li key={reminder.device_id}>
                     <Link
                       to={`/pest-control/calibration?device=${encodeURIComponent(reminder.device_id)}`}
                       className={`dashboard-reminder-card dashboard-calibration-reminder dashboard-reminder-${tone}`}
-                      aria-label={`${reminder.name}${reminder.area ? `, ${reminder.area}` : ""}: ${label}, due ${due}. Open calibration device.`}
+                      aria-label={`${reminder.name}${reminder.area ? `, ${reminder.area}` : ""}: ${label}${due ? `, due ${due}` : ""}. Open calibration device.`}
                     >
                       <span className="dashboard-reminder-status">{label}</span>
                       <span className="dashboard-reminder-title"><strong>{reminder.name}</strong></span>
                       {reminder.area ? <span className="dashboard-reminder-meta">{reminder.area}</span> : null}
                       <span className="dashboard-reminder-footer">
-                        <span className="dashboard-reminder-date">Due {due}</span>
+                        {due ? <span className="dashboard-reminder-date">Due {due}</span> : null}
                         <span className="dashboard-reminder-frequency">
                           {frequencyLabel(reminder.frequency_type, reminder.custom_interval_value, reminder.custom_interval_unit)}
                         </span>

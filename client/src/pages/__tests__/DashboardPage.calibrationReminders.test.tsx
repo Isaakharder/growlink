@@ -126,6 +126,26 @@ describe("Dashboard calibration reminders", () => {
     expect(cards[0].getAttribute("aria-label")).toMatch(/^Scale, Irrigation Room: Overdue by 3 days, due .+\. Open calibration device\.$/);
   });
 
+  it("lists never-calibrated devices as \"Calibration needed — never calibrated\" with no due date or count", async () => {
+    state.calibration = [
+      reminder({ device_id: "a", name: "Scale", due_status: "overdue", days_until: -3, due_date: "2026-11-25" }),
+      reminder({ device_id: "n", name: "New Thermometer", area: "Packhouse", due_status: "never_calibrated", due_date: null, days_until: null,
+        frequency_type: "monthly", last_performed_date: null })
+    ];
+    renderDashboard();
+    const card = await screen.findByRole("link", { name: /New Thermometer/ });
+    expect(card.querySelector(".dashboard-reminder-status")).toHaveTextContent("Calibration needed — never calibrated");
+    expect(card).toHaveClass("dashboard-reminder-needed");
+    expect(card).not.toHaveClass("dashboard-reminder-overdue");
+    expect(card.textContent).toContain("Packhouse");
+    expect(card.textContent).toContain("Monthly");
+    expect(card.textContent).not.toMatch(/Due |Overdue|day/);
+    expect(card.querySelector(".dashboard-reminder-date")).toBeNull();
+    expect(card.getAttribute("aria-label")).toBe("New Thermometer, Packhouse: Calibration needed — never calibrated. Open calibration device.");
+    fireEvent.click(card);
+    expect(await screen.findByTestId("where")).toHaveTextContent("/pest-control/calibration?device=n");
+  });
+
   it("clicking a reminder opens that calibration device", async () => {
     state.calibration = [reminder({ device_id: "dev-42", name: "Sprayer 1", due_status: "overdue", days_until: -2 })];
     renderDashboard();
@@ -136,7 +156,7 @@ describe("Dashboard calibration reminders", () => {
   it("shows a clear empty state when nothing is due", async () => {
     renderDashboard();
     const section = await screen.findByTestId("calibration-reminders");
-    expect(await within(section).findByText("No calibrations overdue or due in the next 7 days.")).toBeInTheDocument();
+    expect(await within(section).findByText("No calibrations overdue, due in the next 7 days or never done.")).toBeInTheDocument();
   });
 
   it("is hidden, and not requested, without calibration:view", async () => {
@@ -152,7 +172,7 @@ describe("Dashboard calibration reminders", () => {
     state.calibrationStatus = 403;
     renderDashboard();
     const section = await screen.findByTestId("calibration-reminders");
-    expect(await within(section).findByText("No calibrations overdue or due in the next 7 days.")).toBeInTheDocument();
+    expect(await within(section).findByText("No calibrations overdue, due in the next 7 days or never done.")).toBeInTheDocument();
   });
 
   it("refreshes when the page regains focus: a completed calibration drops off with its new due date", async () => {
@@ -163,7 +183,7 @@ describe("Dashboard calibration reminders", () => {
     state.calibration = [];
     await act(async () => { window.dispatchEvent(new Event("focus")); });
     await waitFor(() => expect(screen.queryByRole("link", { name: /Scale/ })).toBeNull());
-    expect(screen.getByText("No calibrations overdue or due in the next 7 days.")).toBeInTheDocument();
+    expect(screen.getByText("No calibrations overdue, due in the next 7 days or never done.")).toBeInTheDocument();
   });
 
   it("an unfinished calibration leaves the reminder in place on refresh", async () => {

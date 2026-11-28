@@ -65,7 +65,8 @@ export type CalibrationDevice = {
   task_count: number;
 };
 
-// GET /api/pest/calibration/reminders — active devices overdue, due today or due within 7 days.
+// GET /api/pest/calibration/reminders — active devices overdue, due today or due within 7 days,
+// then active scheduled devices that have never been calibrated.
 export type CalibrationReminder = {
   device_id: string;
   name: string;
@@ -74,9 +75,10 @@ export type CalibrationReminder = {
   frequency_type: FrequencyType;
   custom_interval_value: number | null;
   custom_interval_unit: CustomIntervalUnit | null;
-  due_status: "overdue" | "due_today" | "due_soon";
-  due_date: string;
-  days_until: number;
+  // never_calibrated: scheduled but never calibrated — no due date or day count.
+  due_status: "overdue" | "due_today" | "due_soon" | "never_calibrated";
+  due_date: string | null;
+  days_until: number | null;
   last_performed_date: string | null;
 };
 

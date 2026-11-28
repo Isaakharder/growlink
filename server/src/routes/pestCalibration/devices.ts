@@ -152,8 +152,10 @@ async function computeDueForDevices(organizationId: string, devices: DeviceSched
 
 // ── dashboard reminders ───────────────────────────────────────────────────
 
-// Active devices that are overdue, due today or due within the next 7 days,
-// most overdue first. Deactivated devices never appear.
+// Active devices that are overdue, due today or due within the next 7 days
+// (most overdue first), then scheduled devices that have never been
+// calibrated (no due date or day count — none exists to report).
+// Deactivated and on-demand devices never appear.
 devicesRouter.get("/pest/calibration/reminders", canView, async (req, res) => {
   const organizationId = req.organizationId;
 
@@ -185,8 +187,15 @@ devicesRouter.get("/pest/calibration/reminders", canView, async (req, res) => {
       custom_interval_unit: device.custom_interval_unit,
       ...dueByDeviceId.get(device.id)!
     }))
-    .filter((r) => r.due_status === "overdue" || r.due_status === "due_today" || r.due_status === "due_soon")
-    .sort((a, b) => (a.days_until! - b.days_until!) || a.name.localeCompare(b.name));
+    .filter((r) => ["overdue", "due_today", "due_soon", "never_calibrated"].includes(r.due_status))
+    .sort((a, b) => {
+      // Dated reminders first by days until due; never-calibrated after, by name.
+      if (a.days_until === null || b.days_until === null) {
+        if (a.days_until !== b.days_until) return a.days_until === null ? 1 : -1;
+        return a.name.localeCompare(b.name);
+      }
+      return (a.days_until - b.days_until) || a.name.localeCompare(b.name);
+    });
 
   return res.json(reminders);
 });

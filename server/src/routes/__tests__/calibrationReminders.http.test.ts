@@ -147,7 +147,7 @@ async function insertRecord(deviceId: string, effectiveDate: string, enteredAt =
 async function reminders(user = OWNER, org = ORG) {
   const res = await call("GET", "/pest/calibration/reminders", undefined, user, org);
   assert.equal(res.status, 200, JSON.stringify(res.body));
-  return res.body as Array<{ device_id: string; name: string; area: string | null; due_date: string; days_until: number; due_status: string }>;
+  return res.body as Array<{ device_id: string; name: string; area: string | null; due_date: string | null; days_until: number | null; due_status: string }>;
 }
 
 // ── tests ────────────────────────────────────────────────────────────────────
@@ -222,7 +222,33 @@ test("frequency change applies to the reminder; on-demand and never-calibrated d
     ["Never", "never_calibrated", null],
     ["On demand", "on_demand", null]
   ]);
-  assert.deepEqual((await reminders()).map((x) => x.name), ["Changed"]);
+  // The never-calibrated device is listed after the dated reminders, with no due date or count.
+  assert.deepEqual((await reminders()).map((x) => [x.name, x.due_status, x.due_date, x.days_until]), [
+    ["Changed", "overdue", day(-23), -23],
+    ["Never", "never_calibrated", null, null]
+  ]);
+});
+
+test("never-calibrated: active scheduled devices are listed; inactive and on-demand ones are not; calibrating removes it", async () => {
+  await createDevice("B never", { frequency_type: "quarterly" });
+  await createDevice("A never", { frequency_type: "custom", custom_interval_value: 10, custom_interval_unit: "days" });
+  await createDevice("On demand never", { frequency_type: "on_demand" });
+  const inactive = await createDevice("Inactive never", { frequency_type: "monthly" });
+  assert.equal((await call("POST", `/pest/calibration/devices/${inactive}/archive`)).status, 204);
+  const dueToday = await createDevice("Due today", { frequency_type: "weekly" });
+  await insertRecord(dueToday, day(-7));
+
+  const list = await reminders();
+  assert.deepEqual(list.map((r) => [r.name, r.due_status, r.due_date, r.days_until]), [
+    ["Due today", "due_today", day(0), 0],
+    ["A never", "never_calibrated", null, null],
+    ["B never", "never_calibrated", null, null]
+  ]);
+
+  // Calibrating it today gives it a real due date 10 days out: off the reminders.
+  const aNever = list.find((r) => r.name === "A never")!;
+  assert.equal((await complete(aNever.device_id, day(0))).status, 201);
+  assert.deepEqual((await reminders()).map((r) => r.name), ["Due today", "B never"]);
 });
 
 test("a completed calibration refreshes the reminder; starting one without finishing does not clear it", async () => {
