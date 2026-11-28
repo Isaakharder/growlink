@@ -498,16 +498,149 @@ body.native-shell #root {
   margin-top: 0.55rem;
 }
 
-/* ── Dashboard reminder cards (pest applications + calibrations) ──────────
-   Small content-width cards in a wrapping row. Everything is scoped to
-   .dashboard-reminders-section so no other card, alert or error shrinks. */
-.dashboard-reminders-section .dashboard-reminders-empty {
-  margin: 0.5rem 0 0;
+/* ── Dashboard Alerts / Reminders: button, load error and popup ──────────── */
+.dashboard-alerts-button {
+  display: block;
+  width: 100%;
+  min-height: 48px;
+  margin-top: 0.55rem;
+  padding: 0.7rem 1rem;
+  border: 1px solid #912018;
+  border-radius: 12px;
+  background: #b42318;
+  color: #fff;
+  font-size: 1rem;
+  font-weight: 700;
+  text-align: center;
+  cursor: pointer;
+}
+
+.dashboard-alerts-button:hover {
+  background: #912018;
+}
+
+.dashboard-alerts-button:focus-visible {
+  outline: 3px solid #fda29b;
+  outline-offset: 2px;
+}
+
+.dashboard-alerts-error {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem 0.75rem;
+  margin-top: 0.55rem;
+  padding: 0.55rem 0.8rem;
+  border: 1px solid #fecdca;
+  border-radius: 10px;
+  background: #fff5f5;
+  color: #b42318;
+  font-size: 0.9rem;
+  font-weight: 600;
+}
+
+.dashboard-alerts-error button,
+.dashboard-alerts-modal-header button {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-weight: 600;
+  padding: 0.45rem 0.9rem;
+  cursor: pointer;
+}
+
+.dashboard-alerts-error button {
+  min-height: 36px;
+  border-color: #fecdca;
+  color: #b42318;
+}
+
+.dashboard-alerts-error button:focus-visible,
+.dashboard-alerts-modal-header button:focus-visible {
+  outline: 2px solid var(--brand, #0f7660);
+  outline-offset: 2px;
+}
+
+.dashboard-alerts-modal {
+  display: flex;
+  flex-direction: column;
+  width: min(760px, 100%);
+  max-height: calc(100vh - 2rem);
+  max-height: calc(100dvh - 2rem);
+  overflow: hidden;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  box-shadow: var(--shadow);
+}
+
+.dashboard-alerts-modal-header {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.85rem 1.15rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.dashboard-alerts-modal-header h2 {
+  margin: 0;
+  font-size: 1.05rem;
+}
+
+.dashboard-alerts-modal-header button {
+  min-height: 44px;
+  min-width: 44px;
+}
+
+.dashboard-alerts-modal-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 0.4rem 1.15rem 1.15rem;
+}
+
+.dashboard-alerts-modal-body section + section {
+  margin-top: 1.1rem;
+}
+
+.dashboard-alerts-modal-body h3 {
+  margin: 0.75rem 0 0;
+  font-size: 0.95rem;
+}
+
+.dashboard-alerts-modal .dashboard-alerts-empty {
+  margin: 0.45rem 0 0;
   font-size: 0.9em;
   color: var(--text-muted);
 }
 
-.dashboard-reminders-section .dashboard-reminder-list {
+.dashboard-alerts-modal .dashboard-alerts-group-error {
+  margin: 0.45rem 0 0;
+  font-size: 0.9em;
+  font-weight: 600;
+  color: #b42318;
+}
+
+/* The Planned Jobs row a pest reminder opened. */
+.varieties-table tr.pest-planner-job-focused > td {
+  background: var(--brand-soft, #d8f3eb);
+}
+
+.varieties-table tr.pest-planner-job-focused {
+  outline: 2px solid var(--brand, #0f7660);
+  outline-offset: -2px;
+}
+
+/* ── Compact reminder cards (pest applications + calibrations) ────────────
+   Small content-width cards in a wrapping row. Scoped to the Alerts /
+   Reminders popup so no other card, alert or error shrinks. */
+
+.dashboard-alerts-modal .dashboard-reminder-list {
   list-style: none;
   margin: 0.7rem 0 0;
   padding: 0;
@@ -517,13 +650,13 @@ body.native-shell #root {
   gap: 0.5rem;
 }
 
-.dashboard-reminders-section .dashboard-reminder-list > li {
+.dashboard-alerts-modal .dashboard-reminder-list > li {
   display: flex;
   min-width: 0;
   max-width: 100%;
 }
 
-.dashboard-reminders-section .dashboard-reminder-card {
+.dashboard-alerts-modal .dashboard-reminder-card {
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
@@ -543,7 +676,7 @@ body.native-shell #root {
   text-decoration: none;
 }
 
-.dashboard-reminders-section .dashboard-reminder-status {
+.dashboard-alerts-modal .dashboard-reminder-status {
   font-size: 0.72rem;
   font-weight: 700;
   letter-spacing: 0.05em;
@@ -551,17 +684,17 @@ body.native-shell #root {
   color: var(--text-muted);
 }
 
-.dashboard-reminders-section .dashboard-reminder-title .pest-todo-type-badge {
+.dashboard-alerts-modal .dashboard-reminder-title .pest-todo-type-badge {
   font-size: 0.75em;
   vertical-align: middle;
 }
 
-.dashboard-reminders-section .dashboard-reminder-meta {
+.dashboard-alerts-modal .dashboard-reminder-meta {
   font-size: 0.8rem;
   color: var(--text-muted);
 }
 
-.dashboard-reminders-section .dashboard-reminder-footer {
+.dashboard-alerts-modal .dashboard-reminder-footer {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -571,7 +704,7 @@ body.native-shell #root {
   color: var(--text-muted);
 }
 
-.dashboard-reminders-section .dashboard-pest-progress {
+.dashboard-alerts-modal .dashboard-pest-progress {
   display: inline-block;
   padding: 0.05rem 0.45rem;
   border: 1px solid var(--border);
@@ -582,56 +715,56 @@ body.native-shell #root {
   white-space: nowrap;
 }
 
-.dashboard-reminders-section .dashboard-pest-progress.is-in-progress {
+.dashboard-alerts-modal .dashboard-pest-progress.is-in-progress {
   background: var(--brand-soft, #d8f3eb);
   color: var(--brand, #0f7660);
 }
 
 /* Tones. Pest keeps its existing colours (red overdue, green today, neutral later). */
-.dashboard-reminders-section .dashboard-reminder-overdue {
+.dashboard-alerts-modal .dashboard-reminder-overdue {
   background: #fff5f5;
   border-color: #fecdca;
 }
 
-.dashboard-reminders-section .dashboard-reminder-overdue .dashboard-reminder-status {
+.dashboard-alerts-modal .dashboard-reminder-overdue .dashboard-reminder-status {
   color: #b42318;
 }
 
-.dashboard-reminders-section .dashboard-reminder-today {
+.dashboard-alerts-modal .dashboard-reminder-today {
   background: var(--brand-soft, #d8f3eb);
   border-color: var(--brand, #0f7660);
 }
 
-.dashboard-reminders-section .dashboard-reminder-today .dashboard-reminder-status {
+.dashboard-alerts-modal .dashboard-reminder-today .dashboard-reminder-status {
   color: var(--brand, #0f7660);
 }
 
 /* Calibration: amber for due today / due soon, and for never calibrated
    (needs doing, but has no due date so it is not shown as overdue). */
-.dashboard-reminders-section .dashboard-reminder-upcoming,
-.dashboard-reminders-section .dashboard-reminder-needed {
+.dashboard-alerts-modal .dashboard-reminder-upcoming,
+.dashboard-alerts-modal .dashboard-reminder-needed {
   background: #fffbeb;
   border-color: #fcd34d;
 }
 
-.dashboard-reminders-section .dashboard-reminder-upcoming .dashboard-reminder-status,
-.dashboard-reminders-section .dashboard-reminder-needed .dashboard-reminder-status {
+.dashboard-alerts-modal .dashboard-reminder-upcoming .dashboard-reminder-status,
+.dashboard-alerts-modal .dashboard-reminder-needed .dashboard-reminder-status {
   color: #92400e;
 }
 
-.dashboard-reminders-section .dashboard-reminder-needed {
+.dashboard-alerts-modal .dashboard-reminder-needed {
   border-style: dashed;
 }
 
-.dashboard-reminders-section a.dashboard-reminder-card {
+.dashboard-alerts-modal a.dashboard-reminder-card {
   cursor: pointer;
 }
 
-.dashboard-reminders-section a.dashboard-reminder-card:hover {
+.dashboard-alerts-modal a.dashboard-reminder-card:hover {
   border-color: var(--brand, #0f7660);
 }
 
-.dashboard-reminders-section a.dashboard-reminder-card:focus-visible {
+.dashboard-alerts-modal a.dashboard-reminder-card:focus-visible {
   outline: 2px solid var(--brand, #0f7660);
   outline-offset: 2px;
 }

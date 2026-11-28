@@ -2,8 +2,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { usePermissions } from "../hooks/usePermissions";
-import { CalibrationReminder } from "./pestCalibration/types";
-import { CALIBRATION_NEEDED_LABEL, calibrationDueLabel, formatCalendarDate, frequencyLabel } from "./pestCalibration/dueLabels";
+import { DashboardAlerts } from "./dashboard/DashboardAlerts";
 import { ModalOverlay } from "../components/ModalOverlay";
 import { ExpandChartButton, FullscreenChartOverlay, useFullscreenChart } from "../components/charts/FullscreenChart";
 import { formatWeekAxisTick } from "../components/charts/weekAxis";
@@ -427,55 +426,6 @@ type YieldProjectionSummary =
       grandTotal: number;
     };
 
-// ── Pest reminder types & helpers ────────────────────────────────────────────
-
-type PestReminder = {
-  id: string;
-  type: "spray" | "drench";
-  status: "pending" | "in_progress";
-  application_date: string | null;
-  chemical_snapshot: { name?: string } | null;
-  target_snapshot: {
-    target_mode?: string;
-    valve_names?: string[];
-    group_names?: string[];
-  } | null;
-};
-
-// Returns the number of calendar days between today (local midnight) and the
-// application date. Negative = overdue. Uses local date construction to avoid
-// UTC-offset bugs (e.g. a YYYY-MM-DD stored as midnight UTC appearing as the
-// previous day for North American timezones).
-function daysUntilApplication(dateStr: string): number {
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-  const [y, m, d] = dateStr.split("-").map(Number);
-  const appDate = new Date(y, m - 1, d); // local midnight
-  return Math.round((appDate.getTime() - today.getTime()) / 86_400_000);
-}
-
-function pestReminderLabel(days: number): string {
-  if (days < 0) return `Overdue by ${Math.abs(days)} day${Math.abs(days) === 1 ? "" : "s"}`;
-  if (days === 0) return "Due today";
-  if (days === 1) return "Due tomorrow";
-  return `Due in ${days} days`;
-}
-
-function pestTargetSummary(
-  target: { target_mode?: string; valve_names?: string[]; group_names?: string[] } | null
-): string {
-  if (!target) return "—";
-  if (target.target_mode === "valve" && target.valve_names?.length) {
-    const n = target.valve_names;
-    return n.length <= 3 ? n.join(", ") : `${n.length} valves`;
-  }
-  if (target.group_names?.length) {
-    const n = target.group_names;
-    return n.length <= 3 ? n.join(", ") : `${n.length} groups`;
-  }
-  return "—";
-}
-
 export function DashboardPage() {
   const [organizationId, setOrganizationId] = useState<string>("unknown");
   const [backend, setBackend] = useState<ServiceState>(INITIAL_SERVICE_STATE);
@@ -505,15 +455,6 @@ export function DashboardPage() {
   );
   const [yieldProjection, setYieldProjection] = useState<YieldProjectionSummary | null>(null);
 
-  // Pest reminders
-  const { can, canAny } = usePermissions();
-  // Calibration reminders link to the Calibration page, which needs calibration:view.
-  const canViewCalibration = can("calibration:view");
-  const [calibrationReminders, setCalibrationReminders] = useState<CalibrationReminder[]>([]);
-  const [calibrationLoading, setCalibrationLoading] = useState(false);
-  const [calibrationError, setCalibrationError] = useState<string | null>(null);
-  const [pestTodos, setPestTodos] = useState<PestReminder[]>([]);
-  const [pestLoading, setPestLoading] = useState(false);
 
   // Fetch organization ID on mount to scope all dashboard settings
   useEffect(() => {
@@ -585,65 +526,6 @@ export function DashboardPage() {
     void fetchYieldProjection();
     return () => { active = false; };
   }, []);
-
-  // Fetch active pest todos for the reminder card.
-  // canAny returns true while membership is loading (optimistic), so the fetch
-  // fires on mount. The server enforces permission; a 403 is silently ignored.
-  useEffect(() => {
-    let active = true;
-    async function fetchPestReminders() {
-      setPestLoading(true);
-      try {
-        const res = await apiFetch("/api/pest/todos?status=active");
-        if (!res.ok || !active) return;
-        const data = (await res.json()) as PestReminder[];
-        if (active) setPestTodos(data);
-      } catch {
-        // Non-critical — silently skip
-      } finally {
-        if (active) setPestLoading(false);
-      }
-    }
-    void fetchPestReminders();
-    return () => { active = false; };
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  // Calibration reminders: computed server-side by the same due-date
-  // calculation as the Calibration page. Refetched when the tab regains
-  // focus, so a calibration completed elsewhere (another tab, the phone)
-  // drops off or moves to its new due date without a reload.
-  useEffect(() => {
-    if (!canViewCalibration) {
-      setCalibrationReminders([]);
-      return;
-    }
-    let active = true;
-    async function fetchCalibrationReminders() {
-      setCalibrationLoading(true);
-      try {
-        const res = await apiFetch("/api/pest/calibration/reminders");
-        if (!active) return;
-        if (res.status === 403) { setCalibrationReminders([]); setCalibrationError(null); return; }
-        if (!res.ok) throw new Error("Couldn't load calibration reminders.");
-        const data = (await res.json()) as CalibrationReminder[];
-        if (active) { setCalibrationReminders(data); setCalibrationError(null); }
-      } catch {
-        if (active) setCalibrationError("Couldn't load calibration reminders.");
-      } finally {
-        if (active) setCalibrationLoading(false);
-      }
-    }
-    void fetchCalibrationReminders();
-    const onVisible = () => { if (document.visibilityState === "visible") void fetchCalibrationReminders(); };
-    document.addEventListener("visibilitychange", onVisible);
-    window.addEventListener("focus", onVisible);
-    return () => {
-      active = false;
-      document.removeEventListener("visibilitychange", onVisible);
-      window.removeEventListener("focus", onVisible);
-    };
-  }, [canViewCalibration]);
 
   useEffect(() => {
     let active = true;
@@ -826,20 +708,6 @@ export function DashboardPage() {
     [preferences.yieldTrends.pieColors, yieldPieSlices]
   );
 
-  // Jobs with an application_date that is overdue or within the next 7 days,
-  // sorted: most-overdue first, then due today, then soonest upcoming.
-  const upcomingReminders = useMemo(() => {
-    const WINDOW = 7;
-    return pestTodos
-      .filter((t) => {
-        if (!t.application_date) return false;
-        const days = daysUntilApplication(t.application_date);
-        return days <= WINDOW;
-      })
-      .map((t) => ({ ...t, daysUntil: daysUntilApplication(t.application_date!) }))
-      .sort((a, b) => a.daysUntil - b.daysUntil);
-  }, [pestTodos]);
-
   const hasYieldTrendData = yieldTrendPoints.length > 0;
   /** Weekly kg by Color full-screen view; it renders the same memoised points as the card. */
   const fullscreenChart = useFullscreenChart<"weeklyKgByColor">();
@@ -878,90 +746,9 @@ export function DashboardPage() {
         </button>
       </header>
 
-      {/* ── Upcoming Pest Applications ──────────────────────────────────────── */}
-      {canAny(["pest:view", "pest:edit"]) ? (
-        <div className="coming-soon-card dashboard-reminders-section" data-testid="pest-reminders">
-          <h2>Upcoming Pest Applications</h2>
+      {/* Alerts / Reminders: one button; the reminders open in a popup. */}
+      <DashboardAlerts />
 
-          {pestLoading ? (
-            <p className="dashboard-reminders-empty">Loading…</p>
-          ) : upcomingReminders.length === 0 ? (
-            <p className="dashboard-reminders-empty">No pest applications due in the next 7 days.</p>
-          ) : (
-            <ul className="dashboard-reminder-list">
-              {upcomingReminders.map((todo) => {
-                const chemName = todo.chemical_snapshot?.name ?? "Unknown chemical";
-                const target   = pestTargetSummary(todo.target_snapshot);
-                const label    = pestReminderLabel(todo.daysUntil);
-                const tone     = todo.daysUntil < 0 ? "overdue" : todo.daysUntil === 0 ? "today" : "later";
-
-                return (
-                  <li key={todo.id} className={`dashboard-reminder-card dashboard-pest-reminder dashboard-reminder-${tone}`}>
-                    <span className="dashboard-reminder-status">{label}</span>
-                    <span className="dashboard-reminder-title">
-                      <strong>{chemName}</strong>{" "}
-                      <span className="pest-todo-type-badge" data-type={todo.type}>
-                        {todo.type === "spray" ? "Spray" : "Drench"}
-                      </span>
-                    </span>
-                    <span className="dashboard-reminder-meta">for {target}</span>
-                    <span className="dashboard-reminder-footer">
-                      <span className="dashboard-reminder-date">{todo.application_date}</span>
-                      <span className={`dashboard-pest-progress${todo.status === "in_progress" ? " is-in-progress" : ""}`}>
-                        {todo.status === "in_progress" ? "In Progress" : "Not Started"}
-                      </span>
-                    </span>
-                  </li>
-                );
-              })}
-            </ul>
-          )}
-        </div>
-      ) : null}
-
-      {/* ── Calibration Reminders ───────────────────────────────────────────── */}
-      {canViewCalibration ? (
-        <div className="coming-soon-card dashboard-reminders-section" data-testid="calibration-reminders">
-          <h2>Calibration Reminders</h2>
-
-          {calibrationLoading && calibrationReminders.length === 0 ? (
-            <p className="dashboard-reminders-empty">Loading…</p>
-          ) : calibrationError ? (
-            <p className="dashboard-reminders-empty">{calibrationError}</p>
-          ) : calibrationReminders.length === 0 ? (
-            <p className="dashboard-reminders-empty">No calibrations overdue, due in the next 7 days or never done.</p>
-          ) : (
-            <ul className="dashboard-reminder-list">
-              {calibrationReminders.map((reminder) => {
-                // Never calibrated: no due date exists, so none is shown or counted.
-                const neverCalibrated = reminder.due_status === "never_calibrated" || !reminder.due_date;
-                const label = neverCalibrated ? CALIBRATION_NEEDED_LABEL : calibrationDueLabel(reminder.due_status, reminder.days_until);
-                const tone = neverCalibrated ? "needed" : reminder.due_status === "overdue" ? "overdue" : "upcoming";
-                const due = reminder.due_date ? formatCalendarDate(reminder.due_date) : null;
-                return (
-                  <li key={reminder.device_id}>
-                    <Link
-                      to={`/pest-control/calibration?device=${encodeURIComponent(reminder.device_id)}`}
-                      className={`dashboard-reminder-card dashboard-calibration-reminder dashboard-reminder-${tone}`}
-                      aria-label={`${reminder.name}${reminder.area ? `, ${reminder.area}` : ""}: ${label}${due ? `, due ${due}` : ""}. Open calibration device.`}
-                    >
-                      <span className="dashboard-reminder-status">{label}</span>
-                      <span className="dashboard-reminder-title"><strong>{reminder.name}</strong></span>
-                      {reminder.area ? <span className="dashboard-reminder-meta">{reminder.area}</span> : null}
-                      <span className="dashboard-reminder-footer">
-                        {due ? <span className="dashboard-reminder-date">Due {due}</span> : null}
-                        <span className="dashboard-reminder-frequency">
-                          {frequencyLabel(reminder.frequency_type, reminder.custom_interval_value, reminder.custom_interval_unit)}
-                        </span>
-                      </span>
-                    </Link>
-                  </li>
-                );
-              })}
-            </ul>
-          )}
-        </div>
-      ) : null}
 
       {visibleGreenhouseSnapshots.length > 0 ? (
         <div className="coming-soon-card">

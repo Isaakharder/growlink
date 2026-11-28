@@ -217,7 +217,23 @@ export function PestPlannerPage() {
 
   // ── Tab state
   type PlannerTab = "create" | "planned";
-  const [activeTab, setActiveTab] = useState<PlannerTab>("create");
+  // ?tab=planned&job=<id> (from a Dashboard reminder) opens Planned Jobs with that job highlighted.
+  // Read once at mount from the URL (works with or without a router around the page).
+  const [{ focusJobId, openPlanned }] = useState(() => {
+    const params = new URLSearchParams(typeof window === "undefined" ? "" : window.location.search);
+    const job = params.get("job");
+    return { focusJobId: job, openPlanned: params.get("tab") === "planned" || Boolean(job) };
+  });
+  const [activeTab, setActiveTab] = useState<PlannerTab>(openPlanned ? "planned" : "create");
+  // Focus the job's row once, whenever it actually mounts (the jobs table can
+  // appear after the page's own loading state, so an effect could miss it).
+  const focusedJobOnceRef = useRef(false);
+  const focusJobRow = useCallback((row: HTMLTableRowElement | null) => {
+    if (!row || focusedJobOnceRef.current) return;
+    focusedJobOnceRef.current = true;
+    row.scrollIntoView?.({ block: "center" });
+    row.focus({ preventScroll: true });
+  }, []);
 
   // ── Planned application date (defaults to today in local time)
   const [applicationDate, setApplicationDate] = useState<string>(() => {
@@ -1140,7 +1156,14 @@ export function PestPlannerPage() {
                     const qty      = todoChemQuantity(todo.calculation_snapshot);
                     const isInProgress = todo.status === "in_progress";
                     return (
-                      <tr key={todo.id}>
+                      <tr
+                        key={todo.id}
+                        className={todo.id === focusJobId ? "pest-planner-job-focused" : undefined}
+                        data-testid={`pest-job-${todo.id}`}
+                        ref={todo.id === focusJobId ? focusJobRow : undefined}
+                        tabIndex={todo.id === focusJobId ? -1 : undefined}
+                        aria-label={todo.id === focusJobId ? `${chemName} (opened from a reminder)` : undefined}
+                      >
                         <td><strong>{chemName}</strong></td>
                         <td>
                           <span className="pest-todo-type-badge" data-type={todo.type}>
