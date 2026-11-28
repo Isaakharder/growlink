@@ -30,8 +30,13 @@ let revisions: Mix[];
 let posts: Array<Record<string, any>>;
 let patches: Array<Record<string, any>>;
 let failNextPost: boolean;
+let rejectNextPost: boolean;
+let failNextComplete: "error" | "lost" | null;
+let completeCalls: number;
+let records: number;
+let deductions: number;
 
-function setup(opts: { rows: number; doneRows?: number; mixesMade?: number }) {
+function setup(opts: { rows: number; doneRows?: number; mixesMade?: number; phaseCompleted?: boolean }) {
   const rows = Array.from({ length: opts.rows }, (_, i) => {
     const done = i < (opts.doneRows ?? 0);
     const m = Math.min(Math.floor(i / 2) + 1, opts.mixesMade ?? 1);
@@ -42,7 +47,7 @@ function setup(opts: { rows: number; doneRows?: number; mixesMade?: number }) {
     chemical_snapshot: { id: CHEM, name: "Kontos", rate_unit: "ml_per_acre", rate_value: 1000 },
     target_snapshot: { group_ids: ["g1"], group_names: ["Phase 1"] }, sprayer_snapshot: { name: "Wanjet" }, tank_snapshot: {},
     calculation_snapshot: PLAN, instructions: null, created_at: "2026-11-26T08:00:00Z", completed_at: null,
-    progress_snapshot: { phases: [{ phaseId: "g1", phaseName: "Phase 1", completed: false, completedAt: null, rows }] }
+    progress_snapshot: { phases: [{ phaseId: "g1", phaseName: "Phase 1", completed: opts.phaseCompleted ?? false, completedAt: opts.phaseCompleted ? "2026-11-27T08:00:00Z" : null, rows }] }
   };
   mixes = Array.from({ length: opts.mixesMade ?? 0 }, (_, i) => ({
     id: `m${i + 1}`, client_key: `k${i + 1}`, mix_number: i + 1, status: i + 1 === opts.mixesMade ? "active" : "completed",
@@ -55,6 +60,11 @@ function setup(opts: { rows: number; doneRows?: number; mixesMade?: number }) {
   posts = [];
   patches = [];
   failNextPost = false;
+  rejectNextPost = false;
+  failNextComplete = null;
+  completeCalls = 0;
+  records = 0;
+  deductions = 0;
 }
 
 const json = (body: unknown, status = 200) => Promise.resolve({ ok: status < 400, status, json: async () => body });
@@ -62,11 +72,17 @@ const json = (body: unknown, status = 200) => Promise.resolve({ ok: status < 400
 function fakeServer(path: string, init?: { method?: string; body?: string }) {
   const method = init?.method ?? "GET";
   const body = init?.body ? JSON.parse(init.body) : null;
-  if (path === "/api/pest/todos?status=active") return json([todo]);
+  // Copies, as over the network: the page never sees server-side edits it didn't fetch.
+  if (path === "/api/pest/todos?status=active") return json(todo.status === "completed" ? [] : [structuredClone(todo)]);
+  if (path === "/api/pest/todos?status=completed" && todo.status === "completed") return json([structuredClone(todo)]);
   if (path === "/api/pest/todos?status=completed") return json([]);
   if (path.endsWith("/mixes") && method === "GET") return json({ available: true, mixes, revisions });
   if (path.endsWith("/mixes") && method === "POST") {
     posts.push(body);
+    if (rejectNextPost) {
+      rejectNextPost = false;
+      return json({ message: "Leftover can't be more than the tank held." }, 400);
+    }
     if (failNextPost) {
       failNextPost = false;
       // The server saved it, but the response never arrived.
@@ -81,10 +97,24 @@ function fakeServer(path: string, init?: { method?: string; body?: string }) {
     return json({ id: todo.id });
   }
   if (path.endsWith("/complete")) {
+    completeCalls++;
+    if (failNextComplete === "error") {
+      failNextComplete = null;
+      return json({ message: "Failed to complete job." }, 500);
+    }
+    // Same rule as pest_job_complete: one record and one deduction per job;
+    // a repeat returns already_completed.
+    if (todo.status === "completed") return json({ ok: true, already_completed: true });
+    const lost = failNextComplete === "lost";
+    failNextComplete = null;
+    records++;
+    deductions++;
     for (const m of mixes) m.status = "completed";
     const rows = todo.progress_snapshot.phases.flatMap((p: any) => p.rows);
     const summary = summarizeMixes(planFromTodo(todo), mixes.map((m) => ({ ...m, estimated: m.amount_source === "planned_estimate" })) as any, rows, { assumeClosed: true });
     todo.status = "completed";
+    // The server saved it, but the response never arrived.
+    if (lost) return Promise.reject(new TypeError("Network request failed"));
     return json({ ok: true, todo: { id: todo.id }, mix_summary: summary });
   }
   return json({});
@@ -261,5 +291,129 @@ describe("Mobile Pest Log mixes", () => {
     await waitFor(() => expect(posts).toHaveLength(1));
     expect(posts[0]).toMatchObject({ client_key: "k1", confirm: true, water_l: 600, leftover_l: null });
     await waitFor(() => expect(screen.queryByText("Planned estimate")).toBeNull());
+  });
+});
+
+// The Pristine job's state: every row checked, the section marked complete,
+// and the last tank still open — then the job is closed and reopened.
+describe("Finish job / Save record", () => {
+  const finishCard = () => screen.getByTestId("finish-job");
+  const finishButton = () => within(finishCard()).getByRole("button", { name: "Finish job / Save record" });
+
+  async function reopen(user: ReturnType<typeof userEvent.setup>) {
+    await user.click(screen.getByRole("button", { name: "← Back" }));
+    await user.click(await screen.findByRole("button", { name: /Kontos/ }));
+    await screen.findByTestId("mix-progress");
+  }
+
+  it("isn't offered while rows remain", async () => {
+    setup({ rows: 4, doneRows: 3, mixesMade: 2 });
+    await openJob(userEvent.setup());
+    expect(screen.queryByTestId("finish-job")).toBeNull();
+  });
+
+  it("is visible on a fully checked job after reopening, and asks for the last tank's leftover", async () => {
+    setup({ rows: 4, doneRows: 4, mixesMade: 3, phaseCompleted: true });
+    const user = userEvent.setup();
+    await openJob(user);
+    await reopen(user);
+
+    expect(within(finishCard()).getByText("All 4 rows are done")).toBeInTheDocument();
+    expect(within(finishCard()).getByText(/Mix #3 is still open/)).toBeInTheDocument();
+    await user.click(finishButton());
+    const form = within(finishCard()).getByTestId("leftover-form");
+    expect(within(form).getByText("Close Mix #3 and save the record")).toBeInTheDocument();
+    await user.type(within(form).getByLabelText("Leftover (L)"), "0");
+    await user.click(within(form).getByRole("button", { name: "Save record" }));
+
+    expect(await screen.findByTestId("planned-vs-actual")).toBeInTheDocument();
+    expect(posts).toHaveLength(1);
+    expect(posts[0]).toMatchObject({ client_key: "k3", leftover_l: 0, status: "completed" });
+    expect(completeCalls).toBe(1);
+    expect(records).toBe(1);
+    expect(deductions).toBe(1);
+  });
+
+  it("a failed save keeps the button with the error; retrying saves once without closing the tank again", async () => {
+    setup({ rows: 4, doneRows: 4, mixesMade: 3, phaseCompleted: true });
+    const user = userEvent.setup();
+    await openJob(user);
+    await user.click(finishButton());
+    await user.type(within(finishCard()).getByLabelText("Leftover (L)"), "0");
+    failNextComplete = "error";
+    await user.click(within(finishCard()).getByRole("button", { name: "Save record" }));
+
+    expect(await within(finishCard()).findByRole("alert")).toHaveTextContent("The record wasn't saved: Failed to complete job.");
+    expect(records).toBe(0);
+    // The tank was closed, so the retry goes straight to saving the record —
+    // and the button is still there after reopening the job.
+    await reopen(user);
+    expect(within(finishCard()).queryByText(/is still open/)).toBeNull();
+    await user.click(finishButton());
+
+    expect(await screen.findByTestId("planned-vs-actual")).toBeInTheDocument();
+    expect(posts).toHaveLength(1);
+    expect(completeCalls).toBe(2);
+    expect(records).toBe(1);
+    expect(deductions).toBe(1);
+  });
+
+  it("a lost response can be retried without a second record or deduction", async () => {
+    setup({ rows: 4, doneRows: 4, mixesMade: 3, phaseCompleted: true });
+    const user = userEvent.setup();
+    await openJob(user);
+    await user.click(finishButton());
+    await user.type(within(finishCard()).getByLabelText("Leftover (L)"), "0");
+    failNextComplete = "lost";
+    await user.click(within(finishCard()).getByRole("button", { name: "Save record" }));
+
+    expect(await within(finishCard()).findByRole("alert")).toHaveTextContent(/may not be saved.*can't be saved twice/);
+    // The server had saved it: the retry is answered already_completed.
+    await user.click(finishButton());
+    expect(await screen.findByText(/Spray record saved\./)).toBeInTheDocument();
+    expect(completeCalls).toBe(2);
+    expect(records).toBe(1);
+    expect(deductions).toBe(1);
+
+    // The job has left To Do, so there's nothing left to save twice.
+    await waitFor(() => expect(screen.queryByRole("button", { name: /Kontos/ })).toBeNull());
+  });
+
+  it("a failed tank close shows its error in the card and keeps the form for a retry", async () => {
+    setup({ rows: 4, doneRows: 4, mixesMade: 3, phaseCompleted: true });
+    const user = userEvent.setup();
+    await openJob(user);
+    await user.click(finishButton());
+    await user.type(within(finishCard()).getByLabelText("Leftover (L)"), "0");
+    rejectNextPost = true;
+    await user.click(within(finishCard()).getByRole("button", { name: "Save record" }));
+
+    expect(await within(finishCard()).findByRole("alert")).toHaveTextContent("Mix #3 wasn't closed: Leftover can't be more than the tank held.");
+    expect(completeCalls).toBe(0);
+    await user.click(within(finishCard()).getByRole("button", { name: "Save record" }));
+
+    expect(await screen.findByTestId("planned-vs-actual")).toBeInTheDocument();
+    expect(posts.map((p) => p.client_key)).toEqual(["k3", "k3"]);
+    expect(records).toBe(1);
+  });
+
+  it("works when the section's 'complete?' prompt was dismissed", async () => {
+    setup({ rows: 4, doneRows: 3, mixesMade: 2 });
+    vi.mocked(window.confirm).mockReturnValue(false);
+    const user = userEvent.setup();
+    await openJob(user);
+    await user.click(screen.getByRole("button", { name: /Row 4/ }));
+    await waitFor(() => expect(patches).toHaveLength(1));
+    expect(todo.progress_snapshot.phases[0].completed).toBe(false);
+
+    vi.mocked(window.confirm).mockReturnValue(true);
+    await user.click(finishButton());
+    await waitFor(() => expect(patches).toHaveLength(2));
+    expect(patches[1].progress_snapshot.phases[0].completed).toBe(true);
+    await user.type(within(finishCard()).getByLabelText("Leftover (L)"), "0");
+    await user.click(within(finishCard()).getByRole("button", { name: "Save record" }));
+
+    expect(await screen.findByTestId("planned-vs-actual")).toBeInTheDocument();
+    expect(records).toBe(1);
   });
 });

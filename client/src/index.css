@@ -13419,6 +13419,54 @@ details.pack-week-manual > :not(summary) {
   color: #4b3a9a;
 }
 
+/* Finish job / Save record. Sticky above the fixed .mobile-bottom-nav
+   (44px link + 2 × 0.65rem padding + border), so on a long row list it is
+   visible from any row without scrolling to the end. */
+.pest-finish-card {
+  position: sticky;
+  bottom: calc(44px + 1.3rem + 1px + env(safe-area-inset-bottom, 0px) + 0.5rem);
+  z-index: 4;
+  margin-top: 1rem;
+  padding: 0.8rem 0.9rem;
+  background: var(--surface);
+  border: 2px solid var(--brand);
+  border-radius: 12px;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.14);
+}
+
+.pest-finish-card .pest-section-form {
+  margin: 0;
+  border: none;
+  padding: 0;
+  background: transparent;
+}
+
+/* Scoped under the card so .mobile-page p doesn't grey them out. */
+.pest-finish-card .pest-finish-card-title {
+  margin: 0;
+  font-weight: 700;
+  color: var(--brand);
+}
+
+.pest-finish-card .pest-finish-card-hint {
+  margin: 0.2rem 0 0;
+  font-size: 0.82em;
+  color: var(--text-muted);
+}
+
+.pest-finish-button {
+  width: 100%;
+  margin-top: 0.6rem;
+}
+
+.pest-finish-card .pest-finish-error,
+.mobile-page .pest-finish-error {
+  margin: 0.55rem 0 0;
+  font-size: 0.88em;
+  font-weight: 600;
+  color: #b42318;
+}
+
 .pest-mix-unknown {
   color: #b45309;
 }
