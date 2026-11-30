@@ -58,11 +58,13 @@ async function resetDatabase() {
     insert into memberships values ('${OWNER}', '${ORG}', 'owner', '{}');
 
     create table varieties (id uuid primary key, organization_id uuid not null references organizations(id), name text not null,
-      color text, status text not null default 'active', product_code text not null default 'bell_pepper');
+      color text, status text not null default 'active', product_code text not null default 'bell_pepper',
+      case_kg double precision not null default 0);
     insert into varieties (id, organization_id, name, color) values
       ('${RED}', '${ORG}', 'Alpha Red', 'red'), ('${YEL}', '${ORG}', 'Charlie Yellow', 'yellow'),
       ('${GRN}', '${ORG}', 'Echo Green', 'green'), ('${ORA}', '${ORG}', 'Delta Orange', 'orange'),
       ('${OTHER_RED}', '${OTHER_ORG}', 'Foxtrot Red', 'red');
+    update varieties set case_kg = 5.15 where id = '${RED}';
 
     create table yield_sizes (id uuid primary key, organization_id uuid not null, name text not null, sort_order int not null,
       status text not null default 'active', product_code text not null);
@@ -236,12 +238,20 @@ test("snapshots reproduce the page's results before the samples are deleted; har
 
   // Every variety the page showed: same kg, cases, row count and size breakdown.
   assert.equal(live.byVariety.length, 3);
+  // The live page gets #51's configured case weight (Red 5.15 kg; the others have none set) ...
+  assert.deepEqual(live.byVariety.map((v: any) => [v.varietyId, v.caseKg]).sort(), [[GRN, null], [RED, 5.15], [YEL, null]].sort());
   for (const entry of live.byVariety) {
     const snapshot = byVariety.get(entry.varietyId)!;
     assert.equal(snapshot.projected_kg, entry.projectedKg, entry.varietyName);
     assert.equal(snapshot.projected_cases, entry.projectedCases, entry.varietyName);
     assert.equal(snapshot.valid_sample_count, entry.sampledRowCount, entry.varietyName);
     assert.deepEqual(snapshot.size_breakdown, entry.sizeBreakdown, entry.varietyName);
+  }
+
+  // ... but a snapshot stores no case weight, est. cases or what-if Harvest %: only the
+  // projection, its inputs and the historical size breakdown.
+  for (const snapshot of stored) {
+    assert.ok(!/caseKg|case_kg|harvest_?percent|what_?if/i.test(JSON.stringify(snapshot)), snapshot.variety_name);
   }
 
   // Honest labels.

@@ -966,6 +966,10 @@ body.native-shell #root {
   overflow-wrap: anywhere;
 }
 
+.dyp-size-table td:not(:first-child) {
+  white-space: nowrap;
+}
+
 .dyp-size-table th {
   font-size: 0.64rem;
   font-weight: 600;
@@ -995,6 +999,174 @@ body.native-shell #root {
   font-size: 0.68rem;
   color: var(--text-muted);
   line-height: 1.35;
+}
+
+.daily-yield-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+
+.daily-yield-header > div {
+  min-width: 0;
+  flex: 1 1 18rem;
+}
+
+.daily-yield-refresh {
+  min-height: 44px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-weight: 600;
+  padding: 0.5rem 0.9rem;
+  cursor: pointer;
+}
+
+.daily-yield-refresh:disabled {
+  opacity: 0.6;
+  cursor: progress;
+}
+
+.dyp-totals {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1.25rem;
+  margin-top: 0.6rem;
+  padding: 0.5rem 0.65rem;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-soft);
+}
+
+.dyp-totals-item {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding: 0.25rem 0.45rem;
+  border: 1px solid transparent;
+  border-radius: 8px;
+}
+
+.dyp-totals-label {
+  font-size: 0.68rem;
+  color: var(--text-muted);
+  text-transform: uppercase;
+}
+
+.dyp-totals-value {
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.dyp-totals-note {
+  font-size: 0.68rem;
+  color: var(--text-muted);
+}
+
+.dyp-harvest {
+  margin-top: 0.5rem;
+}
+
+.dyp-harvest-label {
+  display: block;
+  font-size: 0.7rem;
+  font-weight: 700;
+  color: var(--text-muted);
+  text-transform: uppercase;
+}
+
+.dyp-harvest-input-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  margin-top: 0.15rem;
+}
+
+.dyp-harvest-input {
+  width: 5.5rem;
+  min-height: 44px;
+  padding: 0.35rem 0.5rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 1rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.dyp-harvest-input[aria-invalid="true"] {
+  border-color: #b91c1c;
+}
+
+.dyp-harvest-help,
+.dyp-harvest-error {
+  margin: 0.2rem 0 0;
+  font-size: 0.68rem;
+  line-height: 1.35;
+}
+
+.dyp-harvest .dyp-harvest-help {
+  color: var(--text-muted);
+}
+
+.dyp-harvest .dyp-harvest-error {
+  color: #b91c1c;
+  font-weight: 600;
+}
+
+.dyp-whatif {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0.15rem 0.5rem;
+  margin-top: 0.4rem;
+  padding: 0.3rem 0.45rem;
+  border-radius: 6px;
+  font-size: 0.78rem;
+  background: var(--surface);
+  border: 1px solid var(--border);
+}
+
+.dyp-whatif-label {
+  color: var(--text-muted);
+}
+
+.dyp-whatif-values {
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.dyp-whatif-active {
+  border-color: #7c3aed;
+  border-style: dashed;
+}
+
+.dyp-whatif-active .dyp-whatif-label,
+.dyp-totals-item.dyp-whatif-active .dyp-totals-label {
+  color: #6d28d9;
+  font-weight: 600;
+}
+
+.dyp-whatif-tag {
+  border-color: #7c3aed;
+  color: #6d28d9;
+}
+
+.dyp-case-note {
+  margin: 0.3rem 0 0;
+  font-size: 0.68rem;
+  color: var(--text-muted);
+  line-height: 1.35;
+}
+
+.dyp-case-missing span {
+  font-weight: 600;
+  color: #b45309;
 }
 
 .daily-yield-samples {

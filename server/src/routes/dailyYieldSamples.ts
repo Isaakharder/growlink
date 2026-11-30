@@ -112,10 +112,27 @@ dailyYieldSamplesRouter.get("/daily-yield/projection", canViewSamples, async (re
     const projection = await computeTodayProjection(organizationId);
     if (!projection.hasProjection) return res.json(projection);
 
-    const sources = await loadSizeSources(
-      organizationId,
-      projection.byVariety.map((entry) => entry.varietyId),
-      { year: projection.sessionYear, week: projection.sessionWeek }
+    const varietyIds = projection.byVariety.map((entry) => entry.varietyId);
+    // Size mix: each variety's own latest harvest up to this week, the same
+    // rule the retention snapshots use (lib/dailyYieldSizeSources).
+    const sources = await loadSizeSources(organizationId, varietyIds, {
+      year: projection.sessionYear,
+      week: projection.sessionWeek
+    });
+
+    // Each variety's configured case weight (Setup -> Varieties), for the
+    // page's estimated case equivalents. 0 means not set: sent as null.
+    const { data: caseRows, error: caseError } = await supabase
+      .from("varieties")
+      .select("id, case_kg")
+      .eq("organization_id", organizationId)
+      .in("id", varietyIds);
+    if (caseError) throw caseError;
+    const caseKgByVariety = new Map(
+      (caseRows ?? []).map((row) => {
+        const kg = Number(row.case_kg);
+        return [row.id as string, Number.isFinite(kg) && kg > 0 ? kg : null] as const;
+      })
     );
 
     return res.json({
@@ -124,6 +141,7 @@ dailyYieldSamplesRouter.get("/daily-yield/projection", canViewSamples, async (re
         const source = sources.get(entry.varietyId);
         return {
           ...entry,
+          caseKg: caseKgByVariety.get(entry.varietyId) ?? null,
           sizeBreakdown: buildProjectedSizeBreakdown({
             projectedKg: entry.projectedKg,
             productCode: source?.productCode ?? null,

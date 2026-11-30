@@ -44,11 +44,14 @@ async function resetDatabase() {
       ('${PICKER}', '${ORG}', 'member', '{"mobile:daily_yield": true}');
 
     create table varieties (id uuid primary key, organization_id uuid not null, name text not null, color text,
-      status text not null default 'active', product_code text not null default 'bell_pepper');
+      status text not null default 'active', product_code text not null default 'bell_pepper', case_kg double precision not null default 0);
     insert into varieties (id, organization_id, name, color) values
       ('${RED}', '${ORG}', 'Alpha Red', 'red'), ('${YEL}', '${ORG}', 'Charlie Yellow', 'yellow'),
       ('${ORA}', '${ORG}', 'Delta Orange', 'orange'), ('${GRN}', '${ORG}', 'Echo Green', 'green'),
       ('${OTHER_RED}', '${OTHER_ORG}', 'Foxtrot Red', 'red');
+    -- Case weights from Setup -> Varieties: Yellow has none (0).
+    update varieties set case_kg = 5.15 where id = '${RED}';
+    update varieties set case_kg = 4 where id = '${GRN}';
 
     create table yield_sizes (id uuid primary key, organization_id uuid not null, name text not null, sort_order int not null,
       status text not null default 'active', product_code text not null);
@@ -155,13 +158,20 @@ test("same projection numbers as the mobile route, plus each variety's own lates
 
   // The projection itself is unchanged: strip the new field and compare.
   assert.deepEqual(
-    { ...desktop.body, byVariety: desktop.body.byVariety.map(({ sizeBreakdown, ...rest }: any) => rest) },
+    { ...desktop.body, byVariety: desktop.body.byVariety.map(({ sizeBreakdown, caseKg, ...rest }: any) => rest) },
     mobile.body
   );
   assert.deepEqual(desktop.body.byVariety.map((v: any) => [v.varietyName, v.projectedKg]), [
     ["Echo Green", 60],
     ["Alpha Red", 60],
     ["Charlie Yellow", 30]
+  ]);
+
+  // Each variety's configured case weight; 0 (not set) is sent as null, never guessed.
+  assert.deepEqual(desktop.body.byVariety.map((v: any) => [v.varietyName, v.caseKg]), [
+    ["Echo Green", 4],
+    ["Alpha Red", 5.15],
+    ["Charlie Yellow", null]
   ]);
 
   assert.deepEqual(byName(desktop.body, "Alpha Red").sizeBreakdown, {
