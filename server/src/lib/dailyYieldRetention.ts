@@ -331,8 +331,21 @@ async function finalizeWeek(
       const prior = existing.get(varietyId);
       const variety = context.varieties.get(varietyId);
 
-      // A late sample for a finalized week adds to the stored counts and
-      // reuses the stored stems, weights and source harvest.
+      // A late sample for a finalized week EXTENDS the snapshot; it never
+      // replaces it. The original samples are gone, but their contribution is
+      // in the stored counts and kg-per-stem sum, so the late samples are
+      // added to those:
+      //   sample_count       = stored + late rows
+      //   valid_sample_count = stored + late valid rows   (readiness uses the total)
+      //   kg_per_stem_sum    = stored sum + late valid kg per stem
+      // and the result is recalculated with the snapshot's OWN stored linked
+      // stems, case/bin weights and source harvest (size mix), not today's.
+      if (prior && prior.calculation_version !== PROJECTION_CALCULATION_VERSION) {
+        throw new Error(
+          `variety ${varietyId}: snapshot was calculated with ${prior.calculation_version}; ` +
+            `late samples can't be added with ${PROJECTION_CALCULATION_VERSION} — they are kept until that is handled`
+        );
+      }
       const inputs: SnapshotInputs = prior
         ? {
             ...prior,

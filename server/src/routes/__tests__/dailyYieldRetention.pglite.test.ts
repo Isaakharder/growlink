@@ -342,29 +342,135 @@ test("if any snapshot of a week can't be saved, none of that week's samples are 
   );
 });
 
-test("a late sample for a finalized week is added to its snapshot with the stored inputs, then deleted", async () => {
+test("late samples extend an already-snapshotted week: originals' contribution, readiness and size source are kept", async () => {
   await retention.runDailyYieldRetention({ apply: true, now: MONDAY_EARLY, organizationIds: [ORG] });
-  const first = (await retention.loadWeekSnapshots(ORG, "2026-11-23")).find((s) => s.variety_id === RED)!;
+  const firstRun = new Map((await retention.loadWeekSnapshots(ORG, "2026-11-23")).map((s) => [s.variety_id, s]));
+  const yel0 = firstRun.get(YEL)!;
+  const grn0 = firstRun.get(GRN)!;
+  const red0 = firstRun.get(RED)!;
+  // The week's original samples are gone; only the snapshot remembers them.
+  assert.equal((await rows(`select 1 from daily_yield_samples where organization_id = '${ORG}' and sample_date between '2026-11-23' and '2026-11-29'`)).length, 0);
+  assert.deepEqual([yel0.status, yel0.sample_count, yel0.valid_sample_count, yel0.kg_per_stem_sum, yel0.linked_stems], ["preliminary", 2, 2, 1, 60]);
 
-  // Rows and weights changed since; the late sample must not pick those up.
+  // Everything a fresh calculation would read has changed since: linked rows and the case
+  // weight; Yellow's week-48 harvest got sizes and a sized week-49 harvest exists; Red's
+  // source harvest was deleted. Then late samples (e.g. from an offline phone) arrive for week 48.
   await db.exec(`
-    delete from greenhouse_variety_assignments where variety_id = '${RED}';
+    delete from greenhouse_variety_assignments where variety_id in ('${YEL}', '${RED}');
     insert into daily_yield_bin_settings (organization_id, cases_per_bin, picking_bin_kg, case_kg, created_at) values ('${ORG}', 38, 400, 9, '2026-12-01T00:00:00Z');
-    insert into daily_yield_samples (organization_id, variety_id, calculated_kg_per_stem, sample_date, created_at)
-      values ('${ORG}', '${RED}', 1, '2026-11-28', '2026-12-01T10:00:00Z');
+    update yield_entries set size_kg = '{"${LG}": 90}' where variety_id = '${YEL}' and week = 48;
+    insert into yield_entries (organization_id, variety_id, year, week, size_kg, total_kg) values ('${ORG}', '${YEL}', 2026, 49, '{"${MD}": 70}', 70);
+    delete from yield_entry_daily_breakdown where yield_entry_id = '${RED_W47_HARVEST}';
+    delete from yield_entries where id = '${RED_W47_HARVEST}';
+    insert into daily_yield_samples (organization_id, variety_id, calculated_kg_per_stem, sample_date, created_at) values
+      ('${ORG}', '${YEL}', 1, '2026-11-28', '2026-12-01T10:00:00Z'),
+      ('${ORG}', '${YEL}', 1, '2026-11-29', '2026-12-01T10:01:00Z'),
+      ('${ORG}', '${GRN}', -5, '2026-11-27', '2026-12-01T10:02:00Z'),
+      ('${ORG}', '${RED}', 0.3, '2026-11-26', '2026-12-01T10:03:00Z');
+  `);
+
+  const report = await retention.runDailyYieldRetention({ apply: true, now: MONDAY_EARLY, organizationIds: [ORG] });
+  assert.deepEqual(report.weeks.map((w) => [w.weekStart, w.sampleCount, w.result, w.error]), [["2026-11-23", 4, "finalized", undefined]]);
+  const merged = new Map((await retention.loadWeekSnapshots(ORG, "2026-11-23")).map((s) => [s.variety_id, s]));
+
+  // Yellow: 2 original + 2 late rows = 4, so Ready. Readiness counts all rows, not just the late ones.
+  const yel = merged.get(YEL)!;
+  assert.deepEqual([yel.revision, yel.status, yel.sample_count, yel.valid_sample_count], [2, "ready", 4, 4]);
+  assert.equal(yel.kg_per_stem_sum, yel0.kg_per_stem_sum + 2);
+  // Average over all four rows (0.5, 0.5, 1, 1) x the stored 60 stems, not the late rows alone (1 x 60 = 60).
+  assert.equal(yel.projected_kg, 45);
+  assert.notEqual(yel.projected_kg, 60);
+  // Stored stems and case weight (5), not today's (no rows, 9 kg).
+  assert.deepEqual([yel.linked_stems, yel.kg_per_case, yel.projected_cases], [60, 5, 9]);
+  // Size source: still the week-48 harvest as it was (no sizes), not today's sized version or week 49.
+  assert.deepEqual(yel.source_harvest, yel0.source_harvest);
+  assert.deepEqual(yel.size_breakdown, {
+    status: "unavailable",
+    reason: "no_size_breakdown",
+    source: { year: 2026, week: 48, packedDate: "2026-11-24" }
+  });
+  assert.deepEqual([yel.first_sample_date, yel.last_sample_date], ["2026-11-25", "2026-11-29"]);
+
+  // Green: a late invalid row counts as a sample but not a sampled row; the projection is unchanged.
+  const grn = merged.get(GRN)!;
+  assert.deepEqual([grn.status, grn.sample_count, grn.valid_sample_count, grn.projected_kg], ["preliminary", 3, 1, grn0.projected_kg]);
+
+  // Red: its source harvest was deleted, but the snapshot keeps that harvest's size mix and applies it to the new total.
+  const red = merged.get(RED)!;
+  assert.deepEqual([red.status, red.sample_count, red.linked_stems], ["ready", 5, 120]);
+  assert.equal(red.projected_kg, ((red0.kg_per_stem_sum + 0.3) / 5) * 120);
+  assert.deepEqual(red.source_harvest, red0.source_harvest);
+  const shares = (s: typeof red) => (s.size_breakdown as any).rows.map((r: any) => [r.name, r.share]);
+  assert.deepEqual(shares(red), shares(red0));
+  assert.equal((red.size_breakdown as any).rows.reduce((t: number, r: any) => t + r.projectedKgRounded, 0), Math.round(red.projected_kg!));
+
+  // Varieties without late samples are not rewritten; every snapshot still recalculates to itself.
+  assert.equal(merged.get(ORA)!.revision, 1);
+  for (const snapshot of merged.values()) assert.ok(retention.snapshotReproduces(snapshot), snapshot.variety_name);
+  assert.equal((await rows(`select 1 from daily_yield_samples where organization_id = '${ORG}' and sample_date between '2026-11-23' and '2026-11-29'`)).length, 0);
+});
+
+test("a late sample is kept, not merged, when the snapshot was made with another calculation version", async () => {
+  await retention.runDailyYieldRetention({ apply: true, now: MONDAY_EARLY, organizationIds: [ORG] });
+  await db.exec(`
+    update daily_yield_projection_snapshots set calculation_version = 'daily-yield-projection/v0' where variety_id = '${YEL}' and week = 48;
+    insert into daily_yield_samples (organization_id, variety_id, calculated_kg_per_stem, sample_date) values ('${ORG}', '${YEL}', 1, '2026-11-28');
   `);
   const report = await retention.runDailyYieldRetention({ apply: true, now: MONDAY_EARLY, organizationIds: [ORG] });
-  assert.deepEqual(report.weeks.map((w) => [w.weekStart, w.sampleCount, w.result]), [["2026-11-23", 1, "finalized"]]);
+  assert.equal(report.weeks[0].result, "failed");
+  assert.match(report.weeks[0].error!, /calculated with daily-yield-projection\/v0/);
+  assert.equal((await rows(`select 1 from daily_yield_samples where sample_date = '2026-11-28'`)).length, 1);
+  const yel = (await retention.loadWeekSnapshots(ORG, "2026-11-23")).find((s) => s.variety_id === YEL)!;
+  assert.deepEqual([yel.revision, yel.sample_count], [1, 2]);
+});
 
-  const merged = (await retention.loadWeekSnapshots(ORG, "2026-11-23")).find((s) => s.variety_id === RED)!;
-  assert.equal(merged.revision, 2);
-  assert.deepEqual([merged.sample_count, merged.valid_sample_count, merged.last_sample_date], [5, 5, "2026-11-28"]);
-  assert.equal(merged.kg_per_stem_sum, first.kg_per_stem_sum + 1);
-  assert.deepEqual([merged.linked_stems, merged.kg_per_case], [120, 5]);
-  assert.equal(merged.projected_kg, ((first.kg_per_stem_sum + 1) / 5) * 120);
-  assert.deepEqual(merged.source_harvest, first.source_harvest);
-  assert.ok(retention.snapshotReproduces(merged));
-  assert.equal((await rows(`select 1 from daily_yield_samples where sample_date = '2026-11-28'`)).length, 0);
+test("snapshots hold no Yield Analytics harvest % or filter state: size shares come only from the source harvest", async () => {
+  await retention.runDailyYieldRetention({ apply: true, now: MONDAY_EARLY, organizationIds: [ORG] });
+  const columns = (
+    await rows<{ c: string }>(
+      `select column_name as c from information_schema.columns where table_name = 'daily_yield_projection_snapshots' order by column_name`
+    )
+  ).map((r) => r.c);
+  assert.deepEqual(columns, [
+    "avg_kg_per_stem", "calculation_version", "cases_basis", "cases_per_bin", "created_at", "first_sample_date",
+    "id", "incomplete_reasons", "kg_per_case", "kg_per_full_bin", "kg_per_stem_sum", "last_sample_date", "linked_stems",
+    "organization_id", "product_code", "projected_cases", "projected_kg", "revision", "sample_count", "samples_deleted",
+    "size_breakdown", "source_harvest", "status", "time_zone", "updated_at", "valid_sample_count", "variety_color",
+    "variety_id", "variety_name", "week", "week_end", "week_start", "week_year"
+  ]);
+  // Red's mix is its week-47 harvest alone (Large 50%, Extra Large 30%, Not sized 20%), not a
+  // multi-week mix like Yield Analytics shows for a selected period (weeks 46-47 would include Medium).
+  const red = (await retention.loadWeekSnapshots(ORG, "2026-11-23")).find((s) => s.variety_id === RED)!;
+  assert.deepEqual(
+    (red.size_breakdown as any).rows.map((r: any) => [r.name, r.sharePercent]),
+    [["Large", 50], ["Extra Large", 30], ["Not sized", 20]]
+  );
+  const keys = (value: unknown): string[] =>
+    value && typeof value === "object" ? Object.entries(value).flatMap(([k, v]) => [k, ...keys(v)]) : [];
+  assert.ok(!keys(red).some((k) => /harvest_?percent|analytics|filter/i.test(k)), "no Analytics fields");
+
+  // Extra keys a caller might add to the payload are not stored anywhere.
+  await db.exec(
+    `insert into daily_yield_samples (organization_id, variety_id, calculated_kg_per_stem, sample_date) values ('${ORG}', '${GRN}', 1, '2026-10-27')`
+  );
+  const [sample] = await rows<{ id: string }>(`select id from daily_yield_samples where sample_date = '2026-10-27'`);
+  await db.query(`select public.daily_yield_finalize_week($1, '2026-10-26', $2)`, [
+    ORG,
+    JSON.stringify({
+      snapshots: [
+        {
+          variety_id: GRN, week_year: 2026, week: 44, week_start: "2026-10-26", time_zone: "America/Toronto",
+          calculation_version: "daily-yield-projection/v1", status: "preliminary", incomplete_reasons: [],
+          variety_name: "Echo Green", sample_count: 1, valid_sample_count: 1, kg_per_stem_sum: 1, linked_stems: 60,
+          size_breakdown: {}, expected_revision: 0, sample_ids: [sample.id],
+          harvest_percent: { Large: 22 }, analytics_filter: { mode: "single" }
+        }
+      ]
+    })
+  ]);
+  const stored = await rows(`select * from daily_yield_projection_snapshots where week = 44`);
+  assert.equal(stored.length, 1);
+  assert.ok(!/harvest_percent|analytics_filter/.test(JSON.stringify(stored)));
 });
 
 test("organizations stay separate: one org's run leaves another's samples; the function refuses foreign varieties", async () => {
