@@ -124,10 +124,26 @@ dailyYieldSamplesRouter.get("/daily-yield/projection", canViewSamples, async (re
       varietyIds
     );
 
+    // Each variety's configured case weight (Setup -> Varieties), for the
+    // page's estimated case equivalents. 0 means not set: sent as null.
+    const { data: caseRows, error: caseError } = await supabase
+      .from("varieties")
+      .select("id, case_kg")
+      .eq("organization_id", organizationId)
+      .in("id", varietyIds);
+    if (caseError) throw caseError;
+    const caseKgByVariety = new Map(
+      (caseRows ?? []).map((row) => {
+        const kg = Number(row.case_kg);
+        return [row.id as string, Number.isFinite(kg) && kg > 0 ? kg : null] as const;
+      })
+    );
+
     return res.json({
       ...projection,
       byVariety: projection.byVariety.map((entry) => ({
         ...entry,
+        caseKg: caseKgByVariety.get(entry.varietyId) ?? null,
         sizeBreakdown: breakdowns.get(entry.varietyId) ?? { status: "unavailable", reason: "no_harvest", source: null }
       }))
     });
