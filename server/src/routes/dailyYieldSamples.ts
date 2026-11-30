@@ -3,6 +3,14 @@ import { supabase } from "../config/supabase";
 import { sendSafeError } from "../utils/safeError";
 import { requireAnyPermission } from "../middleware/requirePermission";
 import { resolveActor } from "./foodSafety/services/actorIdentity";
+import { computeTodayProjection, ProjectionSamplesError } from "./mobileDailyYield";
+import {
+  buildProjectedSizeBreakdown,
+  type CropSizeDef,
+  type KgHarvest,
+  type PieceHarvest,
+  type ProjectedSizeBreakdown
+} from "./dailyYieldSizeBreakdown";
 
 const dailyYieldSamplesRouter = Router();
 
@@ -96,5 +104,165 @@ dailyYieldSamplesRouter.get("/daily-yield-samples", canViewSamples, async (req, 
 
   return res.json(result);
 });
+
+/**
+ * The Daily Yield page: this week's projection (the same numbers as the
+ * mobile today-projection route) with each variety's projected kg split by
+ * the size shares of that variety's own latest saved harvest.
+ */
+dailyYieldSamplesRouter.get("/daily-yield/projection", canViewSamples, async (req, res) => {
+  const organizationId = req.organizationId;
+
+  try {
+    const projection = await computeTodayProjection(organizationId);
+    if (!projection.hasProjection) return res.json(projection);
+
+    const varietyIds = projection.byVariety.map((entry) => entry.varietyId);
+    const breakdowns = await loadSizeBreakdowns(
+      organizationId,
+      projection.byVariety.map((entry) => ({ varietyId: entry.varietyId, projectedKg: entry.projectedKg })),
+      varietyIds
+    );
+
+    return res.json({
+      ...projection,
+      byVariety: projection.byVariety.map((entry) => ({
+        ...entry,
+        sizeBreakdown: breakdowns.get(entry.varietyId) ?? { status: "unavailable", reason: "no_harvest", source: null }
+      }))
+    });
+  } catch (error) {
+    if (error instanceof ProjectionSamplesError) {
+      return sendSafeError(res, 500, "Failed to load yield projection.", "Projection samples fetch error:", error.details);
+    }
+    return sendSafeError(res, 500, "Failed to load yield projection.", "Daily Yield projection error:", error);
+  }
+});
+
+async function loadSizeBreakdowns(
+  organizationId: string,
+  entries: Array<{ varietyId: string; projectedKg: number }>,
+  varietyIds: string[]
+): Promise<Map<string, ProjectedSizeBreakdown>> {
+  const result = new Map<string, ProjectedSizeBreakdown>();
+  if (varietyIds.length === 0) return result;
+
+  const { data: varietyRows, error: varietyError } = await supabase
+    .from("varieties")
+    .select("id, product_code")
+    .eq("organization_id", organizationId)
+    .in("id", varietyIds);
+  if (varietyError) throw varietyError;
+  const productCodeByVariety = new Map(
+    (varietyRows ?? []).map((row) => [row.id as string, (row.product_code as string | null) ?? null])
+  );
+
+  const productCodes = Array.from(
+    new Set(Array.from(productCodeByVariety.values()).filter((code): code is string => !!code))
+  );
+
+  // Each variety's own latest harvest: one row per variety, newest week first.
+  const [kgResults, pieceResults, sizesResult] = await Promise.all([
+    Promise.all(
+      varietyIds.map((varietyId) =>
+        supabase
+          .from("yield_entries")
+          .select("id, variety_id, year, week, packed_date, size_kg, total_kg")
+          .eq("organization_id", organizationId)
+          .eq("variety_id", varietyId)
+          .order("year", { ascending: false })
+          .order("week", { ascending: false })
+          .limit(1)
+      )
+    ),
+    Promise.all(
+      varietyIds.map((varietyId) =>
+        supabase
+          .from("yield_piece_entries")
+          .select("variety_id, year, week, packed_date")
+          .eq("organization_id", organizationId)
+          .eq("variety_id", varietyId)
+          .order("year", { ascending: false })
+          .order("week", { ascending: false })
+          .limit(1)
+      )
+    ),
+    productCodes.length > 0
+      ? supabase
+          .from("yield_sizes")
+          .select("id, name, sort_order, product_code")
+          .eq("organization_id", organizationId)
+          .in("product_code", productCodes)
+      : Promise.resolve({ data: [], error: null })
+  ]);
+
+  const latestKg = new Map<string, KgHarvest>();
+  for (const kgResult of kgResults) {
+    if (kgResult.error) throw kgResult.error;
+    const row = (kgResult.data ?? [])[0];
+    if (!row) continue;
+    latestKg.set(row.variety_id as string, {
+      id: row.id as string,
+      varietyId: row.variety_id as string,
+      year: Number(row.year),
+      week: Number(row.week),
+      packedDate: (row.packed_date as string | null) ?? null,
+      sizeKg: (row.size_kg as Record<string, unknown> | null) ?? null,
+      totalKg: Number(row.total_kg)
+    });
+  }
+
+  const latestPieces = new Map<string, PieceHarvest>();
+  for (const pieceResult of pieceResults) {
+    if (pieceResult.error) throw pieceResult.error;
+    const row = (pieceResult.data ?? [])[0];
+    if (!row) continue;
+    latestPieces.set(row.variety_id as string, {
+      varietyId: row.variety_id as string,
+      year: Number(row.year),
+      week: Number(row.week),
+      packedDate: (row.packed_date as string | null) ?? null
+    });
+  }
+
+  if (sizesResult.error) throw sizesResult.error;
+  const sizes: CropSizeDef[] = (sizesResult.data ?? []).map((row) => ({
+    id: row.id as string,
+    name: row.name as string,
+    sortOrder: Number(row.sort_order),
+    productCode: row.product_code as string
+  }));
+
+  // The newest packed day in each chosen harvest week, for the "from" label.
+  const harvestIds = Array.from(latestKg.values()).map((harvest) => harvest.id);
+  if (harvestIds.length > 0) {
+    const { data: days, error: daysError } = await supabase
+      .from("yield_entry_daily_breakdown")
+      .select("yield_entry_id, packed_date")
+      .eq("organization_id", organizationId)
+      .in("yield_entry_id", harvestIds);
+    if (daysError) throw daysError;
+    const harvestById = new Map(Array.from(latestKg.values()).map((harvest) => [harvest.id, harvest]));
+    for (const day of days ?? []) {
+      const harvest = harvestById.get(day.yield_entry_id as string);
+      const packed = (day.packed_date as string | null) ?? null;
+      if (harvest && packed && (!harvest.packedDate || packed > harvest.packedDate)) harvest.packedDate = packed;
+    }
+  }
+
+  for (const { varietyId, projectedKg } of entries) {
+    result.set(
+      varietyId,
+      buildProjectedSizeBreakdown({
+        projectedKg,
+        productCode: productCodeByVariety.get(varietyId) ?? null,
+        latestKgHarvest: latestKg.get(varietyId) ?? null,
+        latestPieceHarvest: latestPieces.get(varietyId) ?? null,
+        sizes
+      })
+    );
+  }
+  return result;
+}
 
 export { dailyYieldSamplesRouter };

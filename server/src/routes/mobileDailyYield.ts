@@ -741,8 +741,43 @@ mobileDailyYieldRouter.delete("/mobile/daily-yield/samples", canWrite, async (re
   }
 });
 
-mobileDailyYieldRouter.get("/mobile/daily-yield/today-projection", async (req, res) => {
-  const organizationId = req.organizationId;
+export class ProjectionSamplesError extends Error {
+  constructor(readonly details: unknown) {
+    super("Projection samples fetch error");
+  }
+}
+
+export type TodayProjectionEntry = {
+  varietyId: string;
+  varietyName: string;
+  color: string;
+  projectedKg: number;
+  projectedCases: number;
+  sampledRowCount: number;
+  lastSampleDate: string;
+  lastUpdatedAt: string;
+  lastEnteredByName: string | null;
+  lastEnteredByInitials: string | null;
+};
+
+export type TodayProjection =
+  | { hasProjection: false }
+  | {
+      hasProjection: true;
+      sessionYear: number;
+      sessionWeek: number;
+      sampledRowCount: number;
+      byVariety: TodayProjectionEntry[];
+      byColor: Array<{ color: string; totalCases: number }>;
+      grandTotal: number;
+    };
+
+/**
+ * This week's Daily Yield Projection: the average kg per stem of this week's
+ * samples × the variety's linked stems, in kg and cases. Shared by the mobile
+ * route below and the desktop Daily Yield page, so both show the same numbers.
+ */
+export async function computeTodayProjection(organizationId: string): Promise<TodayProjection> {
 
   // ISO week/year matching the client-side getIsoWeekAndYear formula
   const now = new Date();
@@ -758,7 +793,7 @@ mobileDailyYieldRouter.get("/mobile/daily-yield/today-projection", async (req, r
   // unrelated 4-sample threshold used for the mobile picker's own live preview.
   const MINIMUM_SAMPLE_COUNT = 1;
 
-  try {
+  {
     const [samplesResult, optionsResult, binSettings] = await Promise.all([
       supabase
         .from("daily_yield_samples")
@@ -771,7 +806,7 @@ mobileDailyYieldRouter.get("/mobile/daily-yield/today-projection", async (req, r
     ]);
 
     if (samplesResult.error) {
-      return sendSafeError(res, 500, "Failed to load yield projection.", "Projection samples fetch error:", samplesResult.error);
+      throw new ProjectionSamplesError(samplesResult.error);
     }
 
     const samples = samplesResult.data ?? [];
@@ -787,7 +822,7 @@ mobileDailyYieldRouter.get("/mobile/daily-yield/today-projection", async (req, r
       typeof kgPerFullBin === "number" && kgPerFullBin > 0 && casesPerBin > 0;
 
     if (!canUseKgPerCase && !canUseKgPerBin) {
-      return res.json({ hasProjection: false });
+      return { hasProjection: false };
     }
 
     const samplesByVariety = new Map<string, number[]>();
@@ -867,7 +902,7 @@ mobileDailyYieldRouter.get("/mobile/daily-yield/today-projection", async (req, r
     }
 
     if (byVariety.length === 0) {
-      return res.json({ hasProjection: false });
+      return { hasProjection: false };
     }
 
     const enteredByUserIds = Array.from(
@@ -891,7 +926,7 @@ mobileDailyYieldRouter.get("/mobile/daily-yield/today-projection", async (req, r
 
     const grandTotal = byColor.reduce((sum, e) => sum + e.totalCases, 0);
 
-    return res.json({
+    return {
       hasProjection: true,
       sessionYear,
       sessionWeek,
@@ -907,8 +942,17 @@ mobileDailyYieldRouter.get("/mobile/daily-yield/today-projection", async (req, r
         })),
       byColor,
       grandTotal
-    });
+    };
+  }
+}
+
+mobileDailyYieldRouter.get("/mobile/daily-yield/today-projection", async (req, res) => {
+  try {
+    return res.json(await computeTodayProjection(req.organizationId));
   } catch (error) {
+    if (error instanceof ProjectionSamplesError) {
+      return sendSafeError(res, 500, "Failed to load yield projection.", "Projection samples fetch error:", error.details);
+    }
     const message = error instanceof Error ? error.message : "Failed to load yield projection";
     return res.status(500).json({ message });
   }
