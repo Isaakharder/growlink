@@ -42,7 +42,7 @@ const navItems: NavItem[] = [
     children: [
       { label: "Data Entry", to: "/yield/data-entry", permission: "yield:view" },
       { label: "Yield Analytics", to: "/yield/analytics", permission: "yield:view" },
-      { label: "Daily Yield Samples", to: "/yield/daily-yield-samples", permission: "yield:view" },
+      { label: "Daily Yield", to: "/yield/daily-yield", permission: "yield:view" },
     ],
   },
   { type: "link", label: "Environment", to: "/irrigation", permission: "irrigation:view" },

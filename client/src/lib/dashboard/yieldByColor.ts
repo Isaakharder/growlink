@@ -8,6 +8,13 @@ export type VarietyColor = "red" | "orange" | "yellow" | "green";
 
 export const COLOR_ORDER: VarietyColor[] = ["red", "orange", "yellow", "green"];
 
+export const COLOR_STROKES: Record<VarietyColor, string> = {
+  red: "#dc2626",
+  orange: "#d97706",
+  yellow: "#ca8a04",
+  green: "#0f7660"
+};
+
 export type ColorYieldEntry = {
   variety_id: string;
   year: number;

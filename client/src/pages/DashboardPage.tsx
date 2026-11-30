@@ -1,6 +1,5 @@
 
 import { useEffect, useMemo, useState } from "react";
-import { Link } from "react-router-dom";
 import { usePermissions } from "../hooks/usePermissions";
 import { DashboardAlerts } from "./dashboard/DashboardAlerts";
 import { ModalOverlay } from "../components/ModalOverlay";
@@ -41,6 +40,7 @@ import {
 } from "../lib/dashboard/greenhouseSnapshots";
 import {
   COLOR_ORDER,
+  COLOR_STROKES,
   buildColorYieldSummary,
   buildYieldPieSlices,
   buildYieldTrendPoints,
@@ -105,8 +105,6 @@ const IRRIGATION_SETUP_URL = "/api/irrigation-setup";
 const IRRIGATION_LOGS_URL = "/api/irrigation/logs?days=365";
 const YIELD_ENTRIES_URL = "/api/yield-entries";
 const VARIETIES_URL = "/api/varieties";
-const YIELD_PROJECTION_URL = "/api/mobile/daily-yield/today-projection";
-const RECOMMENDED_MINIMUM_SAMPLE_COUNT = 4;
 
 /**
  * Generate an organization-scoped storage key for dashboard preferences.
@@ -116,13 +114,6 @@ const RECOMMENDED_MINIMUM_SAMPLE_COUNT = 4;
 function getDashboardStorageKey(organizationId: string): string {
   return `growlink.dashboard.layout:${organizationId}`;
 }
-
-const COLOR_STROKES: Record<VarietyColor, string> = {
-  red: "#dc2626",
-  orange: "#d97706",
-  yellow: "#ca8a04",
-  green: "#0f7660"
-};
 
 const DEFAULT_DASHBOARD_PREFERENCES: DashboardPreferences = {
   otherSections: {
@@ -223,14 +214,6 @@ function WeeklyKgByColorChart({
       </LineChart>
     </ResponsiveContainer>
   );
-}
-
-function formatSampleTimestamp(iso: string): string {
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return "—";
-  const datePart = date.toLocaleDateString(undefined, { month: "long", day: "numeric" });
-  const timePart = date.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
-  return `${datePart} at ${timePart}`;
 }
 
 function readDashboardPreferences(organizationId: string): DashboardPreferences {
@@ -401,31 +384,6 @@ function buildBalancedRows<T>(items: T[]): T[][] {
 }
 
 
-type YieldProjectionEntry = {
-  varietyId: string;
-  varietyName: string;
-  color: string;
-  projectedKg: number;
-  projectedCases: number;
-  sampledRowCount: number;
-  lastSampleDate: string;
-  lastUpdatedAt: string;
-  lastEnteredByName: string | null;
-  lastEnteredByInitials: string | null;
-};
-
-type YieldProjectionSummary =
-  | { hasProjection: false }
-  | {
-      hasProjection: true;
-      sessionYear: number;
-      sessionWeek: number;
-      sampledRowCount: number;
-      byVariety: YieldProjectionEntry[];
-      byColor: Array<{ color: string; totalCases: number }>;
-      grandTotal: number;
-    };
-
 export function DashboardPage() {
   const [organizationId, setOrganizationId] = useState<string>("unknown");
   const [backend, setBackend] = useState<ServiceState>(INITIAL_SERVICE_STATE);
@@ -453,7 +411,6 @@ export function DashboardPage() {
   const [draftPreferences, setDraftPreferences] = useState<DashboardPreferences>(() =>
     readDashboardPreferences(organizationId)
   );
-  const [yieldProjection, setYieldProjection] = useState<YieldProjectionSummary | null>(null);
 
 
   // Fetch organization ID on mount to scope all dashboard settings
@@ -508,24 +465,6 @@ export function DashboardPage() {
       JSON.stringify(preferences)
     );
   }, [preferences, organizationId]);
-
-  useEffect(() => {
-    let active = true;
-
-    async function fetchYieldProjection() {
-      try {
-        const res = await apiFetch(YIELD_PROJECTION_URL);
-        if (!res.ok || !active) return;
-        const data = (await res.json()) as YieldProjectionSummary;
-        if (active) setYieldProjection(data);
-      } catch {
-        // Non-critical — silently skip if projection is unavailable
-      }
-    }
-
-    void fetchYieldProjection();
-    return () => { active = false; };
-  }, []);
 
   useEffect(() => {
     let active = true;
@@ -1042,72 +981,6 @@ export function DashboardPage() {
               </span>
             )}
           </p>
-        </div>
-      ) : null}
-
-      {yieldProjection?.hasProjection ? (
-        <div className="coming-soon-card dashboard-daily-yield-projection-card">
-          <h2>Daily Yield Projection</h2>
-          <p className="dashboard-section-subtitle">
-            Estimated cases from mobile bin sampling — Week {yieldProjection.sessionWeek}, {yieldProjection.sessionYear}.
-            Not recorded/actual yield.
-          </p>
-
-          <div className="dashboard-daily-yield-projection-grid">
-            {yieldProjection.byVariety.map((entry) => {
-              const isProjectionReady = entry.sampledRowCount >= RECOMMENDED_MINIMUM_SAMPLE_COUNT;
-              const rowsNeeded = RECOMMENDED_MINIMUM_SAMPLE_COUNT - entry.sampledRowCount;
-
-              return (
-                <div
-                  key={entry.varietyId}
-                  className="dyp-card"
-                  style={{ borderLeftColor: COLOR_STROKES[entry.color as VarietyColor] ?? "#5c6b66" }}
-                >
-                  <div className="dyp-card-header">
-                    <span className={`color-badge ${entry.color}`}>{entry.varietyName}</span>
-                    <span className="dyp-card-sample-count">
-                      {entry.sampledRowCount} sampled {entry.sampledRowCount === 1 ? "row" : "rows"}
-                    </span>
-                  </div>
-
-                  <div className="dyp-card-metrics">
-                    <div className="dyp-card-metric">
-                      <span className="dyp-card-metric-value">
-                        {Math.round(entry.projectedKg).toLocaleString()} kg
-                      </span>
-                      <span className="dyp-card-metric-label">Projected kg</span>
-                    </div>
-                    <div className="dyp-card-metric">
-                      <span className="dyp-card-metric-value">
-                        {Math.round(entry.projectedCases).toLocaleString()} cases
-                      </span>
-                      <span className="dyp-card-metric-label">Projected cases</span>
-                    </div>
-                  </div>
-
-                  {isProjectionReady ? (
-                    <p className="dyp-card-status dyp-card-status-ready">✓ Projection Ready</p>
-                  ) : (
-                    <p className="dyp-card-status dyp-card-status-preliminary">
-                      ⚠ Preliminary Projection
-                      <br />
-                      Sample {rowsNeeded} more {rowsNeeded === 1 ? "row" : "rows"} for a more reliable estimate.
-                    </p>
-                  )}
-
-                  <p className="dyp-card-meta">
-                    Last sample: {entry.lastUpdatedAt ? formatSampleTimestamp(entry.lastUpdatedAt) : "—"}
-                    {entry.lastEnteredByName ? ` · ${entry.lastEnteredByName}` : ""}
-                  </p>
-                </div>
-              );
-            })}
-          </div>
-
-          <Link className="dashboard-daily-yield-view-samples-link" to="/yield/daily-yield-samples">
-            View Samples →
-          </Link>
         </div>
       ) : null}
 

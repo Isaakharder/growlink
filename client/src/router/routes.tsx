@@ -15,7 +15,7 @@ import { MobileIrrigationLogPage } from "../pages/MobileIrrigationLogPage";
 import { MobilePestLogPage } from "../pages/MobilePestLogPage";
 import { YieldAnalyticsPage } from "../pages/YieldAnalyticsPage";
 import { YieldDataEntryPage } from "../pages/YieldDataEntryPage";
-import { DailyYieldSamplesPage } from "../pages/DailyYieldSamplesPage";
+import { DailyYieldPage } from "../pages/DailyYieldPage";
 import { PestControlSetupPage } from "../pages/PestControlSetupPage";
 import { PestInventoryPage } from "../pages/PestInventoryPage";
 import { PestControlRecordsPage } from "../pages/PestControlRecordsPage";
@@ -245,12 +245,17 @@ export const appRouteConfig: RouteObject[] = [
             )
           },
           {
-            path: "yield/daily-yield-samples",
+            path: "yield/daily-yield",
             element: (
               <RequirePermission permission="yield:view">
-                <DailyYieldSamplesPage />
+                <DailyYieldPage />
               </RequirePermission>
             )
+          },
+          {
+            // Renamed from Daily Yield Samples; old bookmarks open the new page.
+            path: "yield/daily-yield-samples",
+            element: <RedirectKeepingQuery to="/yield/daily-yield" />
           },
           {
             path: "yield",
