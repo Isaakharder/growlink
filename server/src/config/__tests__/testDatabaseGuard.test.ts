@@ -86,3 +86,41 @@ test("the real server clients, pointed at production with server/.env-style sett
 
   assert.deepEqual(leaked, [], "no request may reach the network layer");
 });
+
+test("read-only mode (dry runs): reads are sent, every write and RPC is refused before sending", async () => {
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const { createClient } = require("@supabase/supabase-js") as typeof import("@supabase/supabase-js");
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const { ReadOnlyDatabaseError } = require("../testDatabaseGuard") as typeof import("../testDatabaseGuard");
+  const sent: string[] = [];
+  const spy = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    sent.push(`${(init?.method ?? "GET").toUpperCase()} ${String(input instanceof Request ? input.url : input).replace("http://127.0.0.1:54321", "")}`);
+    return new Response("[]", { status: 200, headers: { "content-type": "application/json", "content-range": "0-0/0" } });
+  }) as typeof fetch;
+  const env = { GROWLINK_DB_READ_ONLY: "1" };
+  const guarded = createGuardedFetch("db", spy, env, ["node", "dist/scripts/dailyYieldRetention.js"]);
+
+  await assert.rejects(guarded("http://127.0.0.1:54321/rest/v1/x", { method: "POST" }), ReadOnlyDatabaseError);
+  await assert.rejects(guarded(new Request("http://127.0.0.1:54321/rest/v1/x", { method: "DELETE" })), ReadOnlyDatabaseError);
+  assert.deepEqual(sent, []);
+
+  const db = createClient("http://127.0.0.1:54321", "test-not-a-real-key", { global: { fetch: guarded } });
+  assert.equal((await db.from("daily_yield_samples").select("id").eq("organization_id", "o")).error, null);
+  assert.equal((await db.from("daily_yield_samples").select("id", { count: "exact", head: true })).error, null);
+  for (const write of [
+    db.from("daily_yield_samples").insert({ id: "x" }),
+    db.from("daily_yield_samples").update({ percent_full: 1 }).eq("id", "x"),
+    db.from("daily_yield_samples").delete().eq("id", "x"),
+    db.from("daily_yield_projection_snapshots").upsert({ id: "x" }),
+    db.rpc("daily_yield_finalize_week", { p_organization_id: "o", p_week_start: "2026-11-23", p_payload: {} })
+  ]) {
+    assert.match((await write).error?.message ?? "", /read-only/);
+  }
+  assert.deepEqual((sent as string[]).map((line) => line.split("?")[0]), ["GET /rest/v1/daily_yield_samples", "HEAD /rest/v1/daily_yield_samples"]);
+
+  // Without the flag, writes go through as before.
+  const normal = createGuardedFetch("db", spy, {}, ["node", "dist/index.js"]);
+  await normal("http://127.0.0.1:54321/rest/v1/x", { method: "POST" });
+  assert.equal((sent as string[]).at(-1), "POST /rest/v1/x");
+  assert.deepEqual(leaked, []);
+});

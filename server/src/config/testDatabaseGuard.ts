@@ -61,8 +61,25 @@ export function refusalReason(target: string, env: Env = process.env): string | 
 export class TestDatabaseRefusedError extends Error {}
 
 /**
+ * Set to "1" to make the server's Supabase clients read-only for this
+ * process: only GET and HEAD requests are sent (PostgREST reads); inserts,
+ * updates, deletes and RPC calls are refused before anything is sent. Used by
+ * the Daily Yield retention dry run.
+ */
+export const READ_ONLY_ENV = "GROWLINK_DB_READ_ONLY";
+
+export class ReadOnlyDatabaseError extends Error {}
+
+function requestMethod(input: RequestInfo | URL, init?: RequestInit): string {
+  if (init?.method) return init.method.toUpperCase();
+  if (typeof input === "object" && "method" in input && typeof input.method === "string") return input.method.toUpperCase();
+  return "GET";
+}
+
+/**
  * fetch for Supabase clients. In an automated test run, a request to a
- * refused host throws before anything is sent.
+ * refused host throws before anything is sent. In read-only mode, any
+ * request that isn't a read throws before anything is sent.
  */
 export function createGuardedFetch(
   label: string,
@@ -71,6 +88,14 @@ export function createGuardedFetch(
   argv: string[] = process.argv
 ): typeof fetch {
   return (input, init) => {
+    if (env[READ_ONLY_ENV] === "1") {
+      const method = requestMethod(input, init);
+      if (method !== "GET" && method !== "HEAD") {
+        const message = `Refusing ${method} to ${label}: this process is read-only (${READ_ONLY_ENV}=1).`;
+        console.error(message);
+        return Promise.reject(new ReadOnlyDatabaseError(message));
+      }
+    }
     if (isAutomatedTestRun(env, argv)) {
       const target = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
       const reason = refusalReason(target, env);

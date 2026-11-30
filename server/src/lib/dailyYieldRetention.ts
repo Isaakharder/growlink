@@ -216,27 +216,52 @@ export type WeekOutcome = {
   error?: string;
 };
 
+export type RetentionScope = {
+  /** The one organization to clean up. */
+  organizationId: string;
+  /** Monday (YYYY-MM-DD) of the one week to clean up; must be before the current week. */
+  weekStart: string;
+};
+
 export type RetentionReport = {
   apply: boolean;
   timeZone: string;
   /** Monday of the current week: samples dated before it are cleaned up. */
   keepFrom: string;
+  /** Set when the run was limited to one organization and one week. */
+  scope: (RetentionScope & { weekEnd: string; weekYear: number; week: number }) | null;
   undatedSamples: number;
+  /**
+   * Dry run only: the snapshot table (migration 0160) isn't there yet, so
+   * every week is treated as having no snapshots. --apply needs 0160.
+   */
+  snapshotTableMissing: boolean;
   weeks: WeekOutcome[];
 };
 
+export class RetentionScopeError extends Error {}
+
+/** PostgREST / Postgres "table does not exist". */
+function isMissingTable(error: { code?: string; message?: string }): boolean {
+  return (
+    error.code === "42P01" ||
+    error.code === "PGRST205" ||
+    /does not exist|could not find the table/i.test(error.message ?? "")
+  );
+}
+
 const PAGE = 1000;
 
-async function fetchOldSamples(organizationId: string, lastOldDate: string): Promise<SampleRow[]> {
+async function fetchOldSamples(organizationId: string, lastOldDate: string, firstDate: string | null): Promise<SampleRow[]> {
   const rows: SampleRow[] = [];
   for (let offset = 0; ; offset += PAGE) {
-    const { data, error } = await supabase
+    let query = supabase
       .from("daily_yield_samples")
       .select("id, variety_id, sample_date, calculated_kg_per_stem")
       .eq("organization_id", organizationId)
-      .lte("sample_date", lastOldDate)
-      .order("id", { ascending: true })
-      .range(offset, offset + PAGE - 1);
+      .lte("sample_date", lastOldDate);
+    if (firstDate) query = query.gte("sample_date", firstDate);
+    const { data, error } = await query.order("id", { ascending: true }).range(offset, offset + PAGE - 1);
     if (error) throw error;
     rows.push(...((data ?? []) as SampleRow[]));
     if (!data || data.length < PAGE) return rows;
@@ -279,13 +304,23 @@ function snapshotFromRow(row: Record<string, unknown>): StoredSnapshot {
 }
 
 /** Reads the stored snapshots of one organization and week. */
-export async function loadWeekSnapshots(organizationId: string, weekStart: string): Promise<StoredSnapshot[]> {
+export async function loadWeekSnapshots(
+  organizationId: string,
+  weekStart: string,
+  onMissingTable?: () => void
+): Promise<StoredSnapshot[]> {
   const { data, error } = await supabase
     .from("daily_yield_projection_snapshots")
     .select("*")
     .eq("organization_id", organizationId)
     .eq("week_start", weekStart);
-  if (error) throw error;
+  if (error) {
+    if (onMissingTable && isMissingTable(error)) {
+      onMissingTable();
+      return [];
+    }
+    throw error;
+  }
   return (data ?? []).map((row) => snapshotFromRow(row as Record<string, unknown>));
 }
 
@@ -298,7 +333,8 @@ async function finalizeWeek(
     stems: Map<string, number>;
     settings: CaseSettings;
   },
-  apply: boolean
+  apply: boolean,
+  onMissingSnapshotTable?: () => void
 ): Promise<WeekOutcome> {
   const outcome: WeekOutcome = {
     organizationId,
@@ -319,7 +355,13 @@ async function finalizeWeek(
     }
     const varietyIds = Array.from(byVariety.keys()).sort();
 
-    const existing = new Map((await loadWeekSnapshots(organizationId, orgWeek.start)).map((s) => [s.variety_id, s]));
+    // A dry run may run before migration 0160: no table means no snapshots yet.
+    const existing = new Map(
+      (await loadWeekSnapshots(organizationId, orgWeek.start, apply ? undefined : onMissingSnapshotTable)).map((s) => [
+        s.variety_id,
+        s
+      ])
+    );
     const needSources = varietyIds.filter((id) => !existing.has(id));
     const sources = await loadSizeSources(organizationId, needSources, { year: orgWeek.year, week: orgWeek.week });
 
@@ -426,22 +468,64 @@ function pickInputs(inputs: SnapshotInputs): SnapshotInputs {
 }
 
 /** Finalizes every week before the current one, one organization and week at a time. */
+/**
+ * Finalizes past weeks, one organization and week at a time.
+ *
+ * With `scope`, exactly one organization and one past week are read and,
+ * with `apply`, cleaned up: every other week (older, current, later) and
+ * every other organization is left as it is.
+ */
 export async function runDailyYieldRetention(options: {
   apply: boolean;
   now?: Date;
   organizationIds?: string[];
+  scope?: RetentionScope;
 }): Promise<RetentionReport> {
   const keepFrom = currentOrgWeek(options.now ?? new Date()).start;
-  const lastOldDate = addDays(keepFrom, -1);
+  let lastOldDate = addDays(keepFrom, -1);
+  let firstDate: string | null = null;
   const report: RetentionReport = {
     apply: options.apply,
     timeZone: DEFAULT_ORG_TIMEZONE,
     keepFrom,
+    scope: null,
     undatedSamples: 0,
+    snapshotTableMissing: false,
     weeks: []
+  };
+  const onMissingSnapshotTable = () => {
+    report.snapshotTableMissing = true;
   };
 
   let organizationIds = options.organizationIds;
+  if (options.scope) {
+    const { organizationId, weekStart } = options.scope;
+    let week: OrgWeek;
+    try {
+      week = weekOfDate(weekStart);
+    } catch {
+      throw new RetentionScopeError(`--week ${weekStart} is not a valid date`);
+    }
+    if (week.start !== weekStart) {
+      throw new RetentionScopeError(`--week ${weekStart} is not a Monday (that week starts ${week.start})`);
+    }
+    if (week.start >= keepFrom) {
+      throw new RetentionScopeError(
+        `--week ${weekStart} is the current or a future week (the current week starts ${keepFrom}); only past weeks can be cleaned up`
+      );
+    }
+    const { data: org, error: orgError } = await supabase
+      .from("organizations")
+      .select("id")
+      .eq("id", organizationId)
+      .maybeSingle();
+    if (orgError) throw orgError;
+    if (!org) throw new RetentionScopeError(`organization ${organizationId} was not found`);
+    organizationIds = [organizationId];
+    firstDate = week.start;
+    lastOldDate = week.end;
+    report.scope = { organizationId, weekStart: week.start, weekEnd: week.end, weekYear: week.year, week: week.week };
+  }
   if (!organizationIds) {
     const { data, error } = await supabase.from("organizations").select("id").order("id", { ascending: true });
     if (error) throw error;
@@ -457,7 +541,7 @@ export async function runDailyYieldRetention(options: {
     if (undatedError) throw undatedError;
     report.undatedSamples += count ?? 0;
 
-    const samples = await fetchOldSamples(organizationId, lastOldDate);
+    const samples = await fetchOldSamples(organizationId, lastOldDate, firstDate);
     if (samples.length === 0) continue;
 
     const [linked, binSettings, varietiesResult] = await Promise.all([
@@ -491,7 +575,7 @@ export async function runDailyYieldRetention(options: {
 
     for (const start of Array.from(byWeek.keys()).sort()) {
       const { week, rows } = byWeek.get(start)!;
-      report.weeks.push(await finalizeWeek(organizationId, week, rows, context, options.apply));
+      report.weeks.push(await finalizeWeek(organizationId, week, rows, context, options.apply, onMissingSnapshotTable));
     }
   }
 

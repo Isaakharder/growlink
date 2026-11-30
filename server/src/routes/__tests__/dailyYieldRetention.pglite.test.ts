@@ -594,3 +594,74 @@ test("the function deletes nothing if the week still has a sample that no snapsh
     /retry/
   );
 });
+
+const allSamples = () =>
+  rows(`select id, organization_id, variety_id, calculated_kg_per_stem, sample_date::text as d from daily_yield_samples order by id`);
+
+test("pilot scope: one organization and one past week only; older weeks, the current week and other organizations untouched", async () => {
+  // An older week too (week 46), so "older weeks untouched" is tested, not just week 47.
+  await db.exec(`insert into daily_yield_samples (organization_id, variety_id, calculated_kg_per_stem, sample_date) values ('${ORG}', '${RED}', 0.45, '2026-11-10')`);
+  const before = await allSamples();
+  const harvestsBefore = await harvestState();
+  const breakdownsBefore = await breakdownState();
+  const inPilot = (r: any) => r.organization_id === ORG && r.d >= "2026-11-23" && r.d <= "2026-11-29";
+
+  // Dry run (default): reports the pilot week only and writes nothing.
+  const dry = await retention.runDailyYieldRetention({ apply: false, now: MONDAY_EARLY, scope: { organizationId: ORG, weekStart: "2026-11-23" } });
+  assert.deepEqual(dry.scope, { organizationId: ORG, weekStart: "2026-11-23", weekEnd: "2026-11-29", weekYear: 2026, week: 48 });
+  assert.deepEqual(dry.weeks.map((w) => [w.organizationId, w.weekStart, w.sampleCount, w.result]), [[ORG, "2026-11-23", 9, "dry_run"]]);
+  assert.equal(dry.weeks[0].snapshots.length, 4);
+  assert.deepEqual(await allSamples(), before);
+  assert.deepEqual(await rows(`select 1 from daily_yield_projection_snapshots`), []);
+
+  // Apply: exactly the 9 pilot samples go, with their 4 snapshots.
+  const applied = await retention.runDailyYieldRetention({ apply: true, now: MONDAY_EARLY, scope: { organizationId: ORG, weekStart: "2026-11-23" } });
+  assert.deepEqual(applied.weeks.map((w) => [w.organizationId, w.weekStart, w.sampleCount, w.result, w.error]), [[ORG, "2026-11-23", 9, "finalized", undefined]]);
+  const after = await allSamples();
+  assert.deepEqual(after, before.filter((r) => !inPilot(r)));
+  assert.equal(before.length - after.length, 9);
+  // Left alone: week 46 and week 47 (older), week 49 (current), the undated sample, the other organization.
+  assert.deepEqual(after.filter((r: any) => r.organization_id === ORG).map((r: any) => r.d).sort(), ["2026-11-10", "2026-11-22", "2026-11-30", null].sort());
+  assert.deepEqual(after.filter((r: any) => r.organization_id === OTHER_ORG).map((r: any) => r.d), ["2026-11-25"]);
+  assert.deepEqual(
+    await rows(`select organization_id, week_start::text as w, count(*)::int as n from daily_yield_projection_snapshots group by 1, 2`),
+    [{ organization_id: ORG, w: "2026-11-23", n: 4 }]
+  );
+  assert.deepEqual(await harvestState(), harvestsBefore);
+  assert.deepEqual(await breakdownState(), breakdownsBefore);
+
+  // Running the same pilot again changes nothing.
+  const again = await retention.runDailyYieldRetention({ apply: true, now: MONDAY_EARLY, scope: { organizationId: ORG, weekStart: "2026-11-23" } });
+  assert.deepEqual(again.weeks, []);
+  assert.deepEqual(await allSamples(), after);
+});
+
+test("pilot scope refuses the current week, a future week, a non-Monday and an unknown organization", async () => {
+  const before = await allSamples();
+  const run = (organizationId: string, weekStart: string) =>
+    retention.runDailyYieldRetention({ apply: true, now: MONDAY_EARLY, scope: { organizationId, weekStart } });
+  await assert.rejects(run(ORG, "2026-11-30"), /current or a future week/);
+  await assert.rejects(run(ORG, "2026-12-07"), /current or a future week/);
+  await assert.rejects(run(ORG, "2026-11-24"), /not a Monday/);
+  await assert.rejects(run("33333333-3333-4333-8333-333333333333", "2026-11-23"), /was not found/);
+  // On Sunday night in Toronto, week 48 is still the current week.
+  await assert.rejects(
+    retention.runDailyYieldRetention({ apply: true, now: SUNDAY_NIGHT, scope: { organizationId: ORG, weekStart: "2026-11-23" } }),
+    /current or a future week/
+  );
+  assert.deepEqual(await allSamples(), before);
+  assert.deepEqual(await rows(`select 1 from daily_yield_projection_snapshots`), []);
+});
+
+test("before migration 0160 a dry run still works (no snapshots yet); --apply fails and deletes nothing", async () => {
+  await db.exec(`drop function public.daily_yield_finalize_week(uuid, date, jsonb); drop table public.daily_yield_projection_snapshots;`);
+  const before = await allSamples();
+  const dry = await retention.runDailyYieldRetention({ apply: false, now: MONDAY_EARLY, scope: { organizationId: ORG, weekStart: "2026-11-23" } });
+  assert.equal(dry.snapshotTableMissing, true);
+  assert.deepEqual(dry.weeks.map((w) => [w.sampleCount, w.result, w.snapshots.length]), [[9, "dry_run", 4]]);
+
+  const applied = await retention.runDailyYieldRetention({ apply: true, now: MONDAY_EARLY, scope: { organizationId: ORG, weekStart: "2026-11-23" } });
+  assert.equal(applied.snapshotTableMissing, false);
+  assert.equal(applied.weeks[0].result, "failed");
+  assert.deepEqual(await allSamples(), before);
+});

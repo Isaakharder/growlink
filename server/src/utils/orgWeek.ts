@@ -52,3 +52,15 @@ export function orgToday(now: Date = new Date(), timeZone: string = DEFAULT_ORG_
 export function currentOrgWeek(now: Date = new Date(), timeZone: string = DEFAULT_ORG_TIMEZONE): OrgWeek {
   return weekOfDate(orgToday(now, timeZone));
 }
+
+/** Monday (YYYY-MM-DD) of ISO week `week` of ISO year `year`; throws for a week the year doesn't have. */
+export function mondayOfIsoWeek(year: number, week: number): string {
+  if (!Number.isInteger(year) || !Number.isInteger(week) || week < 1 || week > 53) {
+    throw new Error(`Invalid ISO week ${year}-W${week}`);
+  }
+  const jan4 = `${String(year).padStart(4, "0")}-01-04`;
+  const monday = addDays(weekOfDate(jan4).start, (week - 1) * 7);
+  const check = weekOfDate(monday);
+  if (check.year !== year || check.week !== week) throw new Error(`${year} has no ISO week ${week}`);
+  return monday;
+}

@@ -1,50 +1,42 @@
-// Daily Yield sample retention: snapshot and clean up every week before the
-// current one (Monday–Sunday, America/Toronto). See lib/dailyYieldRetention.ts.
+// Daily Yield sample retention: snapshot a past week per variety, then
+// delete that week's samples (Monday–Sunday, America/Toronto). See
+// lib/dailyYieldRetention.ts and lib/dailyYieldRetentionCli.ts.
 //
-//   npx tsx src/scripts/dailyYieldRetention.ts                  # dry run: report only, writes nothing
-//   npx tsx src/scripts/dailyYieldRetention.ts --org <uuid>     # dry run for one organization
-//   npx tsx src/scripts/dailyYieldRetention.ts --apply [--org <uuid>]
+//   node dist/scripts/dailyYieldRetention.js --org <uuid> --week 2026-11-23           # dry run (default)
+//   node dist/scripts/dailyYieldRetention.js --org <uuid> --week 2026-W48             # same, ISO week
+//   node dist/scripts/dailyYieldRetention.js --apply --org <uuid> --week 2026-11-23   # needs migration 0160
 //
-// --apply writes snapshots and deletes the snapshotted samples, one
-// organization and week per transaction. Requires migration 0160.
-// Exits 1 if any week failed; failed weeks are left untouched for a retry.
+// A dry run is read-only: the database clients are loaded in read-only mode
+// (GROWLINK_DB_READ_ONLY=1), so any write or RPC is refused before it is sent.
+// --apply needs both --org and --week. Exits 1 if any week failed; a failed
+// week is left exactly as it was.
 import "dotenv/config";
-import { runDailyYieldRetention } from "../lib/dailyYieldRetention";
+import { parseRetentionArgs, RetentionArgsError, summarizeReport, USAGE } from "../lib/dailyYieldRetentionCli";
+import { READ_ONLY_ENV } from "../config/testDatabaseGuard";
 
 async function main() {
-  const args = process.argv.slice(2);
-  const apply = args.includes("--apply");
-  const orgIndex = args.indexOf("--org");
-  const organizationIds = orgIndex >= 0 && args[orgIndex + 1] ? [args[orgIndex + 1]] : undefined;
+  let args;
+  try {
+    args = parseRetentionArgs(process.argv.slice(2));
+  } catch (error) {
+    if (error instanceof RetentionArgsError) {
+      console.error(`${error.message}\n\n${USAGE}`);
+      process.exitCode = 2;
+      return;
+    }
+    throw error;
+  }
 
-  const report = await runDailyYieldRetention({ apply, organizationIds });
-  const summary = {
-    mode: apply ? "apply" : "dry-run",
-    timeZone: report.timeZone,
-    keepFrom: report.keepFrom,
-    undatedSamplesKept: report.undatedSamples,
-    weeks: report.weeks.map((week) => ({
-      organizationId: week.organizationId,
-      week: `${week.weekYear}-W${String(week.week).padStart(2, "0")}`,
-      weekStart: week.weekStart,
-      samples: week.sampleCount,
-      result: week.result,
-      error: week.error,
-      snapshots: week.snapshots.map((s) => ({
-        variety: s.variety_name,
-        status: s.status,
-        incompleteReasons: s.incomplete_reasons,
-        projectedKg: s.projected_kg,
-        projectedCases: s.projected_cases,
-        sizeBreakdown: s.size_breakdown.status
-      }))
-    }))
-  };
-  console.log(JSON.stringify(summary, null, 2));
+  // Before the database client is loaded: a dry run can only read.
+  if (!args.apply) process.env[READ_ONLY_ENV] = "1";
+  const { runDailyYieldRetention } = await import("../lib/dailyYieldRetention");
+
+  const report = await runDailyYieldRetention({ apply: args.apply, scope: args.scope ?? undefined });
+  console.log(JSON.stringify(summarizeReport(report), null, 2));
   if (report.weeks.some((week) => week.result === "failed")) process.exitCode = 1;
 }
 
 main().catch((error) => {
-  console.error(error);
+  console.error(error instanceof Error ? error.message : error);
   process.exitCode = 1;
 });
