@@ -323,6 +323,9 @@ test("a dry run reports the snapshots and writes nothing", async () => {
 });
 
 test("if any snapshot of a week can't be saved, none of that week's samples are deleted; a retry finishes it", async () => {
+  const harvestsBefore = await harvestState();
+  const breakdownsBefore = await breakdownState();
+  const week48Before = await rows(`select * from daily_yield_samples where sample_date between '2026-11-23' and '2026-11-29' order by id`);
   await db.exec(`
     create function fail_yellow() returns trigger language plpgsql as $$
     begin
@@ -334,14 +337,21 @@ test("if any snapshot of a week can't be saved, none of that week's samples are 
   const failed = await retention.runDailyYieldRetention({ apply: true, now: MONDAY_EARLY, organizationIds: [ORG] });
   assert.deepEqual(failed.weeks.map((w) => [w.weekStart, w.result]), [["2026-11-16", "finalized"], ["2026-11-23", "failed"]]);
   assert.match(failed.weeks[1].error!, /disk full/);
-  // Alpha Red's week-48 snapshot was written before the failure and rolled back with it.
+  // Alpha Red's week-48 snapshot was written before the failure and rolled back with it:
+  // the failed week saved nothing and deleted nothing.
   assert.deepEqual(await rows(`select variety_name from daily_yield_projection_snapshots where week = 48`), []);
-  assert.equal((await sampleDates()).filter((d) => d && d >= "2026-11-23" && d <= "2026-11-29").length, 9);
+  assert.deepEqual(await rows(`select * from daily_yield_samples where sample_date between '2026-11-23' and '2026-11-29' order by id`), week48Before);
+  // The current week's sample and the undated one are kept, and harvests are byte-for-byte unchanged.
+  assert.deepEqual(await sampleDates(), ["2026-11-24", "2026-11-25", "2026-11-25", "2026-11-25", "2026-11-25", "2026-11-25", "2026-11-26", "2026-11-27", "2026-11-29", "2026-11-30", null]);
+  assert.deepEqual(await harvestState(), harvestsBefore);
+  assert.deepEqual(await breakdownState(), breakdownsBefore);
 
   await db.exec(`drop trigger fail_yellow on daily_yield_projection_snapshots`);
   const retried = await retention.runDailyYieldRetention({ apply: true, now: MONDAY_EARLY, organizationIds: [ORG] });
   assert.deepEqual(retried.weeks.map((w) => [w.weekStart, w.result]), [["2026-11-23", "finalized"]]);
   assert.deepEqual(await sampleDates(), ["2026-11-30", null]);
+  assert.deepEqual(await harvestState(), harvestsBefore);
+  assert.deepEqual(await breakdownState(), breakdownsBefore);
 
   // Running again changes nothing.
   const again = await retention.runDailyYieldRetention({ apply: true, now: MONDAY_EARLY });
@@ -418,6 +428,63 @@ test("late samples extend an already-snapshotted week: originals' contribution, 
   assert.equal(merged.get(ORA)!.revision, 1);
   for (const snapshot of merged.values()) assert.ok(retention.snapshotReproduces(snapshot), snapshot.variety_name);
   assert.equal((await rows(`select 1 from daily_yield_samples where organization_id = '${ORG}' and sample_date between '2026-11-23' and '2026-11-29'`)).length, 0);
+});
+
+test("projected cases keep the conversion they were made with; later setting or variety case-weight changes don't touch it", async () => {
+  // Cases come from the Daily Yield bin/case settings (the card's original Projected cases), not
+  // from varieties.case_kg (#51's Est. cases). Here the organization converts by bin: 400 kg / 38 cases.
+  await db.exec(`
+    delete from daily_yield_bin_settings;
+    insert into daily_yield_bin_settings (organization_id, cases_per_bin, picking_bin_kg, case_kg, created_at) values ('${ORG}', 38, 400, null, '2026-01-01T00:00:00Z');
+  `);
+  await retention.runDailyYieldRetention({ apply: true, now: MONDAY_EARLY, organizationIds: [ORG] });
+  const red0 = (await retention.loadWeekSnapshots(ORG, "2026-11-23")).find((s) => s.variety_id === RED)!;
+  assert.deepEqual([red0.cases_basis, red0.kg_per_case, red0.kg_per_full_bin, red0.cases_per_bin], ["kg_per_bin", null, 400, 38]);
+  assert.equal(red0.projected_cases, (red0.projected_kg! / 400) * 38);
+
+  // Afterwards: the settings switch to 5 kg per case and bins change, and Red's variety case weight changes.
+  await db.exec(`
+    insert into daily_yield_bin_settings (organization_id, cases_per_bin, picking_bin_kg, case_kg, created_at) values ('${ORG}', 40, 500, 5, '2026-12-01T00:00:00Z');
+    update varieties set case_kg = 9.99 where id = '${RED}';
+    insert into daily_yield_samples (organization_id, variety_id, calculated_kg_per_stem, sample_date) values ('${ORG}', '${RED}', 0.3, '2026-11-28');
+  `);
+  await retention.runDailyYieldRetention({ apply: true, now: MONDAY_EARLY, organizationIds: [ORG] });
+  const red = (await retention.loadWeekSnapshots(ORG, "2026-11-23")).find((s) => s.variety_id === RED)!;
+  assert.equal(red.revision, 2);
+  // Same conversion as when the snapshot was made: by bin, 400 kg / 38 cases.
+  assert.deepEqual([red.cases_basis, red.kg_per_case, red.kg_per_full_bin, red.cases_per_bin], ["kg_per_bin", null, 400, 38]);
+  assert.equal(red.projected_kg, ((red0.kg_per_stem_sum + 0.3) / 5) * 120);
+  assert.equal(red.projected_cases, (red.projected_kg! / 400) * 38);
+  assert.notEqual(red.projected_cases, red.projected_kg! / 5);
+  assert.ok(retention.snapshotReproduces(red));
+  // The variety's case weight is never stored in a snapshot.
+  assert.ok(!/9\.99|caseKg|case_kg/.test(JSON.stringify(red)));
+
+  // The live page, by contrast, uses today's settings and today's variety case weight.
+  await db.exec(`insert into daily_yield_samples (organization_id, variety_id, calculated_kg_per_stem, sample_date) values ('${ORG}', '${RED}', 0.5, '2026-11-30')`);
+  const realDateNow = Date.now;
+  Date.now = () => MONDAY_EARLY.getTime();
+  const RealDate = Date;
+  const live = await (async () => {
+    // computeTodayProjection reads new Date(); pin it to Monday of week 49.
+    (globalThis as any).Date = class extends RealDate {
+      constructor(...args: any[]) {
+        super(...((args.length ? args : [MONDAY_EARLY.getTime()]) as [number]));
+      }
+      static now() {
+        return MONDAY_EARLY.getTime();
+      }
+    };
+    try {
+      return (await call("/daily-yield/projection")).body;
+    } finally {
+      (globalThis as any).Date = RealDate;
+      Date.now = realDateNow;
+    }
+  })();
+  const liveRed = live.byVariety.find((v: any) => v.varietyId === RED);
+  assert.equal(liveRed.caseKg, 9.99);
+  assert.equal(liveRed.projectedCases, liveRed.projectedKg / 5);
 });
 
 test("a late sample is kept, not merged, when the snapshot was made with another calculation version", async () => {
