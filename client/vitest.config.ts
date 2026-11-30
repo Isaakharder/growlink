@@ -10,6 +10,15 @@ export default defineConfig({
   test: {
     environment: "jsdom",
     setupFiles: ["./src/setupTests.ts"],
+    // Tests never see the real Supabase project or API from client/.env:
+    // these replace them with local addresses nothing listens on, and
+    // setupTests.ts refuses any request to a non-local host.
+    env: {
+      VITE_SUPABASE_URL: "http://127.0.0.1:54321",
+      VITE_SUPABASE_ANON_KEY: "test-anon-key",
+      VITE_API_BASE_URL: "http://127.0.0.1:4999",
+      VITE_FORECASTING_BASE_URL: "http://127.0.0.1:4998"
+    },
     css: false,
     // pestChemicalCalc.test.ts deliberately uses node:test, not Vitest
     // (see its own header comment — run it via `npm run test:node`
