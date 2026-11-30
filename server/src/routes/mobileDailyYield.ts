@@ -8,6 +8,14 @@ import {
   parseBinFillPercent,
   parseRequiredNumber
 } from "./mobileDailyYieldSampleMath";
+import {
+  casesBasisFor,
+  projectVariety,
+  sumKgPerStem,
+  validKgPerStem,
+  type CaseSettings
+} from "./dailyYieldProjectionMath";
+import { currentOrgWeek, weekOfDate } from "../utils/orgWeek";
 
 type RowRecord = {
   id: string;
@@ -138,6 +146,8 @@ function validateSamplePayload(input: unknown): MobileYieldSamplePayload {
   }
 
   const body = input as Record<string, unknown>;
+  const sampleDate = parseSampleDate(body.sample_date);
+  const sampleWeek = weekOfDate(sampleDate);
 
   return {
     variety_id: parseId(body.variety_id, "variety_id"),
@@ -157,9 +167,13 @@ function validateSamplePayload(input: unknown): MobileYieldSamplePayload {
       body.calculated_kg_per_stem,
       "calculated_kg_per_stem"
     ),
-    sample_date: parseSampleDate(body.sample_date),
-    session_year: parseRequiredInteger(body.session_year, "session_year"),
-    session_week: parseRequiredInteger(body.session_week, "session_week")
+    sample_date: sampleDate,
+    // The week always follows the sample date (ISO, Monday–Sunday), the rule
+    // the projection and the retention cleanup use. Clients still send their
+    // own session_year/session_week; it is the same for a correct device
+    // clock and is not trusted otherwise.
+    session_year: sampleWeek.year,
+    session_week: sampleWeek.week
   };
 }
 
@@ -169,7 +183,7 @@ type BinSettings = {
   caseKg: number | null;
 };
 
-async function getCurrentBinSettings(organizationId: string): Promise<BinSettings> {
+export async function getCurrentBinSettings(organizationId: string): Promise<BinSettings> {
   const { data, error } = await supabase
     .from("daily_yield_bin_settings")
     .select("cases_per_bin, picking_bin_kg, case_kg")
@@ -206,7 +220,7 @@ async function getCurrentBinSettings(organizationId: string): Promise<BinSetting
   };
 }
 
-async function fetchRowsLinkedToActiveVarieties(organizationId: string) {
+export async function fetchRowsLinkedToActiveVarieties(organizationId: string) {
   const [varietiesResult, assignmentsResult, rowsResult, groupsResult] = await Promise.all([
     supabase
       .from("varieties")
@@ -333,6 +347,15 @@ async function fetchRowsLinkedToActiveVarieties(organizationId: string) {
     varieties,
     rows: linkedRows
   };
+}
+
+/** Total stems on the rows linked to each variety. */
+export function linkedStemsByVariety(rows: Array<{ variety_id: string; total_stems: number }>): Map<string, number> {
+  const stems = new Map<string, number>();
+  for (const row of rows) {
+    stems.set(row.variety_id, (stems.get(row.variety_id) ?? 0) + row.total_stems);
+  }
+  return stems;
 }
 
 async function ensureRowLinkedToVariety(
@@ -777,21 +800,16 @@ export type TodayProjection =
  * samples × the variety's linked stems, in kg and cases. Shared by the mobile
  * route below and the desktop Daily Yield page, so both show the same numbers.
  */
-export async function computeTodayProjection(organizationId: string): Promise<TodayProjection> {
-
-  // ISO week/year matching the client-side getIsoWeekAndYear formula
-  const now = new Date();
-  const utcDate = new Date(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()));
-  const day = utcDate.getUTCDay() || 7;
-  utcDate.setUTCDate(utcDate.getUTCDate() + 4 - day);
-  const yearStart = new Date(Date.UTC(utcDate.getUTCFullYear(), 0, 1));
-  const sessionWeek = Math.ceil((((utcDate.getTime() - yearStart.getTime()) / 86400000) + 1) / 7);
-  const sessionYear = utcDate.getUTCFullYear();
-
-  // Every variety with at least one sample this week gets its own projection
-  // row on the Dashboard card — see MobileDailyYieldPage.tsx for the separate,
-  // unrelated 4-sample threshold used for the mobile picker's own live preview.
-  const MINIMUM_SAMPLE_COUNT = 1;
+export async function computeTodayProjection(
+  organizationId: string,
+  now: Date = new Date()
+): Promise<TodayProjection> {
+  // This week is the organization's Monday–Sunday week (America/Toronto),
+  // and a sample belongs to the week of its sample date — the same rule the
+  // retention cleanup uses — never the server's UTC clock.
+  const orgWeek = currentOrgWeek(now);
+  const sessionWeek = orgWeek.week;
+  const sessionYear = orgWeek.year;
 
   {
     const [samplesResult, optionsResult, binSettings] = await Promise.all([
@@ -799,8 +817,8 @@ export async function computeTodayProjection(organizationId: string): Promise<To
         .from("daily_yield_samples")
         .select("variety_id, calculated_kg_per_stem, sample_date, created_at, created_by")
         .eq("organization_id", organizationId)
-        .eq("session_year", sessionYear)
-        .eq("session_week", sessionWeek),
+        .gte("sample_date", orgWeek.start)
+        .lte("sample_date", orgWeek.end),
       fetchRowsLinkedToActiveVarieties(organizationId),
       getCurrentBinSettings(organizationId)
     ]);
@@ -813,15 +831,13 @@ export async function computeTodayProjection(organizationId: string): Promise<To
     const varieties = optionsResult.varieties;
     const linkedRows = optionsResult.rows;
 
-    const kgPerCase = binSettings.caseKg;
-    const kgPerFullBin = binSettings.pickingBinKg;
-    const casesPerBin = binSettings.casesPerBin;
+    const settings: CaseSettings = {
+      kgPerCase: binSettings.caseKg,
+      kgPerFullBin: binSettings.pickingBinKg,
+      casesPerBin: binSettings.casesPerBin
+    };
 
-    const canUseKgPerCase = typeof kgPerCase === "number" && kgPerCase > 0;
-    const canUseKgPerBin =
-      typeof kgPerFullBin === "number" && kgPerFullBin > 0 && casesPerBin > 0;
-
-    if (!canUseKgPerCase && !canUseKgPerBin) {
+    if (!casesBasisFor(settings)) {
       return { hasProjection: false };
     }
 
@@ -831,8 +847,8 @@ export async function computeTodayProjection(organizationId: string): Promise<To
       { sampleDate: string; createdAt: string; createdBy: string | null }
     >();
     for (const sample of samples) {
-      const kg = Number(sample.calculated_kg_per_stem);
-      if (!Number.isFinite(kg) || kg < 0) continue;
+      const kg = validKgPerStem(sample.calculated_kg_per_stem);
+      if (kg === null) continue;
       const list = samplesByVariety.get(sample.variety_id) ?? [];
       list.push(kg);
       samplesByVariety.set(sample.variety_id, list);
@@ -847,10 +863,7 @@ export async function computeTodayProjection(organizationId: string): Promise<To
       }
     }
 
-    const stemsByVariety = new Map<string, number>();
-    for (const row of linkedRows) {
-      stemsByVariety.set(row.variety_id, (stemsByVariety.get(row.variety_id) ?? 0) + row.total_stems);
-    }
+    const stemsByVariety = linkedStemsByVariety(linkedRows);
 
     const varietyColorById = new Map<string, string>();
     const varietyNameById = new Map<string, string>();
@@ -873,17 +886,18 @@ export async function computeTodayProjection(organizationId: string): Promise<To
     }> = [];
     const colorTotals = new Map<string, number>();
 
+    // Every variety with at least one valid sample this week and a complete
+    // projection gets its own card — see MobileDailyYieldPage.tsx for the
+    // separate, unrelated 4-sample threshold of the mobile picker's preview.
     for (const [varietyId, kgValues] of samplesByVariety.entries()) {
-      if (kgValues.length < MINIMUM_SAMPLE_COUNT) continue;
-      const totalLinkedStems = stemsByVariety.get(varietyId) ?? 0;
-      if (totalLinkedStems <= 0) continue;
-      const avgKgPerStem = kgValues.reduce((s, k) => s + k, 0) / kgValues.length;
-      if (!Number.isFinite(avgKgPerStem) || avgKgPerStem <= 0) continue;
-      const projectedKg = avgKgPerStem * totalLinkedStems;
-      const projectedCases = canUseKgPerCase
-        ? projectedKg / kgPerCase!
-        : (projectedKg / kgPerFullBin!) * casesPerBin;
-      if (!Number.isFinite(projectedCases) || projectedCases <= 0) continue;
+      const projection = projectVariety({
+        validSampleCount: kgValues.length,
+        kgPerStemSum: sumKgPerStem(kgValues),
+        linkedStems: stemsByVariety.get(varietyId) ?? 0,
+        settings
+      });
+      if (projection.projectedKg === null || projection.projectedCases === null) continue;
+      const { projectedKg, projectedCases } = projection;
       totalSampledRows += kgValues.length;
       const color = varietyColorById.get(varietyId) ?? "unknown";
       const latest = latestSampleByVariety.get(varietyId);
