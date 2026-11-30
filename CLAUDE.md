@@ -33,7 +33,9 @@ npm run dev              # Vite dev server
 npm run build            # tsc -b && vite build
 ```
 
-No lint step is configured. There is no test runner for the client.
+No lint step is configured. Client tests: `cd client && npm test` (Vitest).
+
+**Tests never touch production.** `server/.env` points at the production Supabase project. During any automated test run, both server Supabase clients (`config/supabase.ts`, `config/docklink.ts`) refuse every request that isn't to a local database or to the isolated project named in `GROWLINK_TEST_SUPABASE_URL`; the production project (`PRODUCTION_SUPABASE_PROJECT_REFS` in `config/testDatabaseGuard.ts`) is always refused. Client tests get local fake `VITE_*` URLs and refuse non-local requests. Prefer PGlite tests (`routes/__tests__/testHelpers/pgliteSupabase.ts`). The older integration tests that load `dotenv/config` and use the real client now fail fast unless `GROWLINK_TEST_SUPABASE_URL` names an isolated test project.
 
 ## Architecture
 
