@@ -6,7 +6,7 @@ import { MemoryRouter, useLocation, useRoutes } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // The native iOS compact workspace shell: the header "Desktop" button,
-// the icon rail, returning to Mobile, and the in-memory remembered page.
+// the right-edge navigation drawer, returning to Mobile, and the in-memory remembered page.
 const platform = vi.hoisted(() => ({ native: true, name: "ios" }));
 vi.mock("@capacitor/core", () => ({
   Capacitor: { isNativePlatform: () => platform.native, getPlatform: () => platform.name }
@@ -54,7 +54,14 @@ function renderAt(start: string) {
   );
 }
 const setPlatform = (native: boolean, name: string) => Object.assign(platform, { native, name });
-const rail = () => screen.getByRole("navigation", { name: "Workspace pages" });
+const drawer = () => screen.getByRole("navigation", { name: "Workspace pages" });
+const handle = () => screen.getByRole("button", { name: "Open navigation" });
+const linkName = (l: HTMLElement) => l.getAttribute("aria-label") ?? l.textContent;
+const isOpen = () => drawer().getAttribute("data-open") === "true";
+async function openNav(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(handle());
+  expect(isOpen()).toBe(true);
+}
 const LABELS = WORKSPACE_SECTIONS.map((s) => s.label);
 
 beforeEach(() => {
@@ -109,32 +116,113 @@ describe("the workspace route off native iOS", () => {
   });
 });
 
-describe("the icon rail", () => {
-  it("lists the six pages in order, each with an accessible name, and marks only the current one selected", async () => {
-    renderAt("/workspace/yield-by-color");
-    await screen.findByRole("heading", { name: "Yield by Color" });
-    const links = within(within(rail()).getByRole("list")).getAllByRole("link");
-    expect(links.map((l) => l.getAttribute("aria-label"))).toEqual(LABELS);
-    expect(links.filter((l) => l.getAttribute("aria-current") === "page").map((l) => l.getAttribute("aria-label"))).toEqual(["Yield by Color"]);
-    for (const l of links) expect(l.querySelector("svg")).toHaveAttribute("aria-hidden", "true");
+describe("the right-edge navigation drawer", () => {
+  it("starts closed: only the edge tab, which says it is collapsed and controls the drawer", async () => {
+    renderAt("/workspace/overview");
+    await screen.findByRole("heading", { name: "Overview" });
+    expect(handle()).toHaveAttribute("aria-expanded", "false");
+    expect(handle()).toHaveAttribute("aria-controls", drawer().id);
+    expect(handle().querySelector("svg")).toHaveAttribute("aria-hidden", "true");
+    expect(isOpen()).toBe(false);
+    expect(drawer()).toHaveAttribute("inert");
+    expect(screen.getByRole("main")).not.toHaveAttribute("inert");
   });
 
-  it("switches pages in the app and moves the selected state", async () => {
+  it("opens from the tab, moves focus into it, and makes the page behind it inert", async () => {
+    const user = userEvent.setup();
+    renderAt("/workspace/overview");
+    await screen.findByRole("heading", { name: "Overview" });
+    await openNav(user);
+    expect(handle()).toHaveAttribute("aria-expanded", "true");
+    expect(drawer()).not.toHaveAttribute("inert");
+    expect(document.querySelector("main")).toHaveAttribute("inert");
+    expect(within(drawer()).getByRole("button", { name: "Close navigation" })).toHaveFocus();
+  });
+
+  it("lists every page in order, each with an icon and a visible name, and marks only the current one selected", async () => {
+    renderAt("/workspace/yield-by-color");
+    await screen.findByRole("heading", { name: "Yield by Color" });
+    const links = within(within(drawer()).getByRole("list")).getAllByRole("link");
+    expect(links.map(linkName)).toEqual(LABELS);
+    expect(links.filter((l) => l.getAttribute("aria-current") === "page").map(linkName)).toEqual(["Yield by Color"]);
+    for (const l of links) expect(l.querySelector("svg path")).not.toBeNull();
+  });
+
+  it("navigates and closes itself after each pick, so the page gets the full screen, with focus back on the tab", async () => {
     const user = userEvent.setup();
     renderAt("/workspace/overview");
     for (const label of LABELS) {
-      await user.click(within(rail()).getByRole("link", { name: label }));
+      await openNav(user);
+      await user.click(within(drawer()).getByRole("link", { name: label }));
       expect(await screen.findByRole("heading", { name: label })).toBeInTheDocument();
-      expect(within(rail()).getByRole("link", { name: label })).toHaveAttribute("aria-current", "page");
+      expect(isOpen()).toBe(false);
+      expect(handle()).toHaveAttribute("aria-expanded", "false");
+      expect(handle()).toHaveFocus();
+      expect(document.querySelector("main")).not.toHaveAttribute("inert");
+      expect(within(drawer()).getByRole("link", { name: label })).toHaveAttribute("aria-current", "page");
     }
     expect(path).toBe("/workspace/pest-planner");
+  });
+
+  it("keeps the tab reachable while the menu is hidden, on every page", async () => {
+    const user = userEvent.setup();
+    renderAt("/workspace/overview");
+    await screen.findByRole("heading", { name: "Overview" });
+    for (const label of LABELS) {
+      await openNav(user);
+      await user.click(within(drawer()).getByRole("link", { name: label }));
+      await screen.findByRole("heading", { name: label });
+      expect(handle()).toBeVisible();
+      expect(handle()).not.toHaveAttribute("inert");
+      expect(handle()).toBeEnabled();
+    }
+  });
+
+  it("opens Yield and Pest Planner from the menu, closing it each time", async () => {
+    const user = userEvent.setup();
+    renderAt("/workspace/overview");
+    await screen.findByRole("heading", { name: "Overview" });
+    for (const [label, to] of [["Yield", "/workspace/yield"], ["Pest Planner", "/workspace/pest-planner"]]) {
+      await openNav(user);
+      await user.click(within(drawer()).getByRole("link", { name: label }));
+      expect(await screen.findByRole("heading", { name: label })).toBeInTheDocument();
+      expect(path).toBe(to);
+      expect(isOpen()).toBe(false);
+      expect(handle()).toBeVisible();
+    }
+  });
+
+  it("closes when the current page is picked again", async () => {
+    const user = userEvent.setup();
+    renderAt("/workspace/overview");
+    await screen.findByRole("heading", { name: "Overview" });
+    await openNav(user);
+    await user.click(within(drawer()).getByRole("link", { name: "Overview" }));
+    expect(isOpen()).toBe(false);
+    expect(path).toBe("/workspace/overview");
+  });
+
+  it.each([
+    ["tapping outside it", async (user: ReturnType<typeof userEvent.setup>) => user.click(document.querySelector(".iosws-nav-backdrop")!)],
+    ["its close button", async (user: ReturnType<typeof userEvent.setup>) => user.click(within(drawer()).getByRole("button", { name: "Close navigation" }))],
+    ["Escape", async (user: ReturnType<typeof userEvent.setup>) => user.keyboard("{Escape}")]
+  ])("closes by %s without navigating", async (_how, close) => {
+    const user = userEvent.setup();
+    renderAt("/workspace/cases");
+    await screen.findByRole("heading", { name: "Cases" });
+    await openNav(user);
+    await close(user);
+    expect(isOpen()).toBe(false);
+    expect(handle()).toHaveAttribute("aria-expanded", "false");
+    expect(document.querySelector("main")).not.toHaveAttribute("inert");
+    expect(path).toBe("/workspace/cases");
   });
 
   it("hides the Yield, Cases and CSV pages from a member without yield:view, the same gate as desktop Yield Data Entry", async () => {
     perms.granted = new Set(["mobile:access"]);
     renderAt("/workspace/overview");
     await screen.findByRole("heading", { name: "Overview" });
-    const names = within(rail()).getAllByRole("link").map((l) => l.getAttribute("aria-label"));
+    const names = within(drawer()).getAllByRole("link").map(linkName);
     expect(names).toEqual(["Return to GrowLink Mobile", "Overview", "Yield by Color"]);
   });
 
@@ -142,7 +230,7 @@ describe("the icon rail", () => {
     perms.granted = new Set(["mobile:access", "yield:view"]);
     renderAt("/workspace/overview");
     await screen.findByRole("heading", { name: "Overview" });
-    expect(within(rail()).queryByRole("link", { name: "Pest Planner" })).toBeNull();
+    expect(within(drawer()).queryByRole("link", { name: "Pest Planner" })).toBeNull();
   });
 
   it("blocks a direct link to a gated page for a member without yield:view", async () => {
@@ -154,12 +242,15 @@ describe("the icon rail", () => {
 });
 
 describe("returning to Mobile, and the remembered page", () => {
-  it("the rail's Mobile link returns to Mobile Home, and Desktop reopens the last page", async () => {
+  it("the drawer's Mobile link returns to Mobile Home, and Desktop reopens the last page", async () => {
     const user = userEvent.setup();
     renderAt("/workspace/overview");
-    await user.click(await within(rail()).findByRole("link", { name: "Cases" }));
+    await screen.findByRole("heading", { name: "Overview" });
+    await openNav(user);
+    await user.click(within(drawer()).getByRole("link", { name: "Cases" }));
     await screen.findByRole("heading", { name: "Cases" });
-    await user.click(within(rail()).getByRole("link", { name: "Return to GrowLink Mobile" }));
+    await openNav(user);
+    await user.click(within(drawer()).getByRole("link", { name: "Return to GrowLink Mobile" }));
     expect(await screen.findByText("Mobile home page")).toBeInTheDocument();
     expect(path).toBe("/mobile");
     await user.click(screen.getByRole("link", { name: "Open Desktop workspace" }));
@@ -192,19 +283,35 @@ describe("workspace styles", () => {
     const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     return css.match(new RegExp(`\\n${escaped}\\s*\\{([^}]*)\\}`))![1];
   };
-  it("gives every rail target and the header button at least 44pt", () => {
-    for (const sel of [".iosws-rail-link", ".mobile-header-workspace"]) {
-      expect(rule(sel)).toMatch(/min-height:\s*44px/);
+  it("gives the tab, every drawer target and the header button at least 44pt", () => {
+    for (const sel of [".iosws-nav-handle", ".iosws-nav-close", ".iosws-nav-link", ".mobile-header-workspace"]) {
+      expect(rule(sel)).toMatch(/min-height:\s*(44|48|64)px/);
       expect(rule(sel)).toMatch(/min-width:\s*44px/);
     }
   });
-  it("follows Dynamic Type, respects every safe-area edge, and cannot scroll sideways", () => {
+  it("gives the page the full width (no rail column), with every safe-area edge respected and no sideways scroll", () => {
     expect(rule(".iosws")).toMatch(/font:\s*-apple-system-body/);
-    expect(rule(".iosws")).toMatch(/grid-template-columns:\s*auto minmax\(0, 1fr\)/);
-    expect(rule(".iosws-rail")).toMatch(/safe-area-inset-top[\s\S]*safe-area-inset-bottom/);
-    expect(rule(".iosws-rail")).toMatch(/safe-area-inset-left/);
-    expect(rule(".iosws-main")).toMatch(/safe-area-inset-right/);
+    expect(rule(".iosws")).not.toMatch(/grid-template-columns/);
+    expect(rule(".iosws-main")).toMatch(/safe-area-inset-top[\s\S]*safe-area-inset-right[\s\S]*safe-area-inset-bottom[\s\S]*safe-area-inset-left/);
     expect(rule(".iosws-main")).toMatch(/overflow-x:\s*hidden/);
     expect(rule(".iosws-main")).toMatch(/min-width:\s*0/);
+    expect(css).not.toMatch(/\.iosws-rail/);
+  });
+  it("pins the tab to the right screen edge, square on the right and rounded on the left, fixed while the page scrolls", () => {
+    const tab = rule(".iosws-nav-handle");
+    expect(tab).toMatch(/position:\s*fixed/);
+    expect(tab).toMatch(/right:\s*0;/);
+    expect(tab).toMatch(/border-radius:\s*16px 0 0 16px/);
+    expect(tab).toMatch(/safe-area-inset-right/);
+  });
+  it("slides the drawer in from the right and keeps it out of reach while closed", () => {
+    const closed = rule(".iosws-nav-drawer");
+    expect(closed).toMatch(/right:\s*0;/);
+    expect(closed).toMatch(/transform:\s*translateX\(100%\)/);
+    expect(closed).toMatch(/visibility:\s*hidden/);
+    expect(closed).toMatch(/safe-area-inset-top[\s\S]*safe-area-inset-right[\s\S]*safe-area-inset-bottom/);
+    const open = rule('.iosws-nav-drawer[data-open="true"]');
+    expect(open).toMatch(/transform:\s*translateX\(0\)/);
+    expect(open).toMatch(/visibility:\s*visible/);
   });
 });

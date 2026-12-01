@@ -4443,8 +4443,7 @@ body.native-shell #root {
 .iosws {
   font: -apple-system-body;
   font-family: inherit;
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
+  position: relative;
   height: 100vh;
   height: 100dvh;
   overflow: hidden;
@@ -4452,58 +4451,171 @@ body.native-shell #root {
   color: var(--text);
 }
 
-.iosws-rail {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 0.5em;
-  padding: max(0.5em, env(safe-area-inset-top)) 0.35em max(0.5em, env(safe-area-inset-bottom));
-  padding-left: max(0.35em, env(safe-area-inset-left));
-  border-right: 1px solid var(--border);
-  background: #fff;
+/* The page takes the full phone width; only the safe areas inset it. */
+.iosws-main {
+  height: 100%;
+  min-width: 0;
+  overflow-x: hidden;
   overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  padding: max(1em, env(safe-area-inset-top)) max(1em, env(safe-area-inset-right)) max(1em, env(safe-area-inset-bottom)) max(1em, env(safe-area-inset-left));
 }
 
-.iosws-rail-list {
+/* Page navigation: a tab on the right edge, a little below the middle where
+   a right thumb rests, opens a drawer that slides in from the right. The tab
+   is fixed, so it stays put while .iosws-main scrolls under it. Its right
+   side is square and flush with the screen edge; in landscape it reaches
+   across the right safe area to the edge, with the icon kept inside it. */
+.iosws-nav-handle {
+  position: fixed;
+  z-index: 30;
+  top: 58%;
+  right: 0;
+  transform: translateY(-50%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 44px;
+  min-height: 64px;
+  width: calc(44px + env(safe-area-inset-right));
+  padding: 0 env(safe-area-inset-right) 0 0;
+  border: 0;
+  border-radius: 16px 0 0 16px;
+  /* See-through GrowLink green, so the page shows through the tab; the
+     chevron's shadow keeps it readable over whatever is behind. Solid
+     while pressed, so the tap is still obvious. */
+  background: rgba(15, 118, 96, 0.6);
+  color: #fff;
+  box-shadow: -2px 2px 10px rgba(15, 118, 96, 0.18);
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.iosws-nav-handle svg {
+  filter: drop-shadow(0 1px 1.5px rgba(0, 0, 0, 0.35));
+}
+
+.iosws-nav-handle:active {
+  background: #0c6250;
+}
+
+.iosws-nav-handle:focus-visible,
+.iosws-nav-close:focus-visible,
+.iosws-nav-link:focus-visible {
+  outline: 3px solid #f2b84b;
+  outline-offset: 2px;
+}
+
+.iosws-nav-backdrop {
+  position: fixed;
+  z-index: 35;
+  inset: 0;
+  background: rgba(16, 32, 28, 0.35);
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 0.25s ease, visibility 0s linear 0.25s;
+}
+
+.iosws-nav-backdrop[data-open="true"] {
+  opacity: 1;
+  visibility: visible;
+  transition: opacity 0.25s ease, visibility 0s;
+}
+
+.iosws-nav-drawer {
+  position: fixed;
+  z-index: 40;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: min(18em, 85vw);
+  display: flex;
+  flex-direction: column;
+  gap: 0.5em;
+  padding: max(0.75em, env(safe-area-inset-top)) max(0.75em, env(safe-area-inset-right)) max(0.75em, env(safe-area-inset-bottom)) 0.75em;
+  border-left: 1px solid var(--border);
+  border-radius: 20px 0 0 20px;
+  background: #fff;
+  box-shadow: -8px 0 28px rgba(16, 40, 34, 0.18);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  transform: translateX(100%);
+  visibility: hidden;
+  transition: transform 0.25s ease, visibility 0s linear 0.25s;
+}
+
+.iosws-nav-drawer[data-open="true"] {
+  transform: translateX(0);
+  visibility: visible;
+  transition: transform 0.25s ease, visibility 0s;
+}
+
+.iosws-nav-drawer-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5em;
+}
+
+.iosws-nav-drawer-title {
+  font-weight: 700;
+  color: var(--text);
+}
+
+.iosws-nav-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 44px;
+  min-height: 44px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: #fff;
+  color: #51625d;
+  cursor: pointer;
+}
+
+.iosws-nav-list {
   list-style: none;
   margin: 0;
   padding: 0.5em 0 0;
   border-top: 1px solid var(--border);
   display: flex;
   flex-direction: column;
-  gap: 0.35em;
+  gap: 0.25em;
 }
 
-.iosws-rail-link {
+.iosws-nav-link {
   display: flex;
-  flex-direction: column;
   align-items: center;
-  justify-content: center;
+  gap: 0.75em;
   min-width: 44px;
-  min-height: 44px;
-  padding: 0.25em;
+  min-height: 48px;
+  padding: 0.5em 0.75em;
   border-radius: 12px;
   color: #51625d;
+  font-weight: 600;
   text-decoration: none;
+  overflow-wrap: anywhere;
 }
 
-.iosws-rail-link[aria-current="page"] {
+.iosws-nav-link svg {
+  flex-shrink: 0;
+}
+
+.iosws-nav-link[aria-current="page"] {
   background: var(--brand-soft);
   color: var(--brand);
+  font-weight: 700;
 }
 
-.iosws-rail-caption {
-  font-size: 0.65em;
-  font-weight: 600;
-  line-height: 1.1;
-}
-
-.iosws-main {
-  min-width: 0;
-  overflow-x: hidden;
-  overflow-y: auto;
-  -webkit-overflow-scrolling: touch;
-  padding: max(1em, env(safe-area-inset-top)) max(1em, env(safe-area-inset-right)) max(1em, env(safe-area-inset-bottom)) 1em;
+@media (prefers-reduced-motion: reduce) {
+  .iosws-nav-drawer,
+  .iosws-nav-drawer[data-open="true"],
+  .iosws-nav-backdrop,
+  .iosws-nav-backdrop[data-open="true"] {
+    transition: none;
+  }
 }
 
 .iosws-page-title {
