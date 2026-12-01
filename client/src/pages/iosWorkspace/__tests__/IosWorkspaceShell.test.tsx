@@ -178,17 +178,18 @@ describe("the right-edge navigation drawer", () => {
     }
   });
 
-  it("opens Yield and Pest Planner from the menu, closing it each time", async () => {
+  it("opens Yield, CSV Imports and Pest Planner from the menu, closing it each time", async () => {
     const user = userEvent.setup();
     renderAt("/workspace/overview");
     await screen.findByRole("heading", { name: "Overview" });
-    for (const [label, to] of [["Yield", "/workspace/yield"], ["Pest Planner", "/workspace/pest-planner"]]) {
+    for (const [label, to] of [["Yield", "/workspace/yield"], ["CSV Imports", "/workspace/csv-imports"], ["Pest Planner", "/workspace/pest-planner"]]) {
       await openNav(user);
       await user.click(within(drawer()).getByRole("link", { name: label }));
       expect(await screen.findByRole("heading", { name: label })).toBeInTheDocument();
       expect(path).toBe(to);
       expect(isOpen()).toBe(false);
       expect(handle()).toBeVisible();
+      expect(screen.queryByText("Coming soon to the compact workspace.")).toBeNull();
     }
   });
 

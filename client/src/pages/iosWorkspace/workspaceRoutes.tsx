@@ -11,6 +11,7 @@ const WorkspacePlaceholderPage = lazy(() => import("./WorkspacePlaceholderPage")
 const OverviewPage = lazy(() => import("./OverviewPage"));
 const YieldByColorPage = lazy(() => import("./YieldByColorPage"));
 const YieldPage = lazy(() => import("./YieldPage"));
+const CsvImportsPage = lazy(() => import("./CsvImportsPage"));
 const PestPlannerPage = lazy(() => import("./PestPlannerPage"));
 
 // Built pages; the rest are still placeholders.
@@ -18,6 +19,7 @@ const PAGES: Partial<Record<WorkspaceSectionId, () => ReactElement>> = {
   overview: () => <OverviewPage />,
   "yield-by-color": () => <YieldByColorPage />,
   yield: () => <YieldPage />,
+  "csv-imports": () => <CsvImportsPage />,
   "pest-planner": () => <PestPlannerPage />
 };
 
