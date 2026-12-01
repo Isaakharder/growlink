@@ -4773,6 +4773,362 @@ body.native-shell #root {
   white-space: nowrap;
 }
 
+/* Compact Yield: crop and week filters, the Variety Summary as cards, and
+   trend charts that open full screen in portrait. */
+.iosws-yield-filters {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 8.5em), 1fr));
+  gap: 0.5em 0.6em;
+}
+
+.iosws-yield-field {
+  display: grid;
+  gap: 0.2em;
+  min-width: 0;
+}
+
+.iosws-yield-field label {
+  font-size: 0.75em;
+  font-weight: 600;
+  color: #51625d;
+}
+
+.iosws-yield-field select {
+  min-height: 44px;
+  width: 100%;
+  min-width: 0;
+  padding: 0 0.6em;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: #fff;
+  color: var(--text);
+  font: inherit;
+  font-size: 0.95em;
+}
+
+.iosws-yield-summary {
+  margin-top: 1em;
+}
+
+.iosws-yield-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4em 0.6em;
+}
+
+.iosws-yield-title {
+  margin: 0;
+  font-size: 1.05em;
+}
+
+.iosws-yield-charts {
+  display: flex;
+  gap: 0.4em;
+}
+
+.iosws-yield-chart-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3em;
+  min-height: 44px;
+  min-width: 44px;
+  padding: 0 0.65em;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: #fff;
+  color: var(--brand);
+  font: inherit;
+  font-size: 0.85em;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.iosws-yield-chart-btn:disabled {
+  color: #8a9a95;
+  cursor: default;
+}
+
+.iosws-yield-chart-btn:focus-visible {
+  outline: 3px solid #f2b84b;
+  outline-offset: 2px;
+}
+
+.iosws-yield-context {
+  margin: 0.2em 0 0.6em;
+  color: #51625d;
+  font-size: 0.85em;
+}
+
+
+.iosws-yield-card-average {
+  border-color: var(--brand);
+  background: var(--brand-soft);
+}
+
+.iosws-yield-unit {
+  text-transform: none;
+}
+
+.iosws-yield-metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 6.5em), 1fr));
+  gap: 0.45em 0.8em;
+  margin: 0.55em 0 0;
+}
+
+.iosws-yield-metric {
+  min-width: 0;
+}
+
+.iosws-yield-metric dt {
+  color: #51625d;
+  font-size: 0.75em;
+  font-weight: 600;
+}
+
+.iosws-yield-metric dd {
+  margin: 0;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.iosws-yield-sizes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3em 0.9em;
+  margin: 0.55em 0 0;
+  padding-top: 0.5em;
+  border-top: 1px solid var(--border);
+  font-size: 0.85em;
+  font-variant-numeric: tabular-nums;
+}
+
+.iosws-yield-sizes > div {
+  display: flex;
+  gap: 0.3em;
+}
+
+.iosws-yield-sizes dt {
+  color: #51625d;
+}
+
+.iosws-yield-sizes dd {
+  margin: 0;
+  font-weight: 700;
+}
+
+.iosws-yield-trends {
+  margin-top: 1.2em;
+}
+
+.iosws-yield-trends .iosws-yield-charts {
+  flex-wrap: wrap;
+}
+
+/* Full-screen chart, portrait: chart on top, variety picker below it. */
+.iosws-chart-full {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  gap: 0.4em;
+  padding: max(0.5em, env(safe-area-inset-top)) max(0.75em, env(safe-area-inset-right)) max(0.5em, env(safe-area-inset-bottom)) max(0.75em, env(safe-area-inset-left));
+  background: #fff;
+  color: var(--text);
+  font: -apple-system-body;
+  font-family: inherit;
+}
+
+.iosws-chart-head {
+  display: flex;
+  align-items: center;
+  gap: 0.5em;
+  min-width: 0;
+}
+
+.iosws-chart-heading {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.iosws-chart-title {
+  margin: 0;
+  font-size: 1em;
+}
+
+.iosws-chart-context {
+  margin: 0;
+  color: #51625d;
+  font-size: 0.8em;
+}
+
+.iosws-chart-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3em;
+  min-height: 44px;
+  min-width: 44px;
+  padding: 0 0.75em;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: #fff;
+  color: var(--brand);
+  font: inherit;
+  font-size: 0.85em;
+  font-weight: 700;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.iosws-chart-close {
+  background: var(--brand);
+  border-color: var(--brand);
+  color: #fff;
+}
+
+.iosws-chart-btn:focus-visible,
+.iosws-chart-check input:focus-visible {
+  outline: 3px solid #f2b84b;
+  outline-offset: 2px;
+}
+
+.iosws-chart-body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6em;
+  min-height: 0;
+}
+
+.iosws-chart-area {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  position: relative;
+}
+
+.iosws-chart-empty {
+  margin: 0;
+  height: 100%;
+  display: grid;
+  place-items: center;
+  color: #51625d;
+  text-align: center;
+}
+
+.iosws-chart-select {
+  flex: 0 0 auto;
+  max-height: 38%;
+  margin: 0;
+  padding: 0.4em 0.5em;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.iosws-chart-select[hidden] {
+  display: none;
+}
+
+.iosws-chart-select-title {
+  padding: 0 0.2em;
+  font-size: 0.72em;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: #51625d;
+}
+
+.iosws-chart-check {
+  display: flex;
+  align-items: center;
+  gap: 0.45em;
+  min-height: 40px;
+  font-size: 0.85em;
+  cursor: pointer;
+}
+
+.iosws-chart-check input {
+  width: 20px;
+  height: 20px;
+  margin: 0;
+  flex-shrink: 0;
+  accent-color: var(--brand);
+}
+
+.iosws-chart-check-all {
+  font-weight: 700;
+  border-bottom: 1px solid var(--border);
+}
+
+.iosws-chart-check-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.iosws-chart-nodata {
+  margin-left: auto;
+  color: #8a9a95;
+  font-size: 0.8em;
+  white-space: nowrap;
+}
+
+.iosws-chart-swatch {
+  flex-shrink: 0;
+  width: 0.8em;
+  height: 0.8em;
+  border-radius: 3px;
+}
+
+.iosws-chart-tip {
+  max-width: 16em;
+  max-height: 60vh;
+  overflow: hidden;
+  padding: 0.45em 0.6em;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: #fff;
+  box-shadow: 0 8px 24px rgba(31, 42, 46, 0.14);
+  font-size: 0.8em;
+}
+
+.iosws-chart-tip-week {
+  margin: 0 0 0.25em;
+  font-weight: 700;
+}
+
+.iosws-chart-tip ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 0.15em;
+}
+
+.iosws-chart-tip li {
+  display: flex;
+  align-items: center;
+  gap: 0.35em;
+  font-variant-numeric: tabular-nums;
+}
+
+.iosws-chart-tip-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+
+.iosws-chart-toggle {
+  align-self: flex-start;
+}
+
 .mobile-content {
   padding: 1rem;
   padding-bottom: 5.5rem;
