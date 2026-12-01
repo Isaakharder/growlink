@@ -18,6 +18,7 @@ import {
   roundTo,
   type AnalyticsRow,
   type AnalyticsSummary,
+  type ChartPoint,
   type ChartSeries,
   type PieceRow,
   type WasteImport,
@@ -203,6 +204,21 @@ function weekLabel(label: unknown): string {
   return match ? `Week ${Number(match[1])}, ${match[2]}` : String(label ?? "");
 }
 
+const hasValue = (point: ChartPoint | undefined, key: string) => typeof point?.[key] === "number" && Number.isFinite(point[key]);
+
+/**
+ * The indexes of a series' isolated points: weeks with a value whose
+ * neighbouring chart weeks on both sides have none. With connectNulls off
+ * no line reaches them, so they need a dot to be seen at all.
+ */
+export function isolatedPointIndexes(points: ChartPoint[], key: string): Set<number> {
+  const isolated = new Set<number>();
+  points.forEach((point, i) => {
+    if (hasValue(point, key) && !hasValue(points[i - 1], key) && !hasValue(points[i + 1], key)) isolated.add(i);
+  });
+  return isolated;
+}
+
 type TooltipItem = { name?: unknown; value?: unknown; color?: unknown; dataKey?: unknown };
 
 function ChartTooltip({ active, payload, label, chartId }: { active?: boolean; payload?: TooltipItem[]; label?: unknown; chartId: ChartId }) {
@@ -256,6 +272,7 @@ export function YieldChartOverlay({
   const titleId = useId();
 
   const plotted = varieties.filter((v) => selected.has(v.id));
+  const isolatedByVariety = useMemo(() => new Map(varietyIds.map((v) => [v, isolatedPointIndexes(points, v)])), [points, varietyIds]);
   const allSelected = varieties.length > 0 && plotted.length === varieties.length;
   const someSelected = plotted.length > 0;
   useEffect(() => {
@@ -313,8 +330,18 @@ export function YieldChartOverlay({
                     name={v.name}
                     stroke={colorById.get(v.id)}
                     strokeWidth={2}
-                    // As desktop: lines only, unless there are too few weeks to draw one.
-                    dot={points.length <= 2 ? { r: 4, fill: colorById.get(v.id), strokeWidth: 0 } : false}
+                    // Lines, not markers, and never drawn across a missing week. A
+                    // week with no recorded neighbour on either side can't be part
+                    // of a line, so it gets a dot (every point does when there are
+                    // too few weeks to draw a line at all).
+                    dot={(props: { cx?: number; cy?: number; index?: number }) => {
+                      const show = points.length <= 2 || isolatedByVariety.get(v.id)?.has(props.index ?? -1);
+                      return show && props.cx !== undefined && props.cy !== undefined ? (
+                        <circle key={`dot-${v.id}-${props.index}`} className="iosws-chart-dot" cx={props.cx} cy={props.cy} r={4} fill={colorById.get(v.id)} />
+                      ) : (
+                        <g key={`dot-${v.id}-${props.index}`} />
+                      );
+                    }}
                     activeDot={false}
                     connectNulls={false}
                     isAnimationActive={!prefersReducedMotion}
