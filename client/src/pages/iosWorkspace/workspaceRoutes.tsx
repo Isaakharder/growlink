@@ -10,11 +10,13 @@ const IosWorkspaceLayout = lazy(() => import("./IosWorkspaceLayout"));
 const WorkspacePlaceholderPage = lazy(() => import("./WorkspacePlaceholderPage"));
 const OverviewPage = lazy(() => import("./OverviewPage"));
 const YieldByColorPage = lazy(() => import("./YieldByColorPage"));
+const YieldPage = lazy(() => import("./YieldPage"));
 
 // Built pages; the rest are still placeholders.
 const PAGES: Partial<Record<WorkspaceSectionId, () => ReactElement>> = {
   overview: () => <OverviewPage />,
-  "yield-by-color": () => <YieldByColorPage />
+  "yield-by-color": () => <YieldByColorPage />,
+  yield: () => <YieldPage />
 };
 
 function ReturnToLastPage() {
