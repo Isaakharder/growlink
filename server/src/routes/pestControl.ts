@@ -1253,14 +1253,30 @@ pestControlRouter.get("/pest/todos", canMobileView, async (req, res) => {
   return res.json(data ?? []);
 });
 
-pestControlRouter.post("/pest/todos", canEdit, async (req, res) => {
-  const organizationId = req.organizationId;
-  const userId = req.userId;
-  const body = req.body as Record<string, unknown>;
+type TodoPlanFields = {
+  type: "spray" | "drench";
+  chemical_id: string | null;
+  chemical_snapshot: Record<string, unknown>;
+  target_snapshot: Record<string, unknown>;
+  sprayer_snapshot: Record<string, unknown>;
+  tank_snapshot: Record<string, unknown>;
+  calculation_snapshot: Record<string, unknown>;
+  progress_snapshot: Record<string, unknown>;
+  instructions: string | null;
+  application_date: string | null;
+};
 
+/**
+ * A job's plan from a create (POST) or edit (PUT) body: the same validation
+ * and snapshot rules for both. Returns the 400 message for an invalid plan.
+ */
+async function parseTodoPlan(
+  organizationId: string,
+  body: Record<string, unknown>
+): Promise<{ ok: true; fields: TodoPlanFields } | { ok: false; message: string }> {
   const type = body.type;
   if (type !== "spray" && type !== "drench") {
-    return res.status(400).json({ message: "type must be spray or drench" });
+    return { ok: false, message: "type must be spray or drench" };
   }
 
   const chemical_id = typeof body.chemical_id === "string" && body.chemical_id ? body.chemical_id : null;
@@ -1272,7 +1288,7 @@ pestControlRouter.post("/pest/todos", canEdit, async (req, res) => {
       .eq("organization_id", organizationId)
       .maybeSingle();
     if (!chem) {
-      return res.status(400).json({ message: "Chemical not found" });
+      return { ok: false, message: "Chemical not found" };
     }
   }
 
@@ -1287,31 +1303,47 @@ pestControlRouter.post("/pest/todos", canEdit, async (req, res) => {
 
   // Accept a pre-built progress_snapshot (e.g. valve_drench) sent from the planner.
   // Default to {} so an explicit null from the frontend never hits the NOT NULL constraint.
-  let initial_progress_snapshot: Record<string, unknown> = {};
+  let progress_snapshot: Record<string, unknown> = {};
   if (body.progress_snapshot != null) {
     try {
-      initial_progress_snapshot = validateProgressSnapshot(body.progress_snapshot);
+      progress_snapshot = validateProgressSnapshot(body.progress_snapshot);
     } catch (err) {
-      const message = err instanceof Error ? err.message : "Invalid progress_snapshot";
-      return res.status(400).json({ message });
+      return { ok: false, message: err instanceof Error ? err.message : "Invalid progress_snapshot" };
     }
   }
 
-  const { data, error } = await supabase
-    .from("pest_control_todos")
-    .insert({
-      organization_id: organizationId,
+  return {
+    ok: true,
+    fields: {
       type,
-      status: "pending",
       chemical_id,
       chemical_snapshot: pickSnapshotKeys(body.chemical_snapshot, CHEMICAL_SNAP_KEYS),
       target_snapshot: pickSnapshotKeys(body.target_snapshot, TARGET_SNAP_KEYS),
       sprayer_snapshot: pickSnapshotKeys(body.sprayer_snapshot, SPRAYER_SNAP_KEYS),
       tank_snapshot: pickSnapshotKeys(body.tank_snapshot, TANK_SNAP_KEYS),
       calculation_snapshot: pickSnapshotKeys(body.calculation_snapshot, CALC_SNAP_KEYS),
-      progress_snapshot: initial_progress_snapshot,
+      progress_snapshot,
       instructions,
-      application_date,
+      application_date
+    }
+  };
+}
+
+pestControlRouter.post("/pest/todos", canEdit, async (req, res) => {
+  const organizationId = req.organizationId;
+  const userId = req.userId;
+
+  const plan = await parseTodoPlan(organizationId, req.body as Record<string, unknown>);
+  if (!plan.ok) {
+    return res.status(400).json({ message: plan.message });
+  }
+
+  const { data, error } = await supabase
+    .from("pest_control_todos")
+    .insert({
+      organization_id: organizationId,
+      status: "pending",
+      ...plan.fields,
       created_by: userId ?? null
     })
     .select("*")
@@ -1321,6 +1353,86 @@ pestControlRouter.post("/pest/todos", canEdit, async (req, res) => {
     return sendSafeError(res, 500, "Failed to create todo.", "Todo insert error:", error);
   }
   return res.status(201).json(data);
+});
+
+/** Whether Pest Log has checked off any valve, phase or row of a job. */
+function progressHasWork(progress: unknown): boolean {
+  if (!progress || typeof progress !== "object") return false;
+  const snap = progress as { valves?: unknown; phases?: unknown };
+  const done = (item: unknown) => Boolean(item && typeof item === "object" && (item as { completed?: unknown }).completed === true);
+  if (Array.isArray(snap.valves) && snap.valves.some(done)) return true;
+  if (Array.isArray(snap.phases)) {
+    for (const phase of snap.phases) {
+      if (done(phase)) return true;
+      const rows = (phase as { rows?: unknown } | null)?.rows;
+      if (Array.isArray(rows) && rows.some(done)) return true;
+    }
+  }
+  return false;
+}
+
+const NOT_EDITABLE = "This job has already been started in Pest Log, so its plan can't be changed.";
+
+// Edit a planned job: replaces its whole plan, validated exactly as POST
+// does. Only while nothing has been done on it — still pending, no mixes
+// recorded and nothing checked off in Pest Log — so an edit never changes
+// work that has begun. Same job id, so links to it (e.g. Dashboard
+// reminders) keep working; who planned it and when are kept.
+pestControlRouter.put("/pest/todos/:id", canEdit, async (req, res) => {
+  const organizationId = req.organizationId;
+  const { id } = req.params;
+
+  const { data: existing, error: fetchError } = await supabase
+    .from("pest_control_todos")
+    .select("id, status, progress_snapshot")
+    .eq("id", id)
+    .eq("organization_id", organizationId)
+    .maybeSingle();
+  if (fetchError) {
+    return sendSafeError(res, 500, "Failed to load todo.", "Todo edit fetch error:", fetchError);
+  }
+  if (!existing) {
+    return res.status(404).json({ message: "Todo not found" });
+  }
+  if (existing.status !== "pending" || progressHasWork(existing.progress_snapshot)) {
+    return res.status(409).json({ message: NOT_EDITABLE });
+  }
+
+  const { data: mixes, error: mixesError } = await supabase
+    .from("pest_job_mixes")
+    .select("id")
+    .eq("todo_id", id)
+    .eq("organization_id", organizationId)
+    .limit(1);
+  if (mixesError) {
+    return sendSafeError(res, 500, "Failed to check the job's mixes.", "Todo edit mixes check error:", mixesError);
+  }
+  if ((mixes ?? []).length > 0) {
+    return res.status(409).json({ message: "A mix has already been recorded for this job in Pest Log, so its plan can't be changed." });
+  }
+
+  const plan = await parseTodoPlan(organizationId, req.body as Record<string, unknown>);
+  if (!plan.ok) {
+    return res.status(400).json({ message: plan.message });
+  }
+
+  // Conditional on still being pending, so a job started in the meantime is never overwritten.
+  const { data, error } = await supabase
+    .from("pest_control_todos")
+    .update({ ...plan.fields, updated_at: new Date().toISOString() })
+    .eq("id", id)
+    .eq("organization_id", organizationId)
+    .eq("status", "pending")
+    .select("*")
+    .maybeSingle();
+
+  if (error) {
+    return sendSafeError(res, 500, "Failed to update todo.", "Todo edit error:", error);
+  }
+  if (!data) {
+    return res.status(409).json({ message: NOT_EDITABLE });
+  }
+  return res.json(data);
 });
 
 pestControlRouter.patch("/pest/todos/:id/status", canMobileWrite, async (req, res) => {

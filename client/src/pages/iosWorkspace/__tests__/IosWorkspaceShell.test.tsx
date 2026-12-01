@@ -66,7 +66,7 @@ const LABELS = WORKSPACE_SECTIONS.map((s) => s.label);
 
 beforeEach(() => {
   setPlatform(true, "ios");
-  perms.granted = new Set(["mobile:access", "yield:view"]);
+  perms.granted = new Set(["mobile:access", "yield:view", "pest:view"]);
   resetWorkspaceMemory();
 });
 afterEach(() => vi.clearAllMocks());
@@ -161,7 +161,7 @@ describe("the right-edge navigation drawer", () => {
       expect(document.querySelector("main")).not.toHaveAttribute("inert");
       expect(within(drawer()).getByRole("link", { name: label })).toHaveAttribute("aria-current", "page");
     }
-    expect(path).toBe("/workspace/csv-imports");
+    expect(path).toBe("/workspace/pest-planner");
   });
 
   it("keeps the tab reachable while the menu is hidden, on every page", async () => {
@@ -175,6 +175,20 @@ describe("the right-edge navigation drawer", () => {
       expect(handle()).toBeVisible();
       expect(handle()).not.toHaveAttribute("inert");
       expect(handle()).toBeEnabled();
+    }
+  });
+
+  it("opens Yield and Pest Planner from the menu, closing it each time", async () => {
+    const user = userEvent.setup();
+    renderAt("/workspace/overview");
+    await screen.findByRole("heading", { name: "Overview" });
+    for (const [label, to] of [["Yield", "/workspace/yield"], ["Pest Planner", "/workspace/pest-planner"]]) {
+      await openNav(user);
+      await user.click(within(drawer()).getByRole("link", { name: label }));
+      expect(await screen.findByRole("heading", { name: label })).toBeInTheDocument();
+      expect(path).toBe(to);
+      expect(isOpen()).toBe(false);
+      expect(handle()).toBeVisible();
     }
   });
 
@@ -210,6 +224,13 @@ describe("the right-edge navigation drawer", () => {
     await screen.findByRole("heading", { name: "Overview" });
     const names = within(drawer()).getAllByRole("link").map(linkName);
     expect(names).toEqual(["Return to GrowLink Mobile", "Overview", "Yield by Color"]);
+  });
+
+  it("shows Pest Planner only to a member with pest:view, the same gate as the desktop planner", async () => {
+    perms.granted = new Set(["mobile:access", "yield:view"]);
+    renderAt("/workspace/overview");
+    await screen.findByRole("heading", { name: "Overview" });
+    expect(within(drawer()).queryByRole("link", { name: "Pest Planner" })).toBeNull();
   });
 
   it("blocks a direct link to a gated page for a member without yield:view", async () => {
