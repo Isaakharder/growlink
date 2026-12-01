@@ -290,6 +290,15 @@ describe("narrow-phone styles", () => {
     expect(rule(".iosws-pest-field input,\n.iosws-pest-field select,\n.iosws-pest-field textarea")).toMatch(/font-size:\s*max\(16px/);
   });
 
+  it("keeps the native date field inside its card, like the other fields (iOS ignores width on it otherwise)", () => {
+    const date = rule('.iosws-pest-field input[type="date"]');
+    expect(date).toMatch(/appearance:\s*none/);
+    expect(date).toMatch(/max-width:\s*100%/);
+    expect(date).toMatch(/display:\s*block/);
+    expect(date).toMatch(/line-height:\s*42px/);
+    expect(rule(".iosws-pest-field input,\n.iosws-pest-field select,\n.iosws-pest-field textarea")).toMatch(/width:\s*100%[\s\S]*box-sizing:\s*border-box/);
+  });
+
   it("lets paired fields fall back to one column on a 320pt phone", () => {
     expect(rule(".iosws-pest-pair")).toMatch(/minmax\(min\(100%, 8em\), 1fr\)/);
   });

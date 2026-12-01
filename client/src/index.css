@@ -4983,6 +4983,24 @@ body.native-shell #root {
   resize: vertical;
 }
 
+/* iOS sizes a native date input to its own content and ignores width: 100%,
+   so it ran past the card's edge and was shorter than the other fields.
+   Drawn like the other inputs it fills the field exactly; tapping it still
+   opens the native date picker. */
+.iosws-pest-field input[type="date"] {
+  -webkit-appearance: none;
+  appearance: none;
+  display: block;
+  max-width: 100%;
+  line-height: 42px; /* 44pt with its 1px borders */
+  text-align: left;
+}
+
+.iosws-pest-field input[type="date"]::-webkit-date-and-time-value {
+  margin: 0;
+  text-align: left;
+}
+
 /* WebKit ignores min-height on a native select; draw it like the inputs. */
 .iosws-pest-field select {
   -webkit-appearance: none;
