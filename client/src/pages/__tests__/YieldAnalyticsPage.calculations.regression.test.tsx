@@ -526,6 +526,20 @@ describe("Yield Analytics calculations (desktop regression pin)", () => {
     `);
   });
 
+  it("requests shipped totals once on load and once per period change, never for a crop change", async () => {
+    const user = await renderPage();
+    expect(yearless(shippedUrls)).toEqual(["/api/shipped-yield?fromYear=YEAR&fromWeek=1&toYear=YEAR"]);
+    await choose(user, "Crop", "cucumber");
+    await choose(user, "Crop", "bell_pepper");
+    expect(shippedUrls).toHaveLength(1);
+    await choose(user, "Filter mode", "single-week");
+    await choose(user, "Week", "20");
+    expect(yearless(shippedUrls.slice(1))).toEqual([
+      expect.stringMatching(/^\/api\/shipped-yield\?fromYear=YEAR&fromWeek=\d+&toYear=YEAR&toWeek=\d+$/),
+      "/api/shipped-yield?fromYear=YEAR&fromWeek=20&toYear=YEAR&toWeek=20"
+    ]);
+  });
+
   it("chart series per crop", async () => {
     const user = await renderPage();
     const peppers = charts();
