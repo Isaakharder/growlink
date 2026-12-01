@@ -5241,6 +5241,413 @@ body.native-shell #root {
   align-self: flex-start;
 }
 
+/* Compact CSV Imports: Pending Imports (review, import, delete) and Recent Imports. */
+.iosws-csv-progress {
+  margin: 0;
+  min-height: 1.2em;
+  color: #51625d;
+  font-size: 0.9em;
+}
+
+.iosws-csv-progress:empty {
+  display: none;
+}
+
+.iosws-csv-facts {
+  margin: 0;
+  display: grid;
+  gap: 0.55em;
+}
+
+.iosws-csv-facts > div {
+  min-width: 0;
+}
+
+.iosws-csv-facts dt {
+  font-size: 0.7em;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: #51625d;
+}
+
+.iosws-csv-facts dd {
+  margin: 0.05em 0 0;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.iosws-csv-notice-title {
+  font-weight: 700;
+}
+
+.iosws-csv-issues {
+  margin: 0.4em 0 0;
+  padding-left: 1.1em;
+}
+
+.iosws-csv-ok {
+  margin: 0.75em 0 0;
+  display: flex;
+  align-items: center;
+  gap: 0.35em;
+  color: var(--brand);
+  font-weight: 700;
+}
+
+.iosws-csv-notes {
+  margin-top: 0.6em;
+  color: #51625d;
+  font-size: 0.9em;
+}
+
+.iosws-csv-notes summary {
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.iosws-csv-notes ul {
+  margin: 0;
+  padding-left: 1.1em;
+}
+
+.iosws-csv-import {
+  min-height: 52px;
+  width: 100%;
+  border: 0;
+  border-radius: 14px;
+  background: var(--brand);
+  color: #fff;
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.iosws-csv-import:active {
+  background: #0c6250;
+}
+
+.iosws-csv-import:disabled {
+  background: #9fb5ae;
+  cursor: default;
+}
+
+.iosws-csv-secondary {
+  min-height: 44px;
+  margin-top: 0.6em;
+  padding: 0 0.9em;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: #fff;
+  color: var(--brand);
+  font: inherit;
+  font-size: 0.9em;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.iosws-csv-result-ok {
+  border-color: #9fd4c3;
+  background: #f1faf6;
+}
+
+.iosws-csv-result-partial {
+  border-color: #f2d58a;
+  background: #fffaf0;
+}
+
+.iosws-csv-result-failed {
+  border-color: #f4b8b1;
+  background: #fdf3f2;
+}
+
+.iosws-csv-result-title {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 0.35em;
+  font-size: 1.05em;
+}
+
+.iosws-csv-result-ok .iosws-csv-result-title {
+  color: var(--brand);
+}
+
+.iosws-csv-result-lines {
+  margin: 0.5em 0 0;
+  padding: 0;
+  list-style: none;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.iosws-csv-result-groups {
+  margin: 0.6em 0 0;
+  padding: 0.5em 0 0;
+  border-top: 1px solid var(--border);
+  list-style: none;
+  display: grid;
+  gap: 0.35em;
+  font-size: 0.9em;
+}
+
+.iosws-csv-result-groups li {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0.1em 0.75em;
+}
+
+.iosws-csv-result-group-name {
+  font-weight: 600;
+}
+
+.iosws-csv-result-group-failed {
+  color: #8a1c12;
+}
+
+.iosws-csv-result-template {
+  margin: 0.5em 0 0;
+  color: #51625d;
+  font-size: 0.85em;
+}
+
+.iosws-csv-recent {
+  padding: 0.7em 0.9em;
+}
+
+.iosws-csv-recent-name {
+  overflow-wrap: anywhere;
+}
+
+.iosws-csv-recent-meta {
+  margin: 0.3em 0 0;
+  color: #51625d;
+  font-size: 0.85em;
+  overflow-wrap: anywhere;
+}
+
+.iosws-csv-pending-item {
+  width: 100%;
+  min-height: 64px;
+  display: flex;
+  align-items: center;
+  gap: 0.6em;
+  padding: 0.75em 0.8em 0.75em 0.9em;
+  border: 1px solid var(--border);
+  border-left-width: 4px;
+  border-radius: 12px;
+  background: #fff;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.iosws-csv-pending-item:active {
+  background: #f6faf8;
+}
+
+.iosws-csv-pending-item:focus-visible,
+.iosws-csv-back:focus-visible {
+  outline: 3px solid #f2b84b;
+  outline-offset: 2px;
+}
+
+.iosws-csv-pending-ready {
+  border-left-color: var(--brand);
+}
+
+.iosws-csv-pending-attention {
+  border-left-color: #d97706;
+}
+
+.iosws-csv-pending-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: grid;
+  gap: 0.2em;
+}
+
+.iosws-csv-pending-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.25em 0.5em;
+}
+
+.iosws-csv-pending-name {
+  flex: 1 1 8em;
+  min-width: 0;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+.iosws-csv-pending-meta {
+  color: #51625d;
+  font-size: 0.85em;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.iosws-csv-pending-chevron {
+  flex-shrink: 0;
+  color: #8a9a95;
+}
+
+.iosws-csv-detail {
+  display: grid;
+  gap: 0.75em;
+}
+
+.iosws-csv-back {
+  justify-self: start;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25em;
+  min-height: 44px;
+  min-width: 44px;
+  padding: 0 0.6em 0 0.3em;
+  border: 0;
+  background: none;
+  color: var(--brand);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.iosws-csv-detail-title {
+  margin: 0 0 0.6em;
+  font-size: 1.05em;
+}
+
+.iosws-csv-hint {
+  margin: 0.4em 0 0;
+  color: #51625d;
+  font-size: 0.9em;
+}
+
+.iosws-csv-pending-status-ready {
+  background: var(--brand-soft);
+  color: var(--brand);
+}
+
+.iosws-csv-pending-status-issues,
+.iosws-csv-pending-status-needs_template,
+.iosws-csv-pending-status-unchecked {
+  background: #fff3d6;
+  color: #6b4e00;
+}
+
+.iosws-csv-pending-status-already_imported {
+  background: #eef1f0;
+  color: #51625d;
+}
+
+.iosws-csv-done {
+  margin-bottom: 0.8em;
+  border-color: var(--brand);
+  background: var(--brand-soft);
+}
+
+/* Delete pending lot: a quiet, clearly destructive secondary action. */
+.iosws-csv-delete {
+  min-height: 44px;
+  width: 100%;
+  border: 1px solid #e2b4ae;
+  border-radius: 12px;
+  background: #fff;
+  color: #a3271b;
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.iosws-csv-delete:disabled {
+  color: #b9a5a2;
+  cursor: default;
+}
+
+.iosws-csv-confirm {
+  width: min(24em, calc(100vw - 2em));
+  padding: 1.1em 1.1em max(1.1em, env(safe-area-inset-bottom));
+  border-radius: 16px;
+  background: #fff;
+  color: var(--text);
+  font: -apple-system-body;
+  font-family: inherit;
+  box-sizing: border-box;
+}
+
+.iosws-csv-confirm-title {
+  margin: 0 0 0.7em;
+  font-size: 1.15em;
+}
+
+.iosws-csv-confirm-note {
+  margin: 0.8em 0 0;
+  color: #51625d;
+  font-size: 0.9em;
+}
+
+.iosws-csv-confirm-actions {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 8em), 1fr));
+  gap: 0.6em;
+  margin-top: 1em;
+}
+
+.iosws-csv-confirm-actions .iosws-csv-secondary {
+  margin-top: 0;
+}
+
+.iosws-csv-danger {
+  min-height: 44px;
+  padding: 0 0.9em;
+  border: 0;
+  border-radius: 10px;
+  background: #b3261e;
+  color: #fff;
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.iosws-csv-danger:disabled {
+  background: #d9a19c;
+  cursor: default;
+}
+
+.iosws-csv-delete:focus-visible,
+.iosws-csv-danger:focus-visible,
+.iosws-csv-secondary:focus-visible,
+.iosws-csv-import:focus-visible {
+  outline: 3px solid #f2b84b;
+  outline-offset: 2px;
+}
+
+.iosws-csv-status-pending {
+  background: #fff3d6;
+  color: #7a5600;
+}
+
+.iosws-csv-status-needs_template {
+  background: #fdecea;
+  color: #8a1c12;
+}
+
+.iosws-csv-status-not_queued {
+  background: #eef1f0;
+  color: #51625d;
+}
+
 /* Compact Pest Planner: Planned Jobs cards, a job's review, and a compact
    plan form with a summary before saving. */
 .iosws-pest-head {
