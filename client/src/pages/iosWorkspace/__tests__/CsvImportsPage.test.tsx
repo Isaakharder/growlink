@@ -1,23 +1,31 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { render, screen, within } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-// The compact CSV Imports page is read-only: Recent Imports and their
-// statuses, from the same list desktop's CSV Templates page reads. It never
-// uploads, previews, imports, retries or re-matches anything — CSV uploads
-// stay on desktop and with the GrowLink Agent.
+// The compact CSV Imports page: Pending Imports and Recent Imports, no
+// upload. A pending lot opens to the server's preview and validation; with
+// yield:edit it can be imported (desktop's per-group import) or deleted from
+// the queue (desktop's Remove) after a confirmation naming the lot and file.
+
+const perms = vi.hoisted(() => ({ edit: true }));
+vi.mock("../../../hooks/usePermissions", () => ({
+  usePermissions: () => ({ loading: false, isOwnerOrAdmin: false, can: (p: string) => (p === "yield:edit" ? perms.edit : true), canAny: () => true })
+}));
 
 type Reply = { status: number; body?: unknown };
-type Call = { path: string; method: string };
-const server = vi.hoisted(() => ({ calls: [] as Call[], reply: null as null | (() => Reply | Promise<Reply>) }));
+type Call = { path: string; method: string; body: unknown };
+const server = vi.hoisted(() => ({ calls: [] as Call[], handlers: {} as Record<string, (call: Call) => Reply | Promise<Reply>> }));
 vi.mock("../../../lib/api", () => ({
   apiFetch: async (path: string, init: RequestInit = {}) => {
     const method = init.method ?? "GET";
-    server.calls.push({ path, method });
-    if (method !== "GET" || path !== "/api/csv-templates/source-files?limit=25") throw new Error(`Unexpected request: ${method} ${path}`);
-    const reply = await server.reply!();
+    const body = typeof init.body === "string" ? JSON.parse(init.body) : init.body;
+    const call = { path, method, body };
+    server.calls.push(call);
+    const handler = server.handlers[`${method} ${path}`];
+    if (!handler) throw new Error(`Unexpected request: ${method} ${path}`);
+    const reply = await handler(call);
     return { ok: reply.status >= 200 && reply.status < 300, status: reply.status, json: async () => reply.body };
   }
 }));
@@ -25,18 +33,41 @@ vi.mock("../../../lib/api", () => ({
 import CsvImportsPage from "../CsvImportsPage";
 import { WorkspaceDataProvider } from "../workspaceData";
 
-const RECENT = {
-  files: [
-    { id: "s1", filename: "Aweta_20261005.csv", uploadedAt: "2026-10-05T14:30:00Z", rowCount: 130, columnCount: 20, status: "imported", templateName: "Aweta CSV Imports" },
-    { id: "s2", filename: "lot-2609220440.csv", uploadedAt: "2026-10-05T12:00:00Z", rowCount: 12, columnCount: 14, status: "pending", templateName: "FlowMaster Lots" },
-    { id: "s3", filename: "unknown_layout.csv", uploadedAt: "2026-10-04T09:00:00Z", rowCount: 1250, columnCount: 4, status: "needs_template", templateName: null },
-    { id: "s4", filename: "sample.csv", uploadedAt: "2026-10-03T08:00:00Z", rowCount: null, columnCount: 4, status: "not_queued", templateName: null }
-  ]
-};
+const group = (key: string, lot: string, kg: number, included = 7, ignored = 4) => ({
+  groupKey: key, varietyRaw: "Cadalora", packedDate: "2026-09-22", isoYear: 2026, isoWeek: 39, lotNumber: lot,
+  reconciliation: { recognizedSizeKg: kg, ignoredKg: 63.6 },
+  rows: [...Array.from({ length: included }, () => ({ action: "included" })), ...Array.from({ length: ignored }, () => ({ action: "ignored" }))]
+});
+const preview = (lot: string, kg: number, issues: Array<{ code: string; message: string }> = []) => ({
+  groups: [group(`g-${lot}`, lot, kg)], validationIssues: issues, warnings: [], canImport: issues.length === 0
+});
+const pending = (id: string, filename: string, extra: Record<string, unknown>) => ({
+  id, sourceFilename: filename, sourceFileId: `src-${id}`, uploadedAt: "2026-09-26T10:00:00Z", needsTemplate: false,
+  templateId: "tpl", templateName: "FlowMaster Cadalora", templateVersion: 1, matchKind: null, preview: null, error: null, ...extra
+});
 
+const READY = pending("p-ready", "lot-2609220440.csv", { preview: preview("2609220440", 2155.857) });
+const ISSUES = pending("p-issues", "lot-2609230446.csv", { preview: preview("2609230446", 900, [{ code: "variety_unresolved", message: "Variety \"Cadalora X\" isn't set up." }]) });
+const DONE = pending("p-done", "lot-2609210438.csv", { preview: preview("2609210438", 0, [{ code: "duplicate_raw_kg", message: "Lot 2609210438 has already been imported." }]) });
+const NO_TEMPLATE = pending("p-none", "mystery.csv", { needsTemplate: true, templateId: null, templateName: null });
+const RECENT = { files: [{ id: "s1", filename: "Aweta_20261005.csv", uploadedAt: "2026-10-05T14:30:00Z", rowCount: 130, status: "imported", templateName: "Aweta CSV Imports" }] };
+
+let pendingFiles: unknown[];
 beforeEach(() => {
+  perms.edit = true;
   server.calls.length = 0;
-  server.reply = () => ({ status: 200, body: RECENT });
+  pendingFiles = [READY, ISSUES, DONE, NO_TEMPLATE];
+  server.handlers = {
+    "GET /api/csv-templates/pending": () => ({ status: 200, body: { files: pendingFiles } }),
+    "GET /api/csv-templates/source-files?limit=25": () => ({ status: 200, body: RECENT }),
+    "POST /api/csv-templates/preview": (call) => {
+      const lot = [READY, ISSUES, DONE].find((p) => p.sourceFileId === (call.body as { sourceFileId: string }).sourceFileId)!;
+      return { status: 200, body: { preview: lot.preview } };
+    },
+    "POST /api/csv-templates/import": () => ({ status: 200, body: { mode: "create" } }),
+    "DELETE /api/agent-pending-imports/p-issues": () => ({ status: 200, body: { success: true } }),
+    "DELETE /api/agent-pending-imports/p-none": () => ({ status: 200, body: { success: true } })
+  };
 });
 afterEach(() => vi.clearAllMocks());
 
@@ -49,77 +80,141 @@ function renderPage() {
   );
   return user;
 }
-const page = () => screen.getByRole("region", { name: "CSV Imports" });
-const cards = () => within(screen.getByRole("list", { name: "Recent Imports" })).getAllByRole("listitem");
+const pendingList = () => screen.findByRole("list", { name: "Pending Imports" });
+const openLot = async (user: ReturnType<typeof userEvent.setup>, name: RegExp) => {
+  await user.click(within(await pendingList()).getByRole("button", { name }));
+};
+const writes = () => server.calls.filter((c) => c.method !== "GET" && c.path !== "/api/csv-templates/preview");
 
-describe("read-only CSV Imports", () => {
-  it("lists recent imports with their status, template, time and rows", async () => {
+describe("lists", () => {
+  it("shows Pending Imports with lot number, file and status, and Recent Imports — and no upload anywhere", async () => {
     renderPage();
-    await screen.findByRole("list", { name: "Recent Imports" });
-    const seen = cards().map((c) => [c.querySelector("h4")!.textContent, c.querySelector(".iosws-csv-status")!.textContent]);
-    expect(seen).toEqual([
-      ["Aweta_20261005.csv", "Imported"],
-      ["lot-2609220440.csv", "Awaiting review"],
-      ["unknown_layout.csv", "Needs template"],
-      ["sample.csv", "Not imported"]
+    const items = within(await pendingList()).getAllByRole("button").map((b) => b.getAttribute("aria-label"));
+    expect(items).toEqual([
+      "Lot 2609220440, lot-2609220440.csv, Ready to import",
+      "Lot 2609230446, lot-2609230446.csv, Has issues",
+      "Lot 2609210438, lot-2609210438.csv, Already imported",
+      "Lot number not known, mystery.csv, Needs template"
     ]);
-    expect(cards()[0]).toHaveTextContent(/Aweta CSV Imports · Oct 5.* · 130 rows/);
-    expect(cards()[2]).toHaveTextContent("1,250 rows");
-    expect(cards()[3].querySelector(".iosws-csv-recent-meta")!.textContent).not.toMatch(/rows/);
-  });
-
-  it("has no upload, file selection, or import, retry or re-match actions", async () => {
-    renderPage();
-    await screen.findByRole("list", { name: "Recent Imports" });
+    expect(within(screen.getByRole("list", { name: "Recent Imports" })).getByText("Aweta_20261005.csv")).toBeInTheDocument();
     expect(document.querySelector('input[type="file"]')).toBeNull();
-    expect(screen.queryByText(/Upload CSV/)).toBeNull();
-    expect(screen.queryByRole("combobox")).toBeNull();
-    // The only control is the page's Refresh.
-    expect(within(page()).getAllByRole("button").map((b) => b.getAttribute("aria-label") ?? b.textContent)).toEqual(["Refresh CSV Imports"]);
-    expect(within(page()).queryByRole("link")).toBeNull();
-    expect(screen.getByText(/Upload and import CSV files in GrowLink on desktop\./)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /upload/i })).toBeNull();
+    expect(screen.queryByText("Upload CSV")).toBeNull();
+    expect(writes()).toEqual([]);
   });
+});
 
-  it("only ever reads: one GET on load and one on Refresh, nothing else", async () => {
+describe("reviewing and importing a pending lot", () => {
+  it("runs the server's preview for the lot and shows its validation before anything is imported", async () => {
     const user = renderPage();
-    await screen.findByRole("list", { name: "Recent Imports" });
-    await user.click(within(page()).getByRole("button", { name: "Refresh CSV Imports" }));
-    await screen.findByText(/Updated/);
-    expect(server.calls).toEqual([
-      { path: "/api/csv-templates/source-files?limit=25", method: "GET" },
-      { path: "/api/csv-templates/source-files?limit=25", method: "GET" }
-    ]);
+    await openLot(user, /^Lot 2609220440/);
+    expect(await screen.findByLabelText("File check")).toHaveTextContent(/Mapped weight2,155\.9 kg/);
+    expect(screen.getByText("Ready to import")).toBeInTheDocument();
+    expect(server.calls.find((c) => c.path === "/api/csv-templates/preview")!.body).toEqual({ sourceFileId: "src-p-ready", templateId: "tpl" });
+    expect(writes()).toEqual([]);
   });
 
-  it("says so when nothing has been uploaded", async () => {
-    server.reply = () => ({ status: 200, body: { files: [] } });
-    renderPage();
-    expect(await screen.findByText("No CSV files uploaded yet.")).toBeInTheDocument();
-  });
-
-  it("shows no access for a member the server refuses, without a retry", async () => {
-    server.reply = () => ({ status: 403, body: { message: "Forbidden" } });
-    renderPage();
-    expect(await within(page()).findByRole("alert")).toHaveTextContent("You don't have access to CSV imports.");
-    expect(within(page()).queryByRole("button", { name: "Try again" })).toBeNull();
-  });
-
-  it("offers Try again when the list can't load, and recovers", async () => {
-    server.reply = () => ({ status: 500, body: {} });
+  it("imports every group of the lot through desktop's import, then shows the result", async () => {
     const user = renderPage();
-    expect(await within(page()).findByRole("alert")).toHaveTextContent("Couldn't load recent imports.");
-    server.reply = () => ({ status: 200, body: RECENT });
-    await user.click(within(page()).getByRole("button", { name: "Try again" }));
-    expect(await screen.findByRole("list", { name: "Recent Imports" })).toBeInTheDocument();
+    await openLot(user, /^Lot 2609220440/);
+    await user.click(await screen.findByRole("button", { name: "Import" }));
+    expect(await screen.findByText("Import complete")).toBeInTheDocument();
+    expect(screen.getByText("New weekly entry")).toBeInTheDocument();
+    const imports = writes();
+    expect(imports).toHaveLength(1);
+    expect(imports[0]).toMatchObject({ method: "POST", path: "/api/csv-templates/import", body: { sourceFileId: "src-p-ready", templateId: "tpl", groupKey: "g-2609220440" } });
+    expect((imports[0].body as { approvedGroup: { lotNumber: string } }).approvedGroup.lotNumber).toBe("2609220440");
+    expect(screen.queryByRole("button", { name: "Delete pending lot" })).toBeNull();
+  });
+
+  it("shows the server's refusal when an import fails", async () => {
+    server.handlers["POST /api/csv-templates/import"] = () => ({ status: 409, body: { message: "This data (lot 2609220440) has already been imported." } });
+    const user = renderPage();
+    await openLot(user, /^Lot 2609220440/);
+    await user.click(await screen.findByRole("button", { name: "Import" }));
+    expect(await screen.findByText("Import failed")).toBeInTheDocument();
+    expect(screen.getByText("This data (lot 2609220440) has already been imported.")).toBeInTheDocument();
+  });
+
+  it("won't import a lot with validation issues", async () => {
+    const user = renderPage();
+    await openLot(user, /^Lot 2609230446/);
+    expect(await screen.findByText(/This file can't be imported yet/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Import" })).toBeDisabled();
+  });
+
+  it("lets a member without yield:edit review a lot but not import or delete it", async () => {
+    perms.edit = false;
+    const user = renderPage();
+    await openLot(user, /^Lot 2609220440/);
+    await screen.findByLabelText("File check");
+    expect(screen.queryByRole("button", { name: "Import" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Delete pending lot" })).toBeNull();
+    expect(screen.getByText(/needs Yield edit access/)).toBeInTheDocument();
+  });
+});
+
+describe("deleting a pending lot", () => {
+  it("confirms with the lot number and file, then removes only the queue row", async () => {
+    const user = renderPage();
+    await openLot(user, /^Lot 2609230446/);
+    await user.click(await screen.findByRole("button", { name: "Delete pending lot" }));
+    const dialog = await screen.findByRole("dialog", { name: "Delete pending lot?" });
+    const facts = Object.fromEntries(Array.from(within(dialog).getByLabelText("Pending lot").querySelectorAll("div")).map((d) => [d.querySelector("dt")!.textContent, d.querySelector("dd")!.textContent]));
+    expect(facts).toEqual({ Lot: "2609230446", File: "lot-2609230446.csv" });
+    expect(dialog).toHaveTextContent("It doesn't delete any recorded yield");
+
+    // Cancel sends nothing.
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(writes()).toEqual([]);
+
+    pendingFiles = [READY, DONE, NO_TEMPLATE];
+    await user.click(screen.getByRole("button", { name: "Delete pending lot" }));
+    await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Delete pending lot" }));
+    expect(await screen.findByText("Deleted pending lot 2609230446 (lot-2609230446.csv). No yield was changed.")).toBeInTheDocument();
+    expect(writes()).toEqual([{ path: "/api/agent-pending-imports/p-issues", method: "DELETE", body: undefined }]);
+    await waitFor(() => expect(within(screen.getByRole("list", { name: "Pending Imports" })).getAllByRole("button")).toHaveLength(3));
+  });
+
+  it("offers delete for a file with no template, naming it without a lot number", async () => {
+    const user = renderPage();
+    await openLot(user, /^Lot number not known/);
+    expect(screen.getByText(/No saved template matches this file yet/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Import" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Delete pending lot" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByLabelText("Pending lot")).toHaveTextContent("LotNot known (no template yet)Filemystery.csv");
+  });
+
+  it("doesn't offer delete (or import) for a lot that has already been imported", async () => {
+    const user = renderPage();
+    await openLot(user, /^Lot 2609210438/);
+    expect(await screen.findByText(/Lot 2609210438 has already been imported\./)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Delete pending lot" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Import" })).toBeDisabled();
+    expect(screen.getByText(/already been imported, so it can't be imported again or deleted here/)).toBeInTheDocument();
+  });
+
+  it("keeps the dialog open with the server's message if the delete fails", async () => {
+    server.handlers["DELETE /api/agent-pending-imports/p-issues"] = () => ({ status: 500, body: { message: "internals" } });
+    const user = renderPage();
+    await openLot(user, /^Lot 2609230446/);
+    await user.click(await screen.findByRole("button", { name: "Delete pending lot" }));
+    await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Delete pending lot" }));
+    expect(await within(screen.getByRole("dialog")).findByRole("alert")).toHaveTextContent("This pending lot couldn't be deleted right now. Try again.");
   });
 });
 
 describe("styles", () => {
-  const css = readFileSync(resolve(process.cwd(), "src/index.css"), "utf-8");
-  it("keeps only the read-only list's styles (no uploader, preview or pending-import styles)", () => {
-    expect(css).toMatch(/\.iosws-csv-recent\s*\{/);
-    for (const gone of ["iosws-csv-uploader", "iosws-csv-pick", "iosws-csv-import", "iosws-csv-preview", "iosws-csv-pending", "iosws-csv-result"]) {
-      expect(css).not.toContain(gone);
-    }
+  const css = readFileSync(resolve(process.cwd(), "src/index.css"), "utf-8").replace(/\/\*[\s\S]*?\*\//g, "");
+  const rule = (selector: string) => {
+    const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    return css.match(new RegExp(`\\n${escaped}\\s*\\{([^}]*)\\}`))?.[1] ?? "";
+  };
+  it("gives the actions 44pt targets and has no uploader styles", () => {
+    for (const sel of [".iosws-csv-delete", ".iosws-csv-danger", ".iosws-csv-secondary", ".iosws-csv-back"]) expect(rule(sel)).toMatch(/min-height:\s*44px/);
+    expect(rule(".iosws-csv-import")).toMatch(/min-height:\s*52px/);
+    for (const gone of ["iosws-csv-uploader", "iosws-csv-pick", "iosws-csv-file-input"]) expect(css).not.toContain(gone);
   });
 });
