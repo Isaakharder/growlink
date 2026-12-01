@@ -59,7 +59,7 @@ const LABELS = WORKSPACE_SECTIONS.map((s) => s.label);
 
 beforeEach(() => {
   setPlatform(true, "ios");
-  perms.granted = new Set(["mobile:access", "yield:view"]);
+  perms.granted = new Set(["mobile:access", "yield:view", "pest:view"]);
   resetWorkspaceMemory();
 });
 afterEach(() => vi.clearAllMocks());
@@ -110,7 +110,7 @@ describe("the workspace route off native iOS", () => {
 });
 
 describe("the icon rail", () => {
-  it("lists the five pages in order, each with an accessible name, and marks only the current one selected", async () => {
+  it("lists the six pages in order, each with an accessible name, and marks only the current one selected", async () => {
     renderAt("/workspace/yield-by-color");
     await screen.findByRole("heading", { name: "Yield by Color" });
     const links = within(within(rail()).getByRole("list")).getAllByRole("link");
@@ -127,7 +127,7 @@ describe("the icon rail", () => {
       expect(await screen.findByRole("heading", { name: label })).toBeInTheDocument();
       expect(within(rail()).getByRole("link", { name: label })).toHaveAttribute("aria-current", "page");
     }
-    expect(path).toBe("/workspace/csv-imports");
+    expect(path).toBe("/workspace/pest-planner");
   });
 
   it("hides the Yield, Cases and CSV pages from a member without yield:view, the same gate as desktop Yield Data Entry", async () => {
@@ -136,6 +136,13 @@ describe("the icon rail", () => {
     await screen.findByRole("heading", { name: "Overview" });
     const names = within(rail()).getAllByRole("link").map((l) => l.getAttribute("aria-label"));
     expect(names).toEqual(["Return to GrowLink Mobile", "Overview", "Yield by Color"]);
+  });
+
+  it("shows Pest Planner only to a member with pest:view, the same gate as the desktop planner", async () => {
+    perms.granted = new Set(["mobile:access", "yield:view"]);
+    renderAt("/workspace/overview");
+    await screen.findByRole("heading", { name: "Overview" });
+    expect(within(rail()).queryByRole("link", { name: "Pest Planner" })).toBeNull();
   });
 
   it("blocks a direct link to a gated page for a member without yield:view", async () => {
