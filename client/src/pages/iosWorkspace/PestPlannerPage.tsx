@@ -97,6 +97,22 @@ const VOLUME_UNIT_LABELS: Record<string, string> = Object.fromEntries(TARGET_VOL
 
 const product = (ml: number, rateUnit: string | null | undefined) => jobProductQuantity({ total_chemical_ml: ml, rate_unit: rateUnit ?? null });
 const litres = (l: number) => `${l.toLocaleString(undefined, { maximumFractionDigits: 1 })} L`;
+/** Tanks (or batches) filled completely; a plan's last one is often partial. */
+const fullCount = (count: number, isLastFull: boolean) => (isLastFull ? count : Math.max(0, count - 1));
+
+/** A saved job's tanks or batches: full ones with their product, then a partial last one. */
+function tankSummary(count: number, perFull: number | null, calc: Record<string, unknown>, unit: string | undefined): string {
+  const lastFull = calc.is_last_full;
+  const finalL = typeof calc.final_tank_volume_l === "number" ? calc.final_tank_volume_l : null;
+  const finalMl = typeof calc.chem_for_final_tank_ml === "number" ? calc.chem_for_final_tank_ml : null;
+  if (typeof lastFull !== "boolean") return `${count}${perFull != null ? ` · ${product(perFull, unit)} per full one` : ""}`;
+  const full = fullCount(count, lastFull);
+  const parts = [String(count)];
+  if (full > 0 && perFull != null) parts.push(`${full} full with ${product(perFull, unit)} each`);
+  if (!lastFull && finalL != null && finalMl != null) parts.push(`${full > 0 ? "last" : "one"} ${litres(finalL)} with ${product(finalMl, unit)}`);
+  return parts.join(" · ");
+}
+
 const area = (m2: number) => `${m2.toLocaleString(undefined, { maximumFractionDigits: 1 })} m² · ${(m2 * M2_TO_ACRES).toFixed(3)} acres`;
 
 function Facts({ items, label }: { items: Array<[string, ReactNode] | null | false>; label?: string }) {
@@ -172,7 +188,7 @@ function JobDetail({ job, canEdit, onEdit, onBack }: { job: PestJob; canEdit: bo
           sprayer.method === "wanjet" ? ["Sprayer", `${sprayer.name ?? "Wanjet"}${num(sprayer.speed_m_per_min) ? ` · ${sprayer.speed_m_per_min} m/min` : ""}${num(sprayer.nozzles_open) ? ` · ${sprayer.nozzles_open} nozzles` : ""}`] : null,
           sprayer.method === "bogaerts" ? ["Method", `Bogaerts Qii-Jet · ${sprayer.active_nozzles ?? "?"} nozzles · ${sprayer.pressure_psi ?? "?"} PSI`] : null,
           num(calc.total_volume_l) != null ? ["Spray volume", litres(num(calc.total_volume_l)!)] : null,
-          tankCount != null ? [sprayer.method === "bogaerts" ? "Batches" : "Tanks", `${tankCount}${perTank != null ? ` · ${product(perTank, unit)} per full one` : ""}`] : null,
+          tankCount != null ? [sprayer.method === "bogaerts" ? "Batches" : "Tanks", tankSummary(tankCount, perTank, calc, unit)] : null,
           ["Progress", jobProgressSummary(job.progress_snapshot) === "—" ? "Not started" : `${jobProgressSummary(job.progress_snapshot)} done`],
           job.instructions ? ["Instructions", job.instructions] : null
         ]}
@@ -548,15 +564,19 @@ function PlanSummary({ setup, input, editing, saving, error, onBack, onSave }: {
           wanjet && plan.selectedSprayer ? ["Sprayer", `${plan.selectedSprayer.name}${input.spraySpeed ? ` · ${input.spraySpeed} m/min` : ""} · ${plan.nozzlesOpenNum} nozzles${input.selectedPsi ? ` · ${input.selectedPsi} PSI` : ""}`] : null,
           wanjet && plan.sprayCalc ? ["Spray volume", litres(plan.sprayCalc.totalVolumeL)] : null,
           wanjet && plan.sprayCalc ? ["Spray time", formatHoursMinutes(plan.sprayCalc.sprayTimeHours)] : null,
-          wanjet && plan.tankCalc ? ["Tanks", `${plan.tankCalc.tankCount} × ${plan.effectiveTankName ?? "tank"} (${plan.effectiveTankVolume} L)`] : null,
-          wanjet && plan.tankCalc ? ["Per full tank", product(plan.tankCalc.chemPerFullTankMl, unit)] : null,
-          wanjet && plan.tankCalc && !plan.tankCalc.isLastFull ? ["Final tank", `${litres(plan.tankCalc.finalTankVolumeL)} with ${product(plan.tankCalc.chemForFinalTankMl, unit)}`] : null,
+          wanjet && plan.tankCalc ? ["Tanks", `${plan.tankCalc.tankCount} · ${plan.effectiveTankName ?? "tank"} (${plan.effectiveTankVolume} L)`] : null,
+          wanjet && plan.tankCalc && fullCount(plan.tankCalc.tankCount, plan.tankCalc.isLastFull) > 0
+            ? [`Full tank${fullCount(plan.tankCalc.tankCount, plan.tankCalc.isLastFull) === 1 ? "" : "s"}`, `${fullCount(plan.tankCalc.tankCount, plan.tankCalc.isLastFull)} × ${litres(plan.effectiveTankVolume ?? 0)} with ${product(plan.tankCalc.chemPerFullTankMl, unit)} each`]
+            : null,
+          wanjet && plan.tankCalc && !plan.tankCalc.isLastFull ? [plan.tankCalc.tankCount === 1 ? "Tank mix" : "Last tank", `${litres(plan.tankCalc.finalTankVolumeL)} with ${product(plan.tankCalc.chemForFinalTankMl, unit)}`] : null,
           bogaerts ? ["Method", `Bogaerts Qii-Jet · ${input.activeNozzles} nozzles · ${input.pressurePsi} PSI${plan.selectedNozzleType ? ` · ${plan.selectedNozzleType.name}` : ""}`] : null,
           bogaerts ? ["Target volume", `${input.targetVolumeValue} ${VOLUME_UNIT_LABELS[input.targetVolumeUnit] ?? input.targetVolumeUnit}`] : null,
           bogaerts && plan.totalSolutionL != null ? ["Spray volume", litres(plan.totalSolutionL)] : null,
-          bogaerts && plan.bogaertsMixPlan ? ["Batches", `${plan.bogaertsMixPlan.totalBatchCount} × ${plan.resolvedBatchSizeL} L (${input.mixingMethod === "robot" ? "robot mix" : "tote mix"})`] : null,
-          bogaerts && plan.bogaertsMixPlan ? ["Per full batch", product(plan.bogaertsMixPlan.chemPerFullBatchMl, unit)] : null,
-          bogaerts && plan.bogaertsMixPlan && !plan.bogaertsMixPlan.isLastFull ? ["Final batch", `${litres(plan.bogaertsMixPlan.finalBatchVolumeL)} with ${product(plan.bogaertsMixPlan.chemForFinalBatchMl, unit)}`] : null,
+          bogaerts && plan.bogaertsMixPlan ? ["Batches", `${plan.bogaertsMixPlan.totalBatchCount} · ${plan.resolvedBatchSizeL} L batch size (${input.mixingMethod === "robot" ? "robot mix" : "tote mix"})`] : null,
+          bogaerts && plan.bogaertsMixPlan && fullCount(plan.bogaertsMixPlan.totalBatchCount, plan.bogaertsMixPlan.isLastFull) > 0
+            ? [`Full batch${fullCount(plan.bogaertsMixPlan.totalBatchCount, plan.bogaertsMixPlan.isLastFull) === 1 ? "" : "es"}`, `${fullCount(plan.bogaertsMixPlan.totalBatchCount, plan.bogaertsMixPlan.isLastFull)} × ${litres(plan.resolvedBatchSizeL)} with ${product(plan.bogaertsMixPlan.chemPerFullBatchMl, unit)} each`]
+            : null,
+          bogaerts && plan.bogaertsMixPlan && !plan.bogaertsMixPlan.isLastFull ? [plan.bogaertsMixPlan.totalBatchCount === 1 ? "Batch mix" : "Last batch", `${litres(plan.bogaertsMixPlan.finalBatchVolumeL)} with ${product(plan.bogaertsMixPlan.chemForFinalBatchMl, unit)}`] : null,
           bogaerts && plan.selectedRobots.length > 0 ? ["Robots", plan.selectedRobots.map((r) => r.name).join(", ")] : null,
           input.instructions.trim() ? ["Instructions", input.instructions.trim()] : null
         ]}

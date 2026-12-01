@@ -118,6 +118,13 @@ describe("Planned Jobs", () => {
     expect(screen.getByRole("link", { name: "Pest Log" })).toHaveAttribute("href", "/mobile/pest-log");
   });
 
+  it("describes a saved job's full tanks and its partial last one", async () => {
+    jobs = [{ ...STARTED, calculation_snapshot: { ...STARTED.calculation_snapshot, tank_count: 3, chem_per_full_tank_ml: 400, is_last_full: false, final_tank_volume_l: 250, chem_for_final_tank_ml: 100 } }];
+    const user = renderPage();
+    await user.click(within(await jobsList()).getByRole("button", { name: /^Dry Granule/ }));
+    expect(facts("Job").Tanks).toBe("3 · 2 full with 400 g each · last 250 L with 100 g");
+  });
+
   it("reviews a started job without offering to edit it, and points to Pest Log", async () => {
     const user = renderPage();
     await user.click(within(await jobsList()).getByRole("button", { name: /^Dry Granule/ }));
@@ -180,6 +187,26 @@ describe("creating a plan", () => {
     expect(await screen.findByText(/Drench job planned for November \d+\. It's now in Pest Log\./)).toBeInTheDocument();
     await waitFor(() => expect(within(screen.getByRole("list", { name: "Planned Jobs" })).getAllByRole("listitem")).toHaveLength(3));
     expect(apiFetch.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(1);
+  });
+
+  it("never calls a single partial tank a full one", async () => {
+    const user = renderPage();
+    await user.click(await screen.findByRole("button", { name: "New plan" }));
+    const form = await screen.findByRole("form", { name: "New plan" });
+    await user.click(within(form).getByRole("radio", { name: "Spray" }));
+    await user.selectOptions(within(form).getByLabelText("Product"), "chem-liquid");
+    await user.type(within(form).getByLabelText("Rate"), "800");
+    await user.click(within(form).getByRole("checkbox", { name: /Phase 1/ }));
+    await user.click(within(form).getByRole("checkbox", { name: /Phase 2/ }));
+    await user.selectOptions(within(form).getByLabelText("Sprayer"), "sprayer-linked");
+    await user.selectOptions(within(form).getByLabelText("Speed (m/min)"), "25");
+    await user.clear(within(form).getByLabelText("Nozzles open"));
+    await user.type(within(form).getByLabelText("Nozzles open"), "6");
+    await user.selectOptions(within(form).getByLabelText("PSI"), "125");
+    await user.click(within(form).getByRole("button", { name: "Review plan" }));
+    const summary = facts("Plan details");
+    expect(summary).toMatchObject({ "Spray volume": "87.4 L", Tanks: "1 · Tote 1000 (1000 L)", "Tank mix": "87.4 L with 102.8 ml" });
+    expect(summary).not.toHaveProperty("Full tank");
   });
 
   it("keeps the summary open with the server's message when saving fails", async () => {
