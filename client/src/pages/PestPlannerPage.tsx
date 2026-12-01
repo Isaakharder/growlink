@@ -8,7 +8,7 @@ import {
   M2_TO_FT2,
   M2_TO_HECTARES,
   M2_TO_ACRES,
-  roundTo,
+  roundTo
 } from "../utils/pestChemicalCalc";
 
 import {
@@ -31,79 +31,17 @@ import {
   type SprayMethod,
   type Tank
 } from "../lib/pestPlanner/plan";
+import {
+  formatJobDate as formatTodoDate,
+  jobProductQuantity as todoChemQuantity,
+  jobProgressSummary as todoProgressSummary,
+  jobTargetSummary as todoTargetSummary,
+  type PestJob as PestTodo
+} from "../lib/pestPlanner/jobs";
 
 type ApplicationType = "drench" | "spray";
 
 
-// ── Planned Jobs types ────────────────────────────────────────────────────────
-
-type TodoChemSnap  = { name?: string; rate_value?: number | null; rate_unit?: string | null };
-type TodoTargetSnap = { target_mode?: string; valve_names?: string[]; group_names?: string[]; total_m2?: number | null };
-type TodoCalcSnap  = { total_chemical_ml?: number | null; rate_unit?: string | null };
-type TodoProgSnap  = {
-  type?: string;
-  phases?: Array<{ completed: boolean }>;
-  valves?: Array<{ completed: boolean }>;
-};
-
-type PestTodo = {
-  id: string;
-  type: "spray" | "drench";
-  status: "pending" | "in_progress";
-  application_date: string | null;
-  chemical_snapshot: TodoChemSnap;
-  target_snapshot: TodoTargetSnap;
-  calculation_snapshot: TodoCalcSnap;
-  progress_snapshot: TodoProgSnap;
-  created_at: string;
-};
-
-// ── Planned Jobs helpers ───────────────────────────────────────────────────────
-
-function todoProgressSummary(prog: TodoProgSnap | null): string {
-  if (!prog) return "—";
-  if (prog.type === "valve_drench" && Array.isArray(prog.valves) && prog.valves.length > 0) {
-    const done = prog.valves.filter((v) => v.completed).length;
-    return `${done}/${prog.valves.length} valves`;
-  }
-  if (Array.isArray(prog.phases) && prog.phases.length > 0) {
-    const done = prog.phases.filter((p) => p.completed).length;
-    return `${done}/${prog.phases.length} phases`;
-  }
-  return "—";
-}
-
-function todoTargetSummary(target: TodoTargetSnap | null): string {
-  if (!target) return "—";
-  if (target.target_mode === "valve" && Array.isArray(target.valve_names) && target.valve_names.length > 0) {
-    const names = target.valve_names;
-    return names.length <= 3 ? names.join(", ") : `${names.length} valves`;
-  }
-  if (Array.isArray(target.group_names) && target.group_names.length > 0) {
-    const names = target.group_names;
-    return names.length <= 3 ? names.join(", ") : `${names.length} groups`;
-  }
-  if (target.total_m2 != null) return `${target.total_m2.toFixed(1)} m²`;
-  return "—";
-}
-
-function todoChemQuantity(calc: TodoCalcSnap | null): string {
-  if (!calc) return "—";
-  const raw = calc.total_chemical_ml;
-  if (raw == null || !Number.isFinite(raw)) return "—";
-  const ru = calc.rate_unit ?? "";
-  const dry = ru.startsWith("g_") || ru.startsWith("kg_");
-  if (dry) return raw >= 1000 ? `${(raw / 1000).toFixed(2)} kg` : `${Math.round(raw)} g`;
-  return raw >= 1000 ? `${(raw / 1000).toFixed(2)} L` : `${raw.toFixed(1)} ml`;
-}
-
-function formatTodoDate(iso: string): string {
-  try {
-    return new Date(iso).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
-  } catch {
-    return iso;
-  }
-}
 
 export function PestPlannerPage() {
   const [groups, setGroups] = useState<SetupGroup[]>([]);
