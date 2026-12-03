@@ -57,6 +57,8 @@ const RATE_UNIT_LABELS: Record<string, string> = {
   ml_per_hectare: "ml/hectare", L_per_hectare: "L/hectare",
   g_per_acre: "g/acre", kg_per_acre: "kg/acre",
   g_per_hectare: "g/hectare", kg_per_hectare: "kg/hectare",
+  ml_per_1000_L_water: "mL/1,000 L water", L_per_1000_L_water: "L/1,000 L water",
+  percent_v_v: "% v/v (of final spray volume)",
 };
 
 function isDryUnit(rateUnit: string | null | undefined): boolean {

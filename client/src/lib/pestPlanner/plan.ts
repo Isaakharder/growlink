@@ -13,14 +13,23 @@
 import {
   computeChemicalMl,
   computeChemicalNeeded,
+  computeChemicalNeededForWater,
   computeMixPlan,
   computeSprayVolumeLPerAcre,
+  CONCENTRATION_RATE_OPTIONS,
   convertTargetVolumeToLPerAcre,
   DRY_RATE_OPTIONS,
+  isConcentrationRateUnit,
   isDryChemical,
   LIQUID_RATE_OPTIONS,
+  RATE_UNIT_LABELS,
+  rateBasisFor,
+  type AreaRateUnit,
   type ChemicalNeededResult,
+  type ConcentrationProductResult,
   type MixPlan,
+  type RateBasis,
+  type RateOption,
   type RateUnit,
   type TargetVolumeUnit
 } from "../../utils/pestChemicalCalc";
@@ -250,8 +259,30 @@ export function rateUnitForChemical(previous: RateUnit, chemical: Chemical | nul
   return previous;
 }
 
-export function rateOptionsFor(chemical: Chemical | null) {
-  return chemical && isDryChemical(chemical.inventory_unit) ? DRY_RATE_OPTIONS : LIQUID_RATE_OPTIONS;
+/**
+ * The rate units for a product: weight rates for a dry one; for a liquid one
+ * the per-area rates plus the concentration rates (per 1,000 L water, % v/v).
+ * A concentration rate needs a spray job's planned water, so on a drench it
+ * is listed but disabled (still shown if it was already chosen, never
+ * silently swapped for an area rate with the same number).
+ */
+export function rateOptionsFor(chemical: Chemical | null, applicationType: ApplicationType | "" = ""): RateOption[] {
+  if (chemical && isDryChemical(chemical.inventory_unit)) return DRY_RATE_OPTIONS;
+  const drench = applicationType === "drench";
+  return [
+    ...LIQUID_RATE_OPTIONS,
+    ...CONCENTRATION_RATE_OPTIONS.map((o) => (drench ? { ...o, label: `${o.label} (spray only)`, disabled: true } : o))
+  ];
+}
+
+/** What the chosen rate is applied to, in words, for the form and the review. */
+export function rateBasisHint(rateUnit: RateUnit): string | null {
+  const basis = rateBasisFor(rateUnit);
+  if (basis === "water") return "Applied to the planned water volume: the spray volume, and the water in each tank or batch.";
+  if (basis === "final_mix") {
+    return "Product as a % of the final mixed volume (water + product). The planned spray, tank and batch volumes are water, so the product is added on top of them.";
+  }
+  return null;
 }
 
 // ---------------------------------------------------------------------------
@@ -291,6 +322,12 @@ export type PestPlan = {
   selectedValveNames: string[];
   valveIdsWithRows: Set<string>;
   chemicalNeededResult: ChemicalNeededResult | null;
+  /** What the rate is applied to: area, planned water, or the final mixed volume (% v/v). */
+  rateBasis: RateBasis;
+  /** A spray job's planned water (Wanjet spray volume or Bogaerts total solution); null when not yet known. */
+  plannedWaterL: number | null;
+  /** Set for a concentration rate once the planned water volume is known. */
+  concentrationResult: ConcentrationProductResult | null;
   perValveBreakdown: ValveBreakdown[];
   selectedSprayer: Sprayer | null;
   speedOptions: number[];
@@ -381,30 +418,6 @@ export function planPestJob(setup: PlannerSetup, input: PlanInput): PestPlan {
   const selectedValveNames = selectedValveIds.map((id) => feedValves.find((v) => v.id === id)?.name ?? "").filter(Boolean);
   const valveIdsWithRows = new Set(rowValves.map((rv) => rv.valve_id));
 
-  // ── Application rate calculation
-  const chemicalNeededResult = computeChemicalNeeded(totalM2, Number(rateValue), rateUnit);
-
-  const perValveBreakdown: ValveBreakdown[] = (() => {
-    if (targetMode !== "valve" || selectedValveIds.length === 0) return [];
-    if (!chemicalNeededResult) return [];
-    const rate = Number(rateValue);
-    if (!Number.isFinite(rate) || rate <= 0) return [];
-
-    return selectedValveIds.map((valveId) => {
-      const valve = feedValves.find((v) => v.id === valveId);
-      const valveName = valve?.name ?? "Unknown";
-      const linkedLinks = rowValves.filter((rv) => rv.valve_id === valveId);
-      const valveRows = linkedLinks.map((rv) => rowById[rv.row_id]).filter((r): r is SetupRow => r !== undefined);
-
-      if (valveRows.length === 0) {
-        return { valveId, valveName, hasRows: false, m2: 0, ml: 0 };
-      }
-      const m2 = valveRows.reduce((sum, r) => sum + rowAreaM2(r), 0);
-      const ml = computeChemicalMl(m2, rate, rateUnit);
-      return { valveId, valveName, hasRows: true, m2, ml };
-    });
-  })();
-
   // ── Sprayer derivations
   const selectedSprayer = sprayers.find((s) => s.id === sprayerId) ?? null;
   const speedOptions = speedOptionsFor(selectedSprayer);
@@ -475,20 +488,6 @@ export function planPestJob(setup: PlannerSetup, input: PlanInput): PestPlan {
     };
   })();
 
-  const tankCalc: TankCalc | null = (() => {
-    if (!sprayCalc || !effectiveTankVolume || !chemicalNeededResult) return null;
-    const plan = computeMixPlan(sprayCalc.totalVolumeL, chemicalNeededResult.ml, effectiveTankVolume);
-    if (!plan) return null;
-    return {
-      tankCount: plan.totalBatchCount,
-      chemPerLiterMl: plan.chemPerLiterMl,
-      chemPerFullTankMl: plan.chemPerFullBatchMl,
-      finalTankVolumeL: plan.finalBatchVolumeL,
-      chemForFinalTankMl: plan.chemForFinalBatchMl,
-      isLastFull: plan.isLastFull
-    };
-  })();
-
   // ── Bogaerts Qii-Jet derivations
   const selectedNozzleType = bogaertsNozzleTypes.find((n) => n.id === nozzleTypeId) ?? null;
 
@@ -507,6 +506,58 @@ export function planPestJob(setup: PlannerSetup, input: PlanInput): PestPlan {
 
   // SPRAY VOLUME — independent of the product rate; area x target L/acre only.
   const totalSolutionL = targetVolumeLPerAcre != null ? computeSprayVolumeLPerAcre(totalM2, targetVolumeLPerAcre) : null;
+
+  // ── Application rate calculation
+  // An area rate gives the product from the target area. A concentration
+  // rate (per 1,000 L water, % v/v) gives it from the spray job's planned
+  // water, so it waits for that volume (Wanjet spray run, Bogaerts target
+  // volume x area) and stays null until the volume is valid.
+  const concentrationUnit = isConcentrationRateUnit(rateUnit) ? rateUnit : null;
+  const rateBasis = rateBasisFor(rateUnit);
+  const plannedWaterL =
+    applicationType !== "spray" ? null : sprayMethod === "wanjet" ? sprayCalc?.totalVolumeL ?? null : totalSolutionL;
+  const concentrationResult =
+    concentrationUnit && applicationType === "spray"
+      ? computeChemicalNeededForWater(plannedWaterL, Number(rateValue), concentrationUnit)
+      : null;
+  const chemicalNeededResult: ChemicalNeededResult | null = concentrationUnit
+    ? concentrationResult
+    : computeChemicalNeeded(totalM2, Number(rateValue), rateUnit);
+
+  const perValveBreakdown: ValveBreakdown[] = (() => {
+    if (targetMode !== "valve" || selectedValveIds.length === 0) return [];
+    if (!chemicalNeededResult || concentrationUnit) return [];
+    const rate = Number(rateValue);
+    if (!Number.isFinite(rate) || rate <= 0) return [];
+
+    return selectedValveIds.map((valveId) => {
+      const valve = feedValves.find((v) => v.id === valveId);
+      const valveName = valve?.name ?? "Unknown";
+      const linkedLinks = rowValves.filter((rv) => rv.valve_id === valveId);
+      const valveRows = linkedLinks.map((rv) => rowById[rv.row_id]).filter((r): r is SetupRow => r !== undefined);
+
+      if (valveRows.length === 0) {
+        return { valveId, valveName, hasRows: false, m2: 0, ml: 0 };
+      }
+      const m2 = valveRows.reduce((sum, r) => sum + rowAreaM2(r), 0);
+      const ml = computeChemicalMl(m2, rate, rateUnit as AreaRateUnit);
+      return { valveId, valveName, hasRows: true, m2, ml };
+    });
+  })();
+
+  const tankCalc: TankCalc | null = (() => {
+    if (!sprayCalc || !effectiveTankVolume || !chemicalNeededResult) return null;
+    const plan = computeMixPlan(sprayCalc.totalVolumeL, chemicalNeededResult.ml, effectiveTankVolume);
+    if (!plan) return null;
+    return {
+      tankCount: plan.totalBatchCount,
+      chemPerLiterMl: plan.chemPerLiterMl,
+      chemPerFullTankMl: plan.chemPerFullBatchMl,
+      finalTankVolumeL: plan.finalBatchVolumeL,
+      chemForFinalTankMl: plan.chemForFinalBatchMl,
+      isLastFull: plan.isLastFull
+    };
+  })();
 
   const resolvedBatchSizeL = (() => {
     if (batchSizePreset === "custom") {
@@ -541,13 +592,36 @@ export function planPestJob(setup: PlannerSetup, input: PlanInput): PestPlan {
   const hasTargetArea = targetMode === "valve" ? selectedValveIds.length > 0 : selectedGroupIds.length > 0;
   const showCreateJobCard = applicationType !== "" && hasTargetArea;
 
+  // A concentration rate needs what it is applied to: a spray job, and once
+  // a rate is entered, a valid planned water volume. Without it the job
+  // would save a rate but no product amount for Pest Log or inventory.
+  // (The existing checks are unchanged; an area rate adds none of these.)
+  const concentrationRateProblem = (() => {
+    if (!concentrationUnit) return null;
+    const label = RATE_UNIT_LABELS[concentrationUnit];
+    if (applicationType === "drench") {
+      return `${label} needs a spray job's planned water volume. Choose a per-acre or per-hectare rate for a drench.`;
+    }
+    if (applicationType !== "spray" || rateValue.trim() === "") return null;
+    const rate = Number(rateValue);
+    if (!Number.isFinite(rate) || rate <= 0) return null;
+    if (concentrationUnit === "percent_v_v" && rate >= 100) return "A % v/v rate must be less than 100.";
+    if (plannedWaterL == null || !(plannedWaterL > 0)) {
+      return sprayMethod === "wanjet"
+        ? `Choose a speed and nozzles open in Sprayer Details (and give the rows lengths) so the planned water volume can be worked out: the ${label} rate is applied to it.`
+        : `Enter a Target Spray Volume (and give the rows sizes) so the planned water volume can be worked out: the ${label} rate is applied to it.`;
+    }
+    return null;
+  })();
+
   const canCreateJob =
     showCreateJobCard &&
     chemicalId !== "" &&
     applicationDate !== "" &&
     (applicationType === "drench" ||
       (sprayMethod === "wanjet" && selectedSprayer !== null) ||
-      (sprayMethod === "bogaerts" && bogaertsInputsValid));
+      (sprayMethod === "bogaerts" && bogaertsInputsValid)) &&
+    concentrationRateProblem === null;
 
   const createJobBlockedReason = (() => {
     if (!showCreateJobCard || canCreateJob || chemicalId === "") return null;
@@ -567,12 +641,13 @@ export function planPestJob(setup: PlannerSetup, input: PlanInput): PestPlan {
       }
       if (resolvedBatchSizeL <= 0) return "Choose a batch size in Mixing.";
     }
-    return null;
+    return concentrationRateProblem;
   })();
 
   return {
     rowsByGroupId, areaByGroupId, valveTargetRows, totalM2, totalRowLengthMeters, groupsWithNoDimensions,
-    selectedGroupNames, selectedValveNames, valveIdsWithRows, chemicalNeededResult, perValveBreakdown,
+    selectedGroupNames, selectedValveNames, valveIdsWithRows, chemicalNeededResult, rateBasis, plannedWaterL,
+    concentrationResult, perValveBreakdown,
     selectedSprayer, speedOptions, effectiveTankVolume, effectiveTankName, nozzlesOpenNum, nozzlesOpenError,
     sprayCalc, tankCalc, selectedNozzleType, activeNozzlesNum, targetVolumeLPerAcre, totalSolutionL,
     resolvedBatchSizeL, bogaertsMixPlan, selectedRobots, totalOnboardCapacityL, bogaertsInputsValid,
@@ -608,7 +683,7 @@ export function buildPestJobBody(input: PlanInput, plan: PestPlan): PestJobBody 
     selectedChemical, selectedValveNames, selectedGroupNames, totalM2, totalRowLengthMeters, selectedSprayer, nozzlesOpenNum,
     sprayCalc, selectedNozzleType, activeNozzlesNum, targetVolumeLPerAcre, selectedRobots, effectiveTankVolume,
     effectiveTankName, resolvedBatchSizeL, totalOnboardCapacityL, chemicalNeededResult, tankCalc, totalSolutionL,
-    bogaertsMixPlan, perValveBreakdown
+    bogaertsMixPlan, perValveBreakdown, concentrationResult
   } = plan;
 
   const chemical_snapshot = selectedChemical
@@ -695,7 +770,17 @@ export function buildPestJobBody(input: PlanInput, plan: PestPlan): PestJobBody 
         total_chemical_l: chemicalNeededResult.L,
         rate_value: rateValue ? Number(rateValue) : null,
         rate_unit: rateUnit,
-        area_label: chemicalNeededResult.areaLabel
+        area_label: chemicalNeededResult.areaLabel,
+        // Concentration rates only (an area-rate job saves exactly what it
+        // always has): what the rate was applied to and the volumes used.
+        // total_volume_l and the tank/batch volumes stay planned water.
+        ...(concentrationResult
+          ? {
+              rate_basis: concentrationResult.basis,
+              total_water_l: concentrationResult.totalWaterL,
+              total_final_mix_l: concentrationResult.totalFinalMixL
+            }
+          : {})
       }
     : {};
 

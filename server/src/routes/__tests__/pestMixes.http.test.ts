@@ -101,7 +101,7 @@ after(() => server?.close());
 
 type Row = { rowId: string; rowNumber: number; rowLengthM: number; completed: boolean; completedAt: string | null; completedByMixNumber: number | null; mixNumbers?: number[] };
 
-async function createJob(opts: { rows: number; calc?: Record<string, unknown>; org?: string; progress?: Record<string, unknown> }) {
+async function createJob(opts: { rows: number; calc?: Record<string, unknown>; org?: string; progress?: Record<string, unknown>; chem?: Record<string, unknown> }) {
   const rows: Row[] = Array.from({ length: opts.rows }, (_, i) => ({
     rowId: randomUUID(), rowNumber: i + 1, rowLengthM: 50, completed: false, completedAt: null, completedByMixNumber: null
   }));
@@ -109,7 +109,7 @@ async function createJob(opts: { rows: number; calc?: Record<string, unknown>; o
   const res = await db.query<{ id: string }>(
     `insert into pest_control_todos (organization_id, type, status, chemical_id, chemical_snapshot, calculation_snapshot, target_snapshot, progress_snapshot)
      values ($1, 'spray', 'pending', $2, $3, $4, $5, $6) returning id`,
-    [opts.org ?? ORG, CHEM, JSON.stringify({ id: CHEM, name: "Kontos", rate_unit: "ml_per_acre", rate_value: 1000, phi: "3" }),
+    [opts.org ?? ORG, CHEM, JSON.stringify(opts.chem ?? { id: CHEM, name: "Kontos", rate_unit: "ml_per_acre", rate_value: 1000, phi: "3" }),
       JSON.stringify(opts.calc ?? PLAN16), JSON.stringify({ total_m2: 10000, group_ids: [] }), JSON.stringify(progress)]
   );
   return { id: res.rows[0].id, progress: progress as { phases: Array<{ completed: boolean; rows: Row[] }> } };
@@ -262,6 +262,38 @@ test("partial final tank and leftovers: mixed and applied are separate figures",
   const hist = await call("GET", `/pest/todos/${job.id}/mixes`);
   assert.ok(hist.body.revisions.some((r: any) => r.action === "leftover"), "final leftover is in the history");
   assert.ok(hist.body.revisions.some((r: any) => r.action === "closed" && r.after.leftover_l === 40), "tank 1 closed with its leftover");
+});
+
+test("a % v/v job: each tank pre-fills its planned water and product (ml), and inventory deducts what was mixed", async () => {
+  // As the planner saves 1% v/v over 494.21 L of planned water in 200 L
+  // batches: 200 L + 2,020.2 ml, 200 L + 2,020.2 ml, 94.21 L + 951.6 ml.
+  const calc = {
+    total_chemical_ml: 4992.027908427582, rate_value: 1, rate_unit: "percent_v_v", rate_basis: "final_mix",
+    total_water_l: 494.21076293433066, total_final_mix_l: 499.20279084275825, type: "spray", method: "bogaerts",
+    total_volume_l: 494.21076293433066, tank_volume_l: 200, tank_count: 3, chem_per_liter_ml: 10.1010101010101,
+    chem_per_full_tank_ml: 2020.20202020202, final_tank_volume_l: 94.21076293433066, chem_for_final_tank_ml: 951.623868023542, is_last_full: false
+  };
+  const before = await inventory();
+  const job = await createJob({ rows: 3, calc, chem: { id: CHEM, name: "Kontos", rate_unit: "percent_v_v", rate_value: "1", phi: "3" } });
+  const { mix: m1 } = await startMix(job.id, 1, 200, 2020.2);
+  assert.equal(Number(m1.planned_water_l), 200);
+  assert.deepEqual(m1.planned_chemicals.map((c: any) => [c.unit, Number(c.amount)]), [["ml", 2020.20202020202]]);
+  markRows(job.progress, 1, 1, [1]);
+  await saveProgress(job.id, job.progress);
+  await startMix(job.id, 2, 200, 2020.2);
+  markRows(job.progress, 2, 2, [2]);
+  await saveProgress(job.id, job.progress);
+  const { key, mix: m3 } = await startMix(job.id, 3, 94.2, 951.6);
+  assert.ok(Math.abs(Number(m3.planned_water_l) - 94.21076293433066) < 1e-9, "the partial last tank's water");
+  assert.ok(Math.abs(Number(m3.planned_chemicals[0].amount) - 951.623868023542) < 1e-9, "and its product");
+  markRows(job.progress, 3, 3, [3]);
+  await saveProgress(job.id, job.progress);
+  await closeMix(job.id, key, 94.2, 951.6, 0);
+  const done = await call("POST", `/pest/todos/${job.id}/complete`, {});
+  assert.equal(done.status, 200, JSON.stringify(done.body));
+  close(done.body.mix_summary.chemicals[0].mixed, 2020.2 * 2 + 951.6);
+  // Kontos is stocked in L: 4,992 ml mixed is 4.992 L.
+  close(await inventory(), before - 4.992);
 });
 
 test("a row started on one tank and finished on the next counts once, half to each tank", async () => {

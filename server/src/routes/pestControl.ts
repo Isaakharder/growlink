@@ -136,7 +136,11 @@ const CALC_SNAP_KEYS = [
   "area_label", "total_volume_l", "spray_time_minutes", "spray_time_hours",
   "total_flow_l_per_min", "tank_volume_l", "tank_count", "chem_per_liter_ml",
   "chem_per_full_tank_ml", "final_tank_volume_l", "chem_for_final_tank_ml", "is_last_full",
-  "target_volume_l_per_acre", "target_volume_l_per_ha", "target_volume_value", "target_volume_unit"
+  "target_volume_l_per_acre", "target_volume_l_per_ha", "target_volume_value", "target_volume_unit",
+  // Concentration rates (ml_per_1000_L_water, L_per_1000_L_water, percent_v_v):
+  // rate_basis is "water" or "final_mix"; total_water_l is the planned water
+  // the rate was applied to and total_final_mix_l that water plus product.
+  "rate_basis", "total_water_l", "total_final_mix_l"
 ] as const;
 
 function pickSnapshotKeys<K extends string>(raw: unknown, keys: readonly K[]): Record<string, unknown> {

@@ -273,3 +273,73 @@ test("PUT refuses once Pest Log has started the job, recorded a mix, or checked 
   const rows = await db.query<{ type: string }>("select type from pest_control_todos where id = any($1::uuid[])", [[started.id, mixed.id, checked.id]]);
   assert.deepEqual(rows.rows.map((r) => r.type).sort(), ["drench", "drench", "spray"], "none of them changed");
 });
+
+// ── Concentration rates (mL or L / 1,000 L water, % v/v) ────────────────────
+
+// A Bogaerts spray at 1% v/v as lib/pestPlanner/plan.ts builds it: Phase 1
+// (400 m²) at 5,000 L/acre is 494.21 L of planned water in 200 L batches
+// (200 + 200 + 94.21 L). Product is 1% of the final mix (water + product):
+// 494.21 × 1000/99 = 4,992.03 ml, 499.20 L final. No migration is needed:
+// the unit lives in the JSONB snapshots, and only the three new calculation
+// keys had to be allowed.
+const PCT_PLAN = {
+  type: "spray",
+  application_date: "2026-12-02",
+  chemical_id: CHEM,
+  chemical_snapshot: { id: CHEM, name: "Kontos", chemical_type: "fungicide", phi: "3", chemical_group: "7", rate_value: "1", rate_unit: "percent_v_v" },
+  target_snapshot: { target_mode: "phase", group_ids: ["group-1"], group_names: ["Phase 1"], total_m2: 400, total_row_length_meters: 200 },
+  sprayer_snapshot: { method: "bogaerts", nozzle_type_id: null, nozzle_type_name: null, active_nozzles: 12, pressure_psi: 110, target_volume_value: 5000, target_volume_unit: "L_per_acre", target_volume_l_per_acre: 5000, robot_ids: [], robot_names: [] },
+  tank_snapshot: { mixing_method: "tote", batch_size_l: 200, robots_in_use: 0, total_onboard_capacity_l: null },
+  calculation_snapshot: {
+    total_chemical_ml: 4992.027908427582, total_chemical_l: 4.992027908427582, rate_value: 1, rate_unit: "percent_v_v",
+    area_label: "499.2 L final spray volume (494.2 L water + product)",
+    rate_basis: "final_mix", total_water_l: 494.21076293433066, total_final_mix_l: 499.20279084275825,
+    type: "spray", method: "bogaerts", target_volume_value: 5000, target_volume_unit: "L_per_acre", target_volume_l_per_acre: 5000,
+    total_volume_l: 494.21076293433066, tank_volume_l: 200, tank_count: 3, chem_per_liter_ml: 10.1010101010101,
+    chem_per_full_tank_ml: 2020.20202020202, final_tank_volume_l: 94.21076293433066, chem_for_final_tank_ml: 951.623868023542, is_last_full: false
+  },
+  progress_snapshot: null,
+  instructions: null
+};
+
+async function inventoryOf(id: string) {
+  return Number((await db.query<{ q: string }>("select inventory_qty q from pest_chemicals where id = $1", [id])).rows[0].q);
+}
+
+test("a % v/v plan saves, lists and reopens with its unit and the volumes it was worked out from", async () => {
+  const job = await createJob(PCT_PLAN);
+  assert.deepEqual(job.chemical_snapshot, PCT_PLAN.chemical_snapshot);
+  assert.deepEqual(job.calculation_snapshot, PCT_PLAN.calculation_snapshot, "every calculation key is kept, the three new ones included");
+
+  const list = await call("GET", "/pest/todos?status=active", undefined, VIEWER);
+  const reopened = list.body.find((j: { id: string }) => j.id === job.id);
+  assert.equal(reopened.chemical_snapshot.rate_unit, "percent_v_v");
+  assert.equal(reopened.chemical_snapshot.rate_value, "1");
+  assert.equal(reopened.calculation_snapshot.rate_basis, "final_mix");
+  assert.equal(reopened.calculation_snapshot.total_water_l, 494.21076293433066);
+  assert.equal(reopened.calculation_snapshot.total_final_mix_l, 499.20279084275825);
+
+  // Edited to the equivalent-per-water unit 10 L / 1,000 L water (the planner's PUT body).
+  const edited = {
+    ...PCT_PLAN,
+    chemical_snapshot: { ...PCT_PLAN.chemical_snapshot, rate_value: "10", rate_unit: "L_per_1000_L_water" },
+    calculation_snapshot: {
+      ...PCT_PLAN.calculation_snapshot, rate_value: 10, rate_unit: "L_per_1000_L_water", rate_basis: "water",
+      total_chemical_ml: 4942.107629343307, total_chemical_l: 4.942107629343307, total_final_mix_l: 499.15287056367397,
+      area_label: "494.2 L water", chem_per_liter_ml: 10, chem_per_full_tank_ml: 2000, chem_for_final_tank_ml: 942.1076293433066
+    }
+  };
+  const put = await call("PUT", `/pest/todos/${job.id}`, edited, PLANNER);
+  assert.equal(put.status, 200, JSON.stringify(put.body));
+  assert.equal(put.body.chemical_snapshot.rate_unit, "L_per_1000_L_water");
+  assert.deepEqual(put.body.calculation_snapshot, edited.calculation_snapshot);
+});
+
+test("finishing a % v/v job with no mixes recorded deducts its planned product, in the product's inventory unit", async () => {
+  const before = await inventoryOf(CHEM);
+  const job = await createJob(PCT_PLAN);
+  const done = await call("POST", `/pest/todos/${job.id}/complete`, {});
+  assert.equal(done.status, 200, JSON.stringify(done.body));
+  // 4,992.03 ml of a product stocked in L: 4.99203 L, not 4,992 L and not grams.
+  assert.ok(Math.abs(await inventoryOf(CHEM) - (before - 4.992027908427582)) < 1e-9);
+});
