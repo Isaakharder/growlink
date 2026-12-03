@@ -42,6 +42,7 @@ function renderPage() {
 }
 const facts = (label: string) =>
   Object.fromEntries(Array.from(screen.getByLabelText(label).querySelectorAll("div")).map((d) => [d.querySelector("dt")!.textContent, d.querySelector("dd")!.textContent]));
+const prefixed = (prefix: string, o: Record<string, string | null>) => Object.fromEntries(Object.entries(o).map(([k, v]) => [`${prefix} ${k}`, v]));
 type User = ReturnType<typeof userEvent.setup>;
 
 /** Spray, Kontos, Phase 1, Bogaerts at 5,000 L/acre in 200 L batches: 494.2 L of water → 200 + 200 + 94.2 L. */
@@ -113,11 +114,14 @@ describe("concentration rates on iOS", () => {
       "Rate applied to": "Final mixed volume (water + product)",
       "Total water": "494.2 L",
       "Final spray volume": "499.2 L (water + product)",
-      "Product needed": "4.99 L",
-      "Full batches": "2 × 200 L water + 2.02 L each (202 L final mix each)",
-      "Last batch": "94.2 L water + 951.6 ml (95.2 L final mix)"
+      "Product needed": "4.99 L"
     });
     expect(summary).not.toHaveProperty("Spray volume");
+    // Each full and partial batch: water, product and estimated final mix, separately.
+    expect(facts("2 full batches, each")).toEqual({ Water: "200 L", Product: "2.02 L", "Estimated final mix": "202.02 L" });
+    expect(facts("Last batch")).toEqual({ Water: "94.2 L", Product: "951.6 ml", "Estimated final mix": "95.16 L" });
+    // A tote mix has no configured capacity: volumes only, no warning.
+    expect(screen.queryByText(/^Over tank capacity/)).toBeNull();
 
     await user.click(screen.getByRole("button", { name: "Create spray job" }));
     await waitFor(() => expect(apiFetch).toHaveBeenCalledWith("/api/pest/todos", expect.objectContaining({ method: "POST" })));
@@ -138,17 +142,48 @@ describe("concentration rates on iOS", () => {
       const { Rate, "Rate applied to": appliedTo, ...rest } = facts("Plan details");
       expect(appliedTo).toBe("Planned water volume");
       expect(Rate).toBe(`${rate} ${unit === "ml_per_1000_L_water" ? "mL" : "L"} / 1,000 L water`);
-      amounts.push(rest);
+      amounts.push({ ...rest, ...prefixed("Full", facts("2 full batches, each")), ...prefixed("Last", facts("Last batch")) });
       document.body.innerHTML = "";
     }
     expect(amounts[0]).toEqual(amounts[1]);
     expect(amounts[0]).toMatchObject({
       "Total water": "494.2 L",
       "Product needed": "617.8 ml",
-      "Full batches": "2 × 200 L water + 250.0 ml each",
-      "Last batch": "94.2 L water + 117.8 ml"
+      "Full Water": "200 L",
+      "Full Product": "250.0 ml",
+      "Full Estimated final mix": "200.25 L",
+      "Last Water": "94.2 L",
+      "Last Product": "117.8 ml",
+      "Last Estimated final mix": "94.33 L"
     });
     expect(amounts[0]).not.toHaveProperty("Final spray volume");
+  });
+
+  it("over the configured capacity: Review plan warns, the water and rate stay as planned, and it still saves", async () => {
+    const user = renderPage();
+    const form = await newPlan(user);
+    await bogaertsPlan(user, form, "1", "percent_v_v");
+    await user.click(within(form).getByRole("radio", { name: "Robot mix" }));
+    await user.click(within(form).getByRole("checkbox", { name: /Robot A/ })); // 200 L onboard, 200 L batches
+    await user.click(within(form).getByRole("button", { name: "Review plan" }));
+    await screen.findByRole("heading", { name: "Plan summary" });
+    expect(facts("Plan details")).toMatchObject({ "Onboard capacity": "200 L", "Total water": "494.2 L" });
+    expect(facts("2 full batches, each")).toEqual({ Water: "200 L", Product: "2.02 L", "Estimated final mix": "202.02 L (over capacity)" });
+    expect(facts("Last batch")).toEqual({ Water: "94.2 L", Product: "951.6 ml", "Estimated final mix": "95.16 L" });
+    expect(screen.getByText(/^Over tank capacity\. Each full batch: about 202\.02 L of final mix \(200 L water \+ 2\.02 L product\), 2\.02 L more than the 200 L onboard capacity of the robot\./)).toBeInTheDocument();
+
+    // No confirmation step: Save is available and saves the plan as entered.
+    const create = screen.getByRole("button", { name: "Create spray job" });
+    expect(create).toBeEnabled();
+    await user.click(create);
+    await waitFor(() => expect(apiFetch).toHaveBeenCalledWith("/api/pest/todos", expect.objectContaining({ method: "POST" })));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    const body = JSON.parse(apiFetch.mock.calls.find(([, init]) => init?.method === "POST")![1].body);
+    expect(body.chemical_snapshot).toMatchObject({ rate_value: "1", rate_unit: "percent_v_v" });
+    expect(body.tank_snapshot).toMatchObject({ mixing_method: "robot", batch_size_l: 200 });
+    expect(body.sprayer_snapshot).toMatchObject({ robot_ids: ["robot-a"] });
+    expect(body.calculation_snapshot).toMatchObject({ tank_volume_l: 200, tank_count: 3, is_last_full: false });
+    expect(body.calculation_snapshot.chem_per_full_tank_ml).toBeCloseTo(200000 / 99, 6);
   });
 
   it("reopens a saved job to edit with its unit, and saves it back with PUT", async () => {

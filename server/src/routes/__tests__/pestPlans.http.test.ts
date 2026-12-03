@@ -335,6 +335,30 @@ test("a % v/v plan saves, lists and reopens with its unit and the volumes it was
   assert.deepEqual(put.body.calculation_snapshot, edited.calculation_snapshot);
 });
 
+// The same % v/v plan mixed in one 200 L robot: each full batch is 200 L of
+// water + 2.02 L of product, about 202.02 L of final mix, over the robot's
+// configured 200 L. The planner warns in Review plan but doesn't block, ask
+// for confirmation, or change the water or the rate, so the job saves exactly
+// as planned (planned water per batch still 200 L).
+const OVER_CAPACITY_PLAN = {
+  ...PCT_PLAN,
+  sprayer_snapshot: { ...PCT_PLAN.sprayer_snapshot, robot_ids: ["robot-a"], robot_names: ["Robot A"] },
+  tank_snapshot: { mixing_method: "robot", batch_size_l: 200, robots_in_use: 1, total_onboard_capacity_l: 200 }
+};
+
+test("a plan whose estimated final mix is over the configured tank capacity still saves, as planned", async () => {
+  const job = await createJob(OVER_CAPACITY_PLAN);
+  assert.deepEqual(job.tank_snapshot, OVER_CAPACITY_PLAN.tank_snapshot);
+  assert.deepEqual(job.chemical_snapshot, PCT_PLAN.chemical_snapshot, "the rate is unchanged");
+  assert.deepEqual(job.calculation_snapshot, PCT_PLAN.calculation_snapshot, "water and product are unchanged");
+  assert.equal(job.calculation_snapshot.tank_volume_l, 200, "planned water per batch is not resized to fit the tank");
+
+  const list = await call("GET", "/pest/todos?status=active", undefined, VIEWER);
+  const reopened = list.body.find((j: { id: string }) => j.id === job.id);
+  assert.deepEqual(reopened.tank_snapshot, OVER_CAPACITY_PLAN.tank_snapshot);
+  assert.deepEqual(reopened.calculation_snapshot, PCT_PLAN.calculation_snapshot);
+});
+
 test("finishing a % v/v job with no mixes recorded deducts its planned product, in the product's inventory unit", async () => {
   const before = await inventoryOf(CHEM);
   const job = await createJob(PCT_PLAN);

@@ -209,6 +209,11 @@ export function formatHoursMinutes(hours: number): string {
   return `${m} min`;
 }
 
+/** "1,010.1 L": up to 2 decimals, so a small amount of product or excess still shows. */
+export function litresText(l: number): string {
+  return `${l.toLocaleString("en-US", { maximumFractionDigits: 2 })} L`;
+}
+
 export function rowAreaM2(row: SetupRow): number {
   return (row.width_meters ?? 0) * (row.length_meters ?? 0);
 }
@@ -310,6 +315,24 @@ export type TankCalc = {
   isLastFull: boolean;
 };
 
+/**
+ * One kind of tank or batch a concentration-rate job mixes (the full ones, or
+ * the partial last one), with its planned water, product and estimated final
+ * mix shown separately. Planned water keeps its meaning: it is the water put
+ * in, never resized to fit the tank.
+ */
+export type MixVolumes = {
+  kind: "full" | "partial";
+  /** How many of these are mixed (1 for the partial last one). */
+  count: number;
+  waterL: number;
+  productMl: number;
+  /** Estimated: planned water plus the product's own volume (1 mL of product = 1 mL of mix). */
+  finalMixL: number;
+  /** How far the estimated final mix goes over the configured tank capacity; null when it fits or none is configured. */
+  overCapacityL: number | null;
+};
+
 export type PestPlan = {
   rowsByGroupId: Record<string, SetupRow[]>;
   areaByGroupId: Record<string, number>;
@@ -345,6 +368,17 @@ export type PestPlan = {
   bogaertsMixPlan: MixPlan | null;
   selectedRobots: BogaertsRobot[];
   totalOnboardCapacityL: number;
+  /**
+   * The physical capacity configured for what each tank/batch is mixed in:
+   * the Wanjet sprayer's built-in or linked tank, or for a Bogaerts robot mix
+   * the selected robots' onboard tanks. Null when none is configured (a tote
+   * mix, or a robot mix with no robots chosen). Never the planned water.
+   */
+  tankCapacityL: number | null;
+  /** Concentration rates only: water, product and estimated final mix for the full and partial tanks/batches. Empty otherwise. */
+  mixVolumes: MixVolumes[];
+  /** Concentration rates only: set when an estimated final mix exceeds tankCapacityL. A warning; it never blocks saving. */
+  capacityWarning: string | null;
   bogaertsInputsValid: boolean;
   availableChemicals: Chemical[];
   selectedChemical: Chemical | null;
@@ -361,7 +395,7 @@ export function planPestJob(setup: PlannerSetup, input: PlanInput): PestPlan {
   const {
     applicationType, applicationDate, chemicalId, rateValue, rateUnit, targetMode, selectedGroupIds, selectedValveIds,
     sprayMethod, sprayerId, nozzlesOpen, spraySpeed, selectedPsi, targetVolumeValue, targetVolumeUnit, activeNozzles,
-    nozzleTypeId, pressurePsi, batchSizePreset, customBatchSizeL, selectedRobotIds
+    nozzleTypeId, pressurePsi, mixingMethod, batchSizePreset, customBatchSizeL, selectedRobotIds
   } = input;
 
   // ── Area derivations
@@ -577,6 +611,66 @@ export function planPestJob(setup: PlannerSetup, input: PlanInput): PestPlan {
   const selectedRobots = bogaertsRobots.filter((r) => selectedRobotIds.includes(r.id));
   const totalOnboardCapacityL = selectedRobots.reduce((sum, r) => sum + r.tank_volume_liters, 0);
 
+  // ── Tank capacity (concentration rates)
+  // Each tank/batch takes its planned water plus the product, so the estimated
+  // final mix is shown on its own and compared with the configured physical
+  // capacity: a warning only. The water, the rate and saving are unchanged.
+  const isWanjetSprayJob = applicationType === "spray" && sprayMethod === "wanjet";
+  const isBogaertsSprayJob = applicationType === "spray" && sprayMethod === "bogaerts";
+  const tankCapacityL = isWanjetSprayJob
+    ? effectiveTankVolume
+    : isBogaertsSprayJob && mixingMethod === "robot" && selectedRobots.length > 0
+      ? totalOnboardCapacityL
+      : null;
+  const tankCapacityName = isWanjetSprayJob
+    ? `${effectiveTankName ?? "tank"} (${litresText(effectiveTankVolume ?? 0)})`
+    : `${litresText(totalOnboardCapacityL)} onboard capacity of ${selectedRobots.length === 1 ? "the robot" : "the robots"}`;
+
+  const mixVolumes: MixVolumes[] = (() => {
+    if (!concentrationResult) return [];
+    const parts: Array<{ count: number; waterL: number; productMl: number; partial: boolean }> = [];
+    if (isWanjetSprayJob && tankCalc && effectiveTankVolume) {
+      const full = tankCalc.isLastFull ? tankCalc.tankCount : tankCalc.tankCount - 1;
+      parts.push({ count: full, waterL: effectiveTankVolume, productMl: tankCalc.chemPerFullTankMl, partial: false });
+      if (!tankCalc.isLastFull) parts.push({ count: 1, waterL: tankCalc.finalTankVolumeL, productMl: tankCalc.chemForFinalTankMl, partial: true });
+    } else if (isBogaertsSprayJob && bogaertsMixPlan) {
+      parts.push({ count: bogaertsMixPlan.fullBatchCount, waterL: resolvedBatchSizeL, productMl: bogaertsMixPlan.chemPerFullBatchMl, partial: false });
+      if (!bogaertsMixPlan.isLastFull) {
+        parts.push({ count: 1, waterL: bogaertsMixPlan.finalBatchVolumeL, productMl: bogaertsMixPlan.chemForFinalBatchMl, partial: true });
+      }
+    }
+    return parts
+      .filter((p) => p.count > 0)
+      .map((p) => {
+        const finalMixL = p.waterL + p.productMl / 1000;
+        const over = tankCapacityL != null && tankCapacityL > 0 ? finalMixL - tankCapacityL : 0;
+        return {
+          kind: p.partial ? "partial" : "full",
+          count: p.count,
+          waterL: p.waterL,
+          productMl: p.productMl,
+          finalMixL,
+          overCapacityL: over > 1e-6 ? over : null
+        };
+      });
+  })();
+
+  const capacityWarning = (() => {
+    const over = mixVolumes.filter((m) => m.overCapacityL != null);
+    if (over.length === 0 || tankCapacityL == null) return null;
+    const noun = isWanjetSprayJob ? "tank" : "batch";
+    const which = (m: MixVolumes) =>
+      m.kind === "partial"
+        ? mixVolumes.length === 1 ? `The ${noun}` : `The last ${noun}`
+        : m.count === 1 ? `The full ${noun}` : `Each full ${noun}`;
+    const lines = over.map(
+      (m) =>
+        `${which(m)}: about ${litresText(m.finalMixL)} of final mix (${litresText(m.waterL)} water + ${litresText(m.productMl / 1000)} product), ` +
+        `${litresText(m.overCapacityL ?? 0)} more than the ${tankCapacityName}.`
+    );
+    return `Over tank capacity. ${lines.join(" ")} The planned water and rate are unchanged; make sure it fits before mixing.`;
+  })();
+
   // Nozzle type is deliberately NOT required: it feeds no calculation and is
   // recorded for the robot operator's reference only.
   const bogaertsInputsValid =
@@ -650,8 +744,8 @@ export function planPestJob(setup: PlannerSetup, input: PlanInput): PestPlan {
     concentrationResult, perValveBreakdown,
     selectedSprayer, speedOptions, effectiveTankVolume, effectiveTankName, nozzlesOpenNum, nozzlesOpenError,
     sprayCalc, tankCalc, selectedNozzleType, activeNozzlesNum, targetVolumeLPerAcre, totalSolutionL,
-    resolvedBatchSizeL, bogaertsMixPlan, selectedRobots, totalOnboardCapacityL, bogaertsInputsValid,
-    availableChemicals, selectedChemical, hasTargetArea, showCreateJobCard, canCreateJob, createJobBlockedReason
+    resolvedBatchSizeL, bogaertsMixPlan, selectedRobots, totalOnboardCapacityL, tankCapacityL, mixVolumes, capacityWarning,
+    bogaertsInputsValid, availableChemicals, selectedChemical, hasTargetArea, showCreateJobCard, canCreateJob, createJobBlockedReason
   };
 }
 

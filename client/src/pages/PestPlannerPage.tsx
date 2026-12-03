@@ -327,12 +327,29 @@ export function PestPlannerPage() {
     nozzlesOpenNum, nozzlesOpenError, sprayCalc, tankCalc, selectedNozzleType, activeNozzlesNum, targetVolumeLPerAcre,
     totalSolutionL, resolvedBatchSizeL, bogaertsMixPlan, selectedRobots, totalOnboardCapacityL, availableChemicals,
     selectedChemical, showCreateJobCard, canCreateJob, createJobBlockedReason, selectedGroupNames, selectedValveNames, hasTargetArea,
-    rateBasis, concentrationResult
+    rateBasis, concentrationResult, capacityWarning
   } = plan;
   const rateHint = rateBasisHint(rateUnit);
-  /** "1,010.1 L final mix" for a % v/v rate: the water plus the product added to it. */
+  /** "1,010.1 L estimated final mix" for a concentration rate: the planned water plus the product added to it. */
   const finalMixNote = (waterL: number, productMl: number) =>
-    rateBasis === "final_mix" ? ` · ${roundTo(waterL + productMl / 1000, 1).toLocaleString()} L final mix` : "";
+    rateBasis !== "area" ? ` · ${roundTo(waterL + productMl / 1000, 1).toLocaleString()} L estimated final mix` : "";
+  /** Shown, never blocking, when a tank's or batch's estimated final mix is more than its configured capacity. */
+  const capacityNotice = capacityWarning ? (
+    <p
+      className="pest-planner-capacity-warning"
+      style={{
+        fontSize: "0.85em",
+        margin: "0.6rem 0 0",
+        padding: "0.55rem 0.7rem",
+        borderRadius: "8px",
+        border: "1px solid #f2d58a",
+        background: "#fff8e6",
+        color: "#6b4e00"
+      }}
+    >
+      {capacityWarning}
+    </p>
+  ) : null;
 
   function toggleRobot(id: string) {
     setSelectedRobotIds((prev) =>
@@ -1518,6 +1535,7 @@ export function PestPlannerPage() {
                                   </span>
                                 </div>
                               )}
+                              {capacityNotice ? <div style={{ gridColumn: "1 / -1" }}>{capacityNotice}</div> : null}
                             </div>
                           ) : (
                             <p style={{ fontSize: "0.85em", color: "var(--text-muted)" }}>
@@ -1855,6 +1873,7 @@ export function PestPlannerPage() {
                     {bogaertsMixPlan.totalBatchCount}
                   </span>
                 </div>
+                {capacityNotice ? <div style={{ gridColumn: "1 / -1" }}>{capacityNotice}</div> : null}
               </div>
             ) : null}
           </div>

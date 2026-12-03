@@ -213,3 +213,99 @@ describe("the saved job", () => {
     for (const key of ["rate_basis", "total_water_l", "total_final_mix_l"]) expect(calc).not.toHaveProperty(key);
   });
 });
+
+// Planned water keeps its meaning: it is what goes in each tank/batch, and the
+// product is added on top. The estimated final mix (water + product) is shown
+// separately and compared with a *configured* physical capacity (the Wanjet
+// tank, or the robots' onboard tanks for a robot mix): a warning only, never
+// a block, and never a change to the water or the rate.
+describe("water, product and estimated final mix per tank, against the configured capacity", () => {
+  const PCT = { ...BOGAERTS, rateValue: "1", rateUnit: "percent_v_v" as const };
+  const LAST_WATER_L = BOGAERTS_WATER_L - 400;
+
+  it("lists each full and partial batch separately; a tote mix has no configured capacity, so no warning", () => {
+    const p = planPestJob(SETUP, plan(PCT));
+    expect(p.tankCapacityL).toBeNull();
+    expect(p.capacityWarning).toBeNull();
+    expect(p.mixVolumes).toHaveLength(2);
+    const [full, last] = p.mixVolumes;
+    expect(full).toMatchObject({ kind: "full", count: 2, waterL: 200, overCapacityL: null });
+    expect(full.productMl).toBeCloseTo(200000 / 99, 9);
+    expect(full.finalMixL).toBeCloseTo(200 / 0.99, 9);
+    expect(last).toMatchObject({ kind: "partial", count: 1, overCapacityL: null });
+    expect(last.waterL).toBeCloseTo(LAST_WATER_L, 9);
+    expect(last.finalMixL).toBeCloseTo(last.waterL + last.productMl / 1000, 12);
+  });
+
+  it("the same for mL / 1,000 L water: final mix is the water plus the product's volume", () => {
+    const p = planPestJob(SETUP, plan({ ...BOGAERTS, rateValue: "1250", rateUnit: "ml_per_1000_L_water" }));
+    expect(p.mixVolumes.map((m) => [m.kind, m.count, m.waterL, m.productMl, m.finalMixL].map((v) => (typeof v === "number" ? Math.round(v * 1000) / 1000 : v)))).toEqual([
+      ["full", 2, 200, 250, 200.25],
+      ["partial", 1, Math.round(LAST_WATER_L * 1000) / 1000, Math.round(LAST_WATER_L * 1.25 * 1000) / 1000, Math.round(LAST_WATER_L * 1.00125 * 1000) / 1000]
+    ]);
+  });
+
+  it("over capacity: warns per batch, but the water, the rate, the saved job and Save are all unchanged", () => {
+    const tote = plan(PCT);
+    const robot = plan({ ...PCT, mixingMethod: "robot", selectedRobotIds: ["robot-a"] }); // Robot A: 200 L onboard
+    const p = planPestJob(SETUP, robot);
+    expect(p.tankCapacityL).toBe(200);
+    const [full, last] = p.mixVolumes;
+    expect(full.overCapacityL).toBeCloseTo(200000 / 99 / 1000, 9); // the product added to a full 200 L of water
+    expect(last.overCapacityL).toBeNull(); // 94.2 L water + product fits
+    expect(p.capacityWarning).toBe(
+      "Over tank capacity. Each full batch: about 202.02 L of final mix (200 L water + 2.02 L product), 2.02 L more than the 200 L onboard capacity of the robot. " +
+        "The planned water and rate are unchanged; make sure it fits before mixing."
+    );
+    // No confirmation step and no new block.
+    expect(p.canCreateJob).toBe(true);
+    expect(p.createJobBlockedReason).toBeNull();
+    // Same water and product as the tote plan; planned water is not resized to the capacity.
+    const overBody = buildPestJobBody(robot, p);
+    const toteBody = buildPestJobBody(tote, planPestJob(SETUP, tote));
+    expect(overBody.calculation_snapshot).toEqual(toteBody.calculation_snapshot);
+    expect(overBody.calculation_snapshot).toMatchObject({ tank_volume_l: 200, total_water_l: BOGAERTS_WATER_L });
+    expect(overBody.chemical_snapshot).toEqual(toteBody.chemical_snapshot);
+  });
+
+  it("no warning when the final mix fits the configured capacity", () => {
+    const both = planPestJob(SETUP, plan({ ...PCT, mixingMethod: "robot", selectedRobotIds: ["robot-a", "robot-b"] })); // 500 L
+    expect(both.tankCapacityL).toBe(500);
+    expect(both.mixVolumes.every((m) => m.overCapacityL === null)).toBe(true);
+    expect(both.capacityWarning).toBeNull();
+    // A robot mix with no robots chosen has no configured capacity.
+    expect(planPestJob(SETUP, plan({ ...PCT, mixingMethod: "robot" })).tankCapacityL).toBeNull();
+    // Wanjet: the sprayer's 1,000 L linked tank; 87.36 L of water is one partial tank that fits.
+    const wanjet = planPestJob(SETUP, plan({ ...WANJET, rateValue: "1", rateUnit: "percent_v_v" }));
+    expect(wanjet.tankCapacityL).toBe(1000);
+    expect(wanjet.mixVolumes).toHaveLength(1);
+    expect(wanjet.mixVolumes[0]).toMatchObject({ kind: "partial", count: 1, overCapacityL: null });
+    expect(wanjet.mixVolumes[0].waterL).toBeCloseTo(WANJET_WATER_L, 9);
+    expect(wanjet.capacityWarning).toBeNull();
+  });
+
+  it("Wanjet: compared with the sprayer's configured tank; planned water per tank stays the tank volume", () => {
+    // The same Wanjet run with its linked tank configured at 50 L: 87.36 L of water is one full 50 L tank and a 37.36 L one.
+    const small = { ...SETUP, tanks: [{ ...TANKS[0], volume_liters: 50 }] } as PlannerSetup;
+    const input = plan({ ...WANJET, rateValue: "1", rateUnit: "percent_v_v" });
+    const p = planPestJob(small, input);
+    expect(p.tankCapacityL).toBe(50);
+    const [full, last] = p.mixVolumes;
+    expect(full).toMatchObject({ kind: "full", count: 1, waterL: 50 });
+    expect(full.overCapacityL).toBeCloseTo(50 / 99, 9);
+    expect(last.waterL).toBeCloseTo(WANJET_WATER_L - 50, 9);
+    expect(last.overCapacityL).toBeNull();
+    expect(p.capacityWarning).toBe(
+      "Over tank capacity. The full tank: about 50.51 L of final mix (50 L water + 0.51 L product), 0.51 L more than the Tote 1000 (50 L). " +
+        "The planned water and rate are unchanged; make sure it fits before mixing."
+    );
+    expect(p.canCreateJob).toBe(true);
+    expect(buildPestJobBody(input, p).calculation_snapshot).toMatchObject({ tank_volume_l: 50, tank_count: 2 });
+  });
+
+  it("area rates are left as they were: no per-tank final mix, no warning", () => {
+    const p = planPestJob(SETUP, plan({ ...BOGAERTS, rateValue: "800", rateUnit: "ml_per_acre", mixingMethod: "robot", selectedRobotIds: ["robot-a"] }));
+    expect(p.mixVolumes).toEqual([]);
+    expect(p.capacityWarning).toBeNull();
+  });
+});

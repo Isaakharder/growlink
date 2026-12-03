@@ -216,4 +216,33 @@ describe("iOS Pest Planner saves the same job as desktop", () => {
     expect(actual).toEqual(expected);
     expect(actual.calculation_snapshot).toMatchObject({ rate_unit: "percent_v_v", rate_basis: "final_mix", tank_count: 3, is_last_full: false });
   });
+
+  it("Bogaerts robot mix at % v/v over the robot's capacity: warned, not blocked, and saved as planned", async () => {
+    const user = userEvent.setup();
+    const expected = await desktop(user, async (u) => {
+      await u.click(screen.getByRole("checkbox", { name: /Phase 1/ }));
+      await u.click(screen.getByRole("button", { name: /Bogaerts Qii-Jet/i }));
+      await u.type(within(labelGroup("Target Spray Volume")).getByRole("spinbutton"), "5000");
+      await u.type(screen.getByLabelText(/Active Nozzles/i), "12");
+      await u.type(screen.getByLabelText(/Pressure \(PSI\)/i), "110");
+      await u.click(screen.getByRole("button", { name: "Robot Mix" }));
+      await u.click(screen.getByRole("button", { name: "Custom" }));
+      await u.type(screen.getByLabelText(/Custom batch size/i), "200");
+      await u.click(screen.getByRole("checkbox", { name: /Robot A/ }));
+      expect(screen.getByText(/^Over tank capacity\. Each full batch: about 202\.02 L of final mix/)).toBeInTheDocument();
+    }, "spray", "chem-liquid", ["1", "percent_v_v"], "Create Spray Job");
+    const actual = await ios(user, async (u) => {
+      await u.click(q(/Phase 1/)());
+      await u.click(screen.getByRole("radio", { name: "Bogaerts Qii-Jet" }));
+      await u.type(screen.getByLabelText("Target spray volume"), "5000");
+      await u.type(screen.getByLabelText("Active nozzles"), "12");
+      await u.type(screen.getByLabelText("Pressure (PSI)"), "110");
+      await u.click(screen.getByRole("radio", { name: "Robot mix" }));
+      await u.click(screen.getByRole("radio", { name: "Custom" }));
+      await u.type(screen.getByLabelText("Custom batch size (L)"), "200");
+      await u.click(q(/Robot A/)());
+    }, "Spray", "chem-liquid", ["1", "percent_v_v"]);
+    expect(actual).toEqual(expected);
+    expect(actual.calculation_snapshot).toMatchObject({ rate_basis: "final_mix", tank_volume_l: 200, tank_count: 3 });
+  });
 });

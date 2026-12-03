@@ -52,7 +52,9 @@ describe("desktop concentration rates", () => {
     expect(screen.getByText("882 ml")).toBeInTheDocument();
     expect(screen.getByText("Based on 88.2 L final spray volume (87.4 L water + product)")).toBeInTheDocument();
     expect(screen.getByText("Total spray volume (planned water)")).toBeInTheDocument();
-    expect(screen.getByText(/Final tank \(87\.4 L water\)/).nextElementSibling).toHaveTextContent("882.4 ml chemical · 88.2 L final mix");
+    expect(screen.getByText(/Final tank \(87\.4 L water\)/).nextElementSibling).toHaveTextContent("882.4 ml chemical · 88.2 L estimated final mix");
+    // The linked 1,000 L tank holds the 88.2 L estimated final mix: no capacity warning.
+    expect(screen.queryByText(/^Over tank capacity/)).toBeNull();
     await waitFor(() => expect(screen.getByRole("button", { name: "Create Spray Job" })).toBeEnabled());
   });
 
