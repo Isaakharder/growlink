@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { usePermissions } from "../../hooks/usePermissions";
 import { apiFetch } from "../../lib/api";
@@ -19,6 +19,7 @@ import {
   formatHoursMinutes,
   planInputFromJob,
   planPestJob,
+  rateBasisHint,
   rateOptionsFor,
   rateUnitForChemical,
   type BatchSizePreset,
@@ -27,7 +28,7 @@ import {
   type PlannerSetup,
   type SavedPestJob
 } from "../../lib/pestPlanner/plan";
-import { M2_TO_ACRES, TARGET_VOLUME_UNIT_OPTIONS, type RateUnit, type TargetVolumeUnit } from "../../utils/pestChemicalCalc";
+import { M2_TO_ACRES, RATE_UNIT_LABELS, TARGET_VOLUME_UNIT_OPTIONS, type RateUnit, type TargetVolumeUnit } from "../../utils/pestChemicalCalc";
 import { getWorkspaceJson, useWorkspaceResource } from "./workspaceData";
 import { WorkspacePageFrame } from "./WorkspacePageFrame";
 
@@ -90,13 +91,13 @@ const LONG_DATE: Intl.DateTimeFormatOptions = { weekday: "long", month: "long", 
 const TYPE_LABELS = { spray: "Spray", drench: "Drench" } as const;
 const STATUS_LABELS = { pending: "Planned", in_progress: "In progress" } as const;
 
-const RATE_LABELS: Record<string, string> = Object.fromEntries(
-  [...rateOptionsFor(null), ...rateOptionsFor({ inventory_unit: "kg" } as never)].map((o) => [o.value, o.label])
-);
+const RATE_LABELS = RATE_UNIT_LABELS;
 const VOLUME_UNIT_LABELS: Record<string, string> = Object.fromEntries(TARGET_VOLUME_UNIT_OPTIONS.map((o) => [o.value, o.label]));
 
 const product = (ml: number, rateUnit: string | null | undefined) => jobProductQuantity({ total_chemical_ml: ml, rate_unit: rateUnit ?? null });
 const litres = (l: number) => `${l.toLocaleString(undefined, { maximumFractionDigits: 1 })} L`;
+/** A tank's or batch's estimated final mix: 2 decimals, so a small amount of product still shows above the water. */
+const mixLitres = (l: number) => `${l.toLocaleString(undefined, { maximumFractionDigits: 2 })} L`;
 /** Tanks (or batches) filled completely; a plan's last one is often partial. */
 const fullCount = (count: number, isLastFull: boolean) => (isLastFull ? count : Math.max(0, count - 1));
 
@@ -187,7 +188,8 @@ function JobDetail({ job, canEdit, onEdit, onBack }: { job: PestJob; canEdit: bo
           ["Product needed", jobProductQuantity(job.calculation_snapshot)],
           sprayer.method === "wanjet" ? ["Sprayer", `${sprayer.name ?? "Wanjet"}${num(sprayer.speed_m_per_min) ? ` · ${sprayer.speed_m_per_min} m/min` : ""}${num(sprayer.nozzles_open) ? ` · ${sprayer.nozzles_open} nozzles` : ""}`] : null,
           sprayer.method === "bogaerts" ? ["Method", `Bogaerts Qii-Jet · ${sprayer.active_nozzles ?? "?"} nozzles · ${sprayer.pressure_psi ?? "?"} PSI`] : null,
-          num(calc.total_volume_l) != null ? ["Spray volume", litres(num(calc.total_volume_l)!)] : null,
+          num(calc.total_volume_l) != null ? [calc.rate_basis ? "Total water" : "Spray volume", litres(num(calc.total_volume_l)!)] : null,
+          calc.rate_basis === "final_mix" && num(calc.total_final_mix_l) != null ? ["Final spray volume", `${litres(num(calc.total_final_mix_l)!)} (water + product)`] : null,
           tankCount != null ? [sprayer.method === "bogaerts" ? "Batches" : "Tanks", tankSummary(tankCount, perTank, calc, unit)] : null,
           ["Progress", jobProgressSummary(job.progress_snapshot) === "—" ? "Not started" : `${jobProgressSummary(job.progress_snapshot)} done`],
           job.instructions ? ["Instructions", job.instructions] : null
@@ -289,7 +291,8 @@ function PlanForm({ setup, input, onChange, onReview, onCancel, editing }: {
   const plan = useMemo(() => planPestJob(setup, input), [setup, input]);
   const set = (patch: Partial<PlanInput>) => onChange({ ...input, ...patch });
   const blocked = reviewBlockedReason(input, plan, setup);
-  const rateOptions = rateOptionsFor(plan.selectedChemical);
+  const rateOptions = rateOptionsFor(plan.selectedChemical, input.applicationType);
+  const rateHint = rateBasisHint(input.rateUnit);
   const spray = input.applicationType === "spray";
 
   return (
@@ -344,7 +347,7 @@ function PlanForm({ setup, input, onChange, onReview, onCancel, editing }: {
             {(id) => (
               <select id={id} value={input.rateUnit} onChange={(e) => set({ rateUnit: e.target.value as RateUnit })}>
                 {rateOptions.map((o) => (
-                  <option key={o.value} value={o.value}>
+                  <option key={o.value} value={o.value} disabled={o.disabled}>
                     {o.label}
                   </option>
                 ))}
@@ -352,6 +355,7 @@ function PlanForm({ setup, input, onChange, onReview, onCancel, editing }: {
             )}
           </Field>
         </div>
+        {rateHint ? <p className="iosws-pest-hint">{rateHint}</p> : null}
       </section>
 
       <section className="iosws-pest-step" aria-label="Target">
@@ -539,6 +543,12 @@ function PlanSummary({ setup, input, editing, saving, error, onBack, onSave }: {
   const wanjet = input.applicationType === "spray" && input.sprayMethod === "wanjet";
   const bogaerts = input.applicationType === "spray" && input.sprayMethod === "bogaerts";
   const targets = input.targetMode === "valve" ? plan.selectedValveNames : plan.selectedGroupNames;
+  // A concentration rate: the volumes are planned water, and each tank/batch
+  // is listed below with its water, product and estimated final mix shown
+  // separately (plan.mixVolumes), plus a warning past a configured capacity.
+  const conc = plan.concentrationResult;
+  const finalMix = conc?.basis === "final_mix";
+  const mixOf = (waterL: number, ml: number, each = "") => `${litres(waterL)} with ${product(ml, unit)}${each}`;
   const headingRef = useRef<HTMLHeadingElement>(null);
   useEffect(() => headingRef.current?.focus(), []);
 
@@ -558,29 +568,56 @@ function PlanSummary({ setup, input, editing, saving, error, onBack, onSave }: {
           ["Application", input.applicationType ? TYPE_LABELS[input.applicationType] : "—"],
           ["Product", chem ? chem.name : "—"],
           ["Rate", `${input.rateValue || "—"} ${RATE_LABELS[unit] ?? unit}`],
+          conc ? ["Rate applied to", finalMix ? "Final mixed volume (water + product)" : "Planned water volume"] : null,
           [input.targetMode === "valve" ? "Valves" : "Phases / groups", targets.join(", ") || "—"],
           ["Area", area(plan.totalM2)],
+          conc ? ["Total water", litres(conc.totalWaterL)] : null,
+          conc && finalMix ? ["Final spray volume", `${litres(conc.totalFinalMixL)} (water + product)`] : null,
           ["Product needed", needed ? product(needed.ml, unit) : "—"],
           wanjet && plan.selectedSprayer ? ["Sprayer", `${plan.selectedSprayer.name}${input.spraySpeed ? ` · ${input.spraySpeed} m/min` : ""} · ${plan.nozzlesOpenNum} nozzles${input.selectedPsi ? ` · ${input.selectedPsi} PSI` : ""}`] : null,
-          wanjet && plan.sprayCalc ? ["Spray volume", litres(plan.sprayCalc.totalVolumeL)] : null,
+          wanjet && plan.sprayCalc && !conc ? ["Spray volume", litres(plan.sprayCalc.totalVolumeL)] : null,
           wanjet && plan.sprayCalc ? ["Spray time", formatHoursMinutes(plan.sprayCalc.sprayTimeHours)] : null,
           wanjet && plan.tankCalc ? ["Tanks", `${plan.tankCalc.tankCount} · ${plan.effectiveTankName ?? "tank"} (${plan.effectiveTankVolume} L)`] : null,
-          wanjet && plan.tankCalc && fullCount(plan.tankCalc.tankCount, plan.tankCalc.isLastFull) > 0
-            ? [`Full tank${fullCount(plan.tankCalc.tankCount, plan.tankCalc.isLastFull) === 1 ? "" : "s"}`, `${fullCount(plan.tankCalc.tankCount, plan.tankCalc.isLastFull)} × ${litres(plan.effectiveTankVolume ?? 0)} with ${product(plan.tankCalc.chemPerFullTankMl, unit)} each`]
+          wanjet && plan.tankCalc && !conc && fullCount(plan.tankCalc.tankCount, plan.tankCalc.isLastFull) > 0
+            ? [`Full tank${fullCount(plan.tankCalc.tankCount, plan.tankCalc.isLastFull) === 1 ? "" : "s"}`, `${fullCount(plan.tankCalc.tankCount, plan.tankCalc.isLastFull)} × ${mixOf(plan.effectiveTankVolume ?? 0, plan.tankCalc.chemPerFullTankMl, " each")}`]
             : null,
-          wanjet && plan.tankCalc && !plan.tankCalc.isLastFull ? [plan.tankCalc.tankCount === 1 ? "Tank mix" : "Last tank", `${litres(plan.tankCalc.finalTankVolumeL)} with ${product(plan.tankCalc.chemForFinalTankMl, unit)}`] : null,
+          wanjet && plan.tankCalc && !conc && !plan.tankCalc.isLastFull ? [plan.tankCalc.tankCount === 1 ? "Tank mix" : "Last tank", mixOf(plan.tankCalc.finalTankVolumeL, plan.tankCalc.chemForFinalTankMl)] : null,
           bogaerts ? ["Method", `Bogaerts Qii-Jet · ${input.activeNozzles} nozzles · ${input.pressurePsi} PSI${plan.selectedNozzleType ? ` · ${plan.selectedNozzleType.name}` : ""}`] : null,
           bogaerts ? ["Target volume", `${input.targetVolumeValue} ${VOLUME_UNIT_LABELS[input.targetVolumeUnit] ?? input.targetVolumeUnit}`] : null,
-          bogaerts && plan.totalSolutionL != null ? ["Spray volume", litres(plan.totalSolutionL)] : null,
+          bogaerts && plan.totalSolutionL != null && !conc ? ["Spray volume", litres(plan.totalSolutionL)] : null,
           bogaerts && plan.bogaertsMixPlan ? ["Batches", `${plan.bogaertsMixPlan.totalBatchCount} · ${plan.resolvedBatchSizeL} L batch size (${input.mixingMethod === "robot" ? "robot mix" : "tote mix"})`] : null,
-          bogaerts && plan.bogaertsMixPlan && fullCount(plan.bogaertsMixPlan.totalBatchCount, plan.bogaertsMixPlan.isLastFull) > 0
-            ? [`Full batch${fullCount(plan.bogaertsMixPlan.totalBatchCount, plan.bogaertsMixPlan.isLastFull) === 1 ? "" : "es"}`, `${fullCount(plan.bogaertsMixPlan.totalBatchCount, plan.bogaertsMixPlan.isLastFull)} × ${litres(plan.resolvedBatchSizeL)} with ${product(plan.bogaertsMixPlan.chemPerFullBatchMl, unit)} each`]
+          bogaerts && plan.bogaertsMixPlan && !conc && fullCount(plan.bogaertsMixPlan.totalBatchCount, plan.bogaertsMixPlan.isLastFull) > 0
+            ? [`Full batch${fullCount(plan.bogaertsMixPlan.totalBatchCount, plan.bogaertsMixPlan.isLastFull) === 1 ? "" : "es"}`, `${fullCount(plan.bogaertsMixPlan.totalBatchCount, plan.bogaertsMixPlan.isLastFull)} × ${mixOf(plan.resolvedBatchSizeL, plan.bogaertsMixPlan.chemPerFullBatchMl, " each")}`]
             : null,
-          bogaerts && plan.bogaertsMixPlan && !plan.bogaertsMixPlan.isLastFull ? [plan.bogaertsMixPlan.totalBatchCount === 1 ? "Batch mix" : "Last batch", `${litres(plan.bogaertsMixPlan.finalBatchVolumeL)} with ${product(plan.bogaertsMixPlan.chemForFinalBatchMl, unit)}`] : null,
+          bogaerts && plan.bogaertsMixPlan && !conc && !plan.bogaertsMixPlan.isLastFull ? [plan.bogaertsMixPlan.totalBatchCount === 1 ? "Batch mix" : "Last batch", mixOf(plan.bogaertsMixPlan.finalBatchVolumeL, plan.bogaertsMixPlan.chemForFinalBatchMl)] : null,
           bogaerts && plan.selectedRobots.length > 0 ? ["Robots", plan.selectedRobots.map((r) => r.name).join(", ")] : null,
+          bogaerts && conc && plan.tankCapacityL != null ? ["Onboard capacity", litres(plan.tankCapacityL)] : null,
           input.instructions.trim() ? ["Instructions", input.instructions.trim()] : null
         ]}
       />
+      {conc
+        ? plan.mixVolumes.map((m) => {
+            const noun = wanjet ? "tank" : "batch";
+            const title =
+              m.kind === "partial"
+                ? plan.mixVolumes.length === 1 ? `${wanjet ? "Tank" : "Batch"} mix` : `Last ${noun}`
+                : m.count === 1 ? `Full ${noun}` : `${m.count} full ${wanjet ? "tanks" : "batches"}, each`;
+            return (
+              <Fragment key={m.kind}>
+                <h4 className="iosws-pest-subtitle">{title}</h4>
+                <Facts
+                  label={title}
+                  items={[
+                    ["Water", litres(m.waterL)],
+                    ["Product", product(m.productMl, unit)],
+                    ["Estimated final mix", `${mixLitres(m.finalMixL)}${m.overCapacityL != null ? " (over capacity)" : ""}`]
+                  ]}
+                />
+              </Fragment>
+            );
+          })
+        : null}
+      {plan.capacityWarning ? <p className="iosws-notice iosws-notice-stale">{plan.capacityWarning}</p> : null}
       {plan.perValveBreakdown.length > 0 && input.applicationType === "drench" ? (
         <>
           <h4 className="iosws-pest-subtitle">By valve</h4>

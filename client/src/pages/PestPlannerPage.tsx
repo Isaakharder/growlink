@@ -16,6 +16,7 @@ import {
   buildPestJobBody,
   formatHoursMinutes,
   planPestJob,
+  rateBasisHint,
   rateOptionsFor,
   rateUnitForChemical,
   type BatchSizePreset,
@@ -325,8 +326,30 @@ export function PestPlannerPage() {
     chemicalNeededResult, perValveBreakdown, selectedSprayer, speedOptions, effectiveTankVolume, effectiveTankName,
     nozzlesOpenNum, nozzlesOpenError, sprayCalc, tankCalc, selectedNozzleType, activeNozzlesNum, targetVolumeLPerAcre,
     totalSolutionL, resolvedBatchSizeL, bogaertsMixPlan, selectedRobots, totalOnboardCapacityL, availableChemicals,
-    selectedChemical, showCreateJobCard, canCreateJob, createJobBlockedReason, selectedGroupNames, selectedValveNames, hasTargetArea
+    selectedChemical, showCreateJobCard, canCreateJob, createJobBlockedReason, selectedGroupNames, selectedValveNames, hasTargetArea,
+    rateBasis, concentrationResult, capacityWarning
   } = plan;
+  const rateHint = rateBasisHint(rateUnit);
+  /** "1,010.1 L estimated final mix" for a concentration rate: the planned water plus the product added to it. */
+  const finalMixNote = (waterL: number, productMl: number) =>
+    rateBasis !== "area" ? ` · ${roundTo(waterL + productMl / 1000, 1).toLocaleString()} L estimated final mix` : "";
+  /** Shown, never blocking, when a tank's or batch's estimated final mix is more than its configured capacity. */
+  const capacityNotice = capacityWarning ? (
+    <p
+      className="pest-planner-capacity-warning"
+      style={{
+        fontSize: "0.85em",
+        margin: "0.6rem 0 0",
+        padding: "0.55rem 0.7rem",
+        borderRadius: "8px",
+        border: "1px solid #f2d58a",
+        background: "#fff8e6",
+        color: "#6b4e00"
+      }}
+    >
+      {capacityWarning}
+    </p>
+  ) : null;
 
   function toggleRobot(id: string) {
     setSelectedRobotIds((prev) =>
@@ -348,7 +371,7 @@ export function PestPlannerPage() {
     setRateUnit((prev) => rateUnitForChemical(prev, selectedChemical));
   }, [selectedChemical]);
 
-  const currentRateOptions = useMemo(() => rateOptionsFor(selectedChemical), [selectedChemical]);
+  const currentRateOptions = useMemo(() => rateOptionsFor(selectedChemical, applicationType), [selectedChemical, applicationType]);
 
   const createJobLabel =
     applicationType === "spray"
@@ -630,13 +653,16 @@ export function PestPlannerPage() {
                   style={{ flex: "1 1 120px", minWidth: 0 }}
                 >
                   {currentRateOptions.map((opt) => (
-                    <option key={opt.value} value={opt.value}>
+                    <option key={opt.value} value={opt.value} disabled={opt.disabled}>
                       {opt.label}
                     </option>
                   ))}
                 </select>
               </div>
             </label>
+            {rateHint ? (
+              <p style={{ fontSize: "0.8em", color: "var(--text-muted)", margin: "0.1rem 0 0" }}>{rateHint}</p>
+            ) : null}
           </div>
 
           {/* Result card or placeholder */}
@@ -704,6 +730,10 @@ export function PestPlannerPage() {
             >
               {!applicationType
                 ? "Select application type, target area, and rate to calculate product needed."
+                : rateBasis !== "area" && applicationType === "spray"
+                ? createJobBlockedReason ?? "Enter the rate and complete the spray setup below: the product amount is worked out from the planned water volume."
+                : rateBasis !== "area"
+                ? "Per-water and % v/v rates are for spray jobs. Choose a per-acre or per-hectare rate for a drench."
                 : totalM2 === 0
                 ? "Add row dimensions in Greenhouse Setup to calculate product needed."
                 : "Enter an application rate to calculate product needed."}
@@ -1419,7 +1449,7 @@ export function PestPlannerPage() {
                           style={{ gridColumn: "1 / -1" }}
                         >
                           <span className="greenhouse-stat-label">
-                            Total spray volume
+                            {rateBasis === "area" ? "Total spray volume" : "Total spray volume (planned water)"}
                           </span>
                           <span
                             className="greenhouse-stat-value"
@@ -1491,6 +1521,7 @@ export function PestPlannerPage() {
                                 </span>
                                 <span className="greenhouse-stat-value">
                                   {roundTo(tankCalc.chemPerFullTankMl, 1)} {chemicalNeededResult?.isDry ? "g" : "ml"} chemical
+                                  {finalMixNote(effectiveTankVolume, tankCalc.chemPerFullTankMl)}
                                 </span>
                               </div>
                               {!tankCalc.isLastFull && (
@@ -1500,9 +1531,11 @@ export function PestPlannerPage() {
                                   </span>
                                   <span className="greenhouse-stat-value">
                                     {roundTo(tankCalc.chemForFinalTankMl, 1)} {chemicalNeededResult?.isDry ? "g" : "ml"} chemical
+                                    {finalMixNote(tankCalc.finalTankVolumeL, tankCalc.chemForFinalTankMl)}
                                   </span>
                                 </div>
                               )}
+                              {capacityNotice ? <div style={{ gridColumn: "1 / -1" }}>{capacityNotice}</div> : null}
                             </div>
                           ) : (
                             <p style={{ fontSize: "0.85em", color: "var(--text-muted)" }}>
@@ -1762,13 +1795,21 @@ export function PestPlannerPage() {
                   </span>
                 </div>
                 <div className="greenhouse-stat-item" style={{ gridColumn: "1 / -1" }}>
-                  <span className="greenhouse-stat-label">Total solution required</span>
+                  <span className="greenhouse-stat-label">
+                    {rateBasis === "area" ? "Total solution required" : "Total solution required (planned water)"}
+                  </span>
                   <span className="greenhouse-stat-value" style={{ fontSize: "1.1rem", color: "var(--brand)" }}>
                     {totalSolutionL != null
                       ? `${roundTo(totalSolutionL, 1).toLocaleString()} L`
                       : "Enter a Target Spray Volume above."}
                   </span>
                 </div>
+                {rateBasis === "final_mix" && concentrationResult ? (
+                  <div className="greenhouse-stat-item" style={{ gridColumn: "1 / -1" }}>
+                    <span className="greenhouse-stat-label">Final spray volume (water + product)</span>
+                    <span className="greenhouse-stat-value">{roundTo(concentrationResult.totalFinalMixL, 1).toLocaleString()} L</span>
+                  </div>
+                ) : null}
               </div>
             )}
           </div>
@@ -1803,6 +1844,7 @@ export function PestPlannerPage() {
                   <span className="greenhouse-stat-label">Chemical per full batch</span>
                   <span className="greenhouse-stat-value">
                     {roundTo(bogaertsMixPlan.chemPerFullBatchMl, 1)} {chemicalNeededResult.isDry ? "g" : "ml"}
+                    {finalMixNote(resolvedBatchSizeL, bogaertsMixPlan.chemPerFullBatchMl)}
                   </span>
                 </div>
                 {!bogaertsMixPlan.isLastFull ? (
@@ -1815,6 +1857,7 @@ export function PestPlannerPage() {
                       <span className="greenhouse-stat-label">Chemical for final batch</span>
                       <span className="greenhouse-stat-value">
                         {roundTo(bogaertsMixPlan.chemForFinalBatchMl, 1)} {chemicalNeededResult.isDry ? "g" : "ml"}
+                        {finalMixNote(bogaertsMixPlan.finalBatchVolumeL, bogaertsMixPlan.chemForFinalBatchMl)}
                       </span>
                     </div>
                   </>
@@ -1830,6 +1873,7 @@ export function PestPlannerPage() {
                     {bogaertsMixPlan.totalBatchCount}
                   </span>
                 </div>
+                {capacityNotice ? <div style={{ gridColumn: "1 / -1" }}>{capacityNotice}</div> : null}
               </div>
             ) : null}
           </div>
