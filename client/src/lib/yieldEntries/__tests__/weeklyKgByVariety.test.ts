@@ -242,4 +242,21 @@ describe("Weekly kg by Variety — one crop at a time", () => {
     expect(weeklyKgFileBase(2026)).toBe("weekly-kg-by-variety-2026");
     expect(weeklyKgFileBase(2026, "cucumbers")).toBe("weekly-kg-by-variety-cucumbers-2026");
   });
+
+  it("Pencil Peppers (0161) is a crop of its own: its kg never joins the Bell Pepper or Cucumber totals", () => {
+    const three: WeeklyKgByVarietySource = {
+      ...mixed,
+      entryCount: 5,
+      varieties: [...mixed.varieties, { id: "v-snk", name: "Snackers", status: "active", productCode: "pencil_pepper" }],
+      entries: [...mixed.entries, { variety_id: "v-snk", week: 10, total_kg: 300 }, { variety_id: "v-snk", week: 12, total_kg: 200 }]
+    };
+    expect(weeklyKgCrops(three)).toEqual(["bell_pepper", "cucumber", "pencil_pepper"]);
+    expect(buildWeeklyKgTable(weeklyKgSourceForCrop(three, "bell_pepper"))!.seasonTotal).toBe(150);
+    expect(buildWeeklyKgTable(weeklyKgSourceForCrop(three, "cucumber"))!.seasonTotal).toBe(700);
+    const pencil = buildWeeklyKgTable(weeklyKgSourceForCrop(three, "pencil_pepper"))!;
+    expect(pencil.columns.map((c) => c.id)).toEqual(["v-snk"]);
+    expect(pencil.seasonTotal).toBe(500);
+    expect(pencil.rows.map((r) => [r.week, r.total])).toEqual([[10, 300], [11, null], [12, 200]]);
+    expect(weeklyKgFileBase(2026, "pencil-peppers")).toBe("weekly-kg-by-variety-pencil-peppers-2026");
+  });
 });
