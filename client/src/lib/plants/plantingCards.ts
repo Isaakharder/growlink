@@ -41,7 +41,7 @@ export type PlantsGreenhouse = {
     stems_per_plant: number | null;
     /** The row's m² today: its measured size (Setup → Map), else Greenhouse Setup's; null when unknown. */
     area_m2: number | null;
-    /** Dated measurements (0157): each size and the date it applies from (null = since the beginning). */
+    /** Dated measurements (0163): each size and the date it applies from (null = since the beginning). */
     measurements?: Array<{ effective_from: string | null; width_m: number | null; length_m: number | null; area_m2: number | null }>;
     /** The first day the row is in the greenhouse (null = always). */
     available_from?: string | null;
@@ -89,7 +89,7 @@ export type PlantingsData = PlantsGreenhouse & {
   }>;
 };
 
-/** The dated planting model (0156): each planting has its own dates and rows. */
+/** The dated planting model (0162): each planting has its own dates and rows. */
 export type DatedPlantingsData = PlantsGreenhouse & {
   plantings: Array<PlantingInput & { planting_date: string; notes: string | null }>;
 };

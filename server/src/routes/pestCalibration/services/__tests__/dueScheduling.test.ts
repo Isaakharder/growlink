@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { addCalibrationInterval, computeDueStatus } from "../dueScheduling";
+import { addCalibrationInterval, computeDeviceDue, computeDueStatus, describeDue, latestPerformed } from "../dueScheduling";
 import { getZonedParts, zonedTimeToUtc } from "../../../../utils/zonedTime";
 import { DEFAULT_ORG_TIMEZONE } from "../../../../config/orgTimezone";
 
@@ -157,4 +157,76 @@ test("computeDueStatus: beyond the window is ok", () => {
   const now = new Date("2026-07-29T12:00:00Z");
   const far = new Date("2026-09-01T12:00:00Z");
   assert.equal(computeDueStatus(far, now), "ok");
+});
+
+// ── calendar-day due status (shared by Calibration page + Dashboard) ─────
+
+test("computeDueStatus: due later today is due_today, not overdue, even after its noon reference time", () => {
+  const due = toronto(2026, 9, 18, 12, 0);
+  assert.equal(computeDueStatus(due, toronto(2026, 9, 18, 8, 0)), "due_today");
+  assert.equal(computeDueStatus(due, toronto(2026, 9, 18, 23, 59)), "due_today");
+  assert.equal(computeDueStatus(due, toronto(2026, 9, 19, 0, 1)), "overdue");
+});
+
+test("describeDue counts calendar days in the org timezone, not UTC", () => {
+  // 11:30 PM Toronto on Sep 17 is already Sep 18 in UTC; the device due Sep 18 is still "in 1 day".
+  const info = describeDue(toronto(2026, 9, 18, 12, 0), toronto(2026, 9, 17, 23, 30));
+  assert.deepEqual(info, { due_date: "2026-09-18", days_until: 1, status: "due_soon" });
+});
+
+test("describeDue boundaries: 7 days is due_soon, 8 is ok, -1 is overdue by one day", () => {
+  const now = toronto(2026, 10, 30, 9, 0);
+  assert.equal(describeDue(toronto(2026, 11, 6, 12, 0), now).status, "due_soon");
+  assert.equal(describeDue(toronto(2026, 11, 6, 12, 0), now).days_until, 7);
+  assert.equal(describeDue(toronto(2026, 11, 7, 12, 0), now).status, "ok");
+  assert.deepEqual(describeDue(toronto(2026, 10, 29, 12, 0), now), { due_date: "2026-10-29", days_until: -1, status: "overdue" });
+});
+
+test("describeDue across the November DST change still counts whole days", () => {
+  // Toronto falls back on 2026-11-01.
+  const info = describeDue(toronto(2026, 11, 3, 12, 0), toronto(2026, 10, 31, 12, 0));
+  assert.equal(info.days_until, 3);
+});
+
+const rec = (effective_date: string | null, completed_at: string) => ({ effective_date, completed_at });
+
+test("latestPerformed picks the latest performed date, not the latest entry", () => {
+  const latest = latestPerformed([
+    rec("2026-07-17", "2026-07-30T13:00:00Z"),
+    rec("2026-01-08", "2026-07-30T14:00:00Z") // entered last, performed earliest
+  ]);
+  assert.equal(latest?.effective_date, "2026-07-17");
+});
+
+test("latestPerformed breaks same-day ties by entry time and falls back to completed_at for legacy rows", () => {
+  const a = rec("2026-07-17", "2026-07-17T13:00:00Z");
+  const b = rec("2026-07-17", "2026-07-17T15:00:00Z");
+  assert.equal(latestPerformed([a, b]), b);
+  const legacy = rec(null, "2026-07-20T03:00:00Z"); // Jul 19, 11 PM Toronto
+  assert.equal(latestPerformed([a, legacy]), legacy);
+  assert.equal(computeDeviceDue({ frequency_type: "weekly", custom_interval_value: null, custom_interval_unit: null }, [legacy]).last_performed_date, "2026-07-19");
+});
+
+test("computeDeviceDue: the screenshot devices (performed Jun 18 / Jul 17, entered Jul 30) are due Sep 18 / Oct 17", () => {
+  const quarterly = { frequency_type: "quarterly" as const, custom_interval_value: null, custom_interval_unit: null };
+  const now = toronto(2026, 9, 1, 9, 0);
+  const sprayer = computeDeviceDue(quarterly, [rec("2026-06-18", "2026-07-30T14:51:00Z")], now);
+  assert.equal(sprayer.due_date, "2026-09-18");
+  assert.equal(sprayer.last_performed_date, "2026-06-18");
+  const scale = computeDeviceDue(quarterly, [
+    rec("2026-01-08", "2026-07-30T12:59:00Z"), rec("2026-04-13", "2026-07-30T13:00:00Z"), rec("2026-07-17", "2026-07-30T13:00:30Z")
+  ], now);
+  assert.equal(scale.due_date, "2026-10-17");
+});
+
+test("computeDeviceDue: month-end performed dates clamp (Aug 31 monthly -> Sep 30, Nov 30 quarterly -> Feb 28)", () => {
+  const now = toronto(2026, 9, 1, 9, 0);
+  assert.equal(computeDeviceDue({ frequency_type: "monthly", custom_interval_value: null, custom_interval_unit: null }, [rec("2026-08-31", "2026-08-31T16:00:00Z")], now).due_date, "2026-09-30");
+  assert.equal(computeDeviceDue({ frequency_type: "quarterly", custom_interval_value: null, custom_interval_unit: null }, [rec("2026-11-30", "2026-11-30T16:00:00Z")], now).due_date, "2027-02-28");
+});
+
+test("computeDeviceDue: on_demand and never-calibrated devices have no due date", () => {
+  assert.equal(computeDeviceDue({ frequency_type: "on_demand", custom_interval_value: null, custom_interval_unit: null }, [rec("2026-08-01", "2026-08-01T12:00:00Z")]).due_status, "on_demand");
+  const never = computeDeviceDue({ frequency_type: "monthly", custom_interval_value: null, custom_interval_unit: null }, []);
+  assert.deepEqual([never.due_status, never.due_date, never.next_due_at], ["never_calibrated", null, null]);
 });

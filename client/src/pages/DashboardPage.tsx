@@ -1,7 +1,7 @@
 
 import { useEffect, useMemo, useState } from "react";
-import { Link } from "react-router-dom";
 import { usePermissions } from "../hooks/usePermissions";
+import { DashboardAlerts } from "./dashboard/DashboardAlerts";
 import { ModalOverlay } from "../components/ModalOverlay";
 import { ExpandChartButton, FullscreenChartOverlay, useFullscreenChart } from "../components/charts/FullscreenChart";
 import { formatWeekAxisTick } from "../components/charts/weekAxis";
@@ -40,6 +40,7 @@ import {
 } from "../lib/dashboard/greenhouseSnapshots";
 import {
   COLOR_ORDER,
+  COLOR_STROKES,
   buildColorYieldSummary,
   buildYieldPieSlices,
   buildYieldTrendPoints,
@@ -104,8 +105,6 @@ const IRRIGATION_SETUP_URL = "/api/irrigation-setup";
 const IRRIGATION_LOGS_URL = "/api/irrigation/logs?days=365";
 const YIELD_ENTRIES_URL = "/api/yield-entries";
 const VARIETIES_URL = "/api/varieties";
-const YIELD_PROJECTION_URL = "/api/mobile/daily-yield/today-projection";
-const RECOMMENDED_MINIMUM_SAMPLE_COUNT = 4;
 
 /**
  * Generate an organization-scoped storage key for dashboard preferences.
@@ -115,13 +114,6 @@ const RECOMMENDED_MINIMUM_SAMPLE_COUNT = 4;
 function getDashboardStorageKey(organizationId: string): string {
   return `growlink.dashboard.layout:${organizationId}`;
 }
-
-const COLOR_STROKES: Record<VarietyColor, string> = {
-  red: "#dc2626",
-  orange: "#d97706",
-  yellow: "#ca8a04",
-  green: "#0f7660"
-};
 
 const DEFAULT_DASHBOARD_PREFERENCES: DashboardPreferences = {
   otherSections: {
@@ -222,14 +214,6 @@ function WeeklyKgByColorChart({
       </LineChart>
     </ResponsiveContainer>
   );
-}
-
-function formatSampleTimestamp(iso: string): string {
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return "—";
-  const datePart = date.toLocaleDateString(undefined, { month: "long", day: "numeric" });
-  const timePart = date.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
-  return `${datePart} at ${timePart}`;
 }
 
 function readDashboardPreferences(organizationId: string): DashboardPreferences {
@@ -400,80 +384,6 @@ function buildBalancedRows<T>(items: T[]): T[][] {
 }
 
 
-type YieldProjectionEntry = {
-  varietyId: string;
-  varietyName: string;
-  color: string;
-  projectedKg: number;
-  projectedCases: number;
-  sampledRowCount: number;
-  lastSampleDate: string;
-  lastUpdatedAt: string;
-  lastEnteredByName: string | null;
-  lastEnteredByInitials: string | null;
-};
-
-type YieldProjectionSummary =
-  | { hasProjection: false }
-  | {
-      hasProjection: true;
-      sessionYear: number;
-      sessionWeek: number;
-      sampledRowCount: number;
-      byVariety: YieldProjectionEntry[];
-      byColor: Array<{ color: string; totalCases: number }>;
-      grandTotal: number;
-    };
-
-// ── Pest reminder types & helpers ────────────────────────────────────────────
-
-type PestReminder = {
-  id: string;
-  type: "spray" | "drench";
-  status: "pending" | "in_progress";
-  application_date: string | null;
-  chemical_snapshot: { name?: string } | null;
-  target_snapshot: {
-    target_mode?: string;
-    valve_names?: string[];
-    group_names?: string[];
-  } | null;
-};
-
-// Returns the number of calendar days between today (local midnight) and the
-// application date. Negative = overdue. Uses local date construction to avoid
-// UTC-offset bugs (e.g. a YYYY-MM-DD stored as midnight UTC appearing as the
-// previous day for North American timezones).
-function daysUntilApplication(dateStr: string): number {
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-  const [y, m, d] = dateStr.split("-").map(Number);
-  const appDate = new Date(y, m - 1, d); // local midnight
-  return Math.round((appDate.getTime() - today.getTime()) / 86_400_000);
-}
-
-function pestReminderLabel(days: number): string {
-  if (days < 0) return `Overdue by ${Math.abs(days)} day${Math.abs(days) === 1 ? "" : "s"}`;
-  if (days === 0) return "Due today";
-  if (days === 1) return "Due tomorrow";
-  return `Due in ${days} days`;
-}
-
-function pestTargetSummary(
-  target: { target_mode?: string; valve_names?: string[]; group_names?: string[] } | null
-): string {
-  if (!target) return "—";
-  if (target.target_mode === "valve" && target.valve_names?.length) {
-    const n = target.valve_names;
-    return n.length <= 3 ? n.join(", ") : `${n.length} valves`;
-  }
-  if (target.group_names?.length) {
-    const n = target.group_names;
-    return n.length <= 3 ? n.join(", ") : `${n.length} groups`;
-  }
-  return "—";
-}
-
 export function DashboardPage() {
   const [organizationId, setOrganizationId] = useState<string>("unknown");
   const [backend, setBackend] = useState<ServiceState>(INITIAL_SERVICE_STATE);
@@ -501,12 +411,7 @@ export function DashboardPage() {
   const [draftPreferences, setDraftPreferences] = useState<DashboardPreferences>(() =>
     readDashboardPreferences(organizationId)
   );
-  const [yieldProjection, setYieldProjection] = useState<YieldProjectionSummary | null>(null);
 
-  // Pest reminders
-  const { canAny } = usePermissions();
-  const [pestTodos, setPestTodos] = useState<PestReminder[]>([]);
-  const [pestLoading, setPestLoading] = useState(false);
 
   // Fetch organization ID on mount to scope all dashboard settings
   useEffect(() => {
@@ -560,47 +465,6 @@ export function DashboardPage() {
       JSON.stringify(preferences)
     );
   }, [preferences, organizationId]);
-
-  useEffect(() => {
-    let active = true;
-
-    async function fetchYieldProjection() {
-      try {
-        const res = await apiFetch(YIELD_PROJECTION_URL);
-        if (!res.ok || !active) return;
-        const data = (await res.json()) as YieldProjectionSummary;
-        if (active) setYieldProjection(data);
-      } catch {
-        // Non-critical — silently skip if projection is unavailable
-      }
-    }
-
-    void fetchYieldProjection();
-    return () => { active = false; };
-  }, []);
-
-  // Fetch active pest todos for the reminder card.
-  // canAny returns true while membership is loading (optimistic), so the fetch
-  // fires on mount. The server enforces permission; a 403 is silently ignored.
-  useEffect(() => {
-    let active = true;
-    async function fetchPestReminders() {
-      setPestLoading(true);
-      try {
-        const res = await apiFetch("/api/pest/todos?status=active");
-        if (!res.ok || !active) return;
-        const data = (await res.json()) as PestReminder[];
-        if (active) setPestTodos(data);
-      } catch {
-        // Non-critical — silently skip
-      } finally {
-        if (active) setPestLoading(false);
-      }
-    }
-    void fetchPestReminders();
-    return () => { active = false; };
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
 
   useEffect(() => {
     let active = true;
@@ -783,20 +647,6 @@ export function DashboardPage() {
     [preferences.yieldTrends.pieColors, yieldPieSlices]
   );
 
-  // Jobs with an application_date that is overdue or within the next 7 days,
-  // sorted: most-overdue first, then due today, then soonest upcoming.
-  const upcomingReminders = useMemo(() => {
-    const WINDOW = 7;
-    return pestTodos
-      .filter((t) => {
-        if (!t.application_date) return false;
-        const days = daysUntilApplication(t.application_date);
-        return days <= WINDOW;
-      })
-      .map((t) => ({ ...t, daysUntil: daysUntilApplication(t.application_date!) }))
-      .sort((a, b) => a.daysUntil - b.daysUntil);
-  }, [pestTodos]);
-
   const hasYieldTrendData = yieldTrendPoints.length > 0;
   /** Weekly kg by Color full-screen view; it renders the same memoised points as the card. */
   const fullscreenChart = useFullscreenChart<"weeklyKgByColor">();
@@ -835,109 +685,9 @@ export function DashboardPage() {
         </button>
       </header>
 
-      {/* ── Upcoming Pest Applications ──────────────────────────────────────── */}
-      {canAny(["pest:view", "pest:edit"]) ? (
-        <div className="coming-soon-card">
-          <h2>Upcoming Pest Applications</h2>
+      {/* Alerts / Reminders: one button; the reminders open in a popup. */}
+      <DashboardAlerts />
 
-          {pestLoading ? (
-            <p style={{ color: "var(--text-muted)", fontSize: "0.9em", marginTop: "0.5rem" }}>
-              Loading…
-            </p>
-          ) : upcomingReminders.length === 0 ? (
-            <p style={{ color: "var(--text-muted)", fontSize: "0.9em", marginTop: "0.5rem" }}>
-              No pest applications due in the next 7 days.
-            </p>
-          ) : (
-            <div style={{ display: "flex", flexDirection: "column", gap: "0.6rem", marginTop: "0.75rem" }}>
-              {upcomingReminders.map((todo) => {
-                const chemName = todo.chemical_snapshot?.name ?? "Unknown chemical";
-                const target   = pestTargetSummary(todo.target_snapshot);
-                const label    = pestReminderLabel(todo.daysUntil);
-                const isOverdue = todo.daysUntil < 0;
-                const isToday   = todo.daysUntil === 0;
-                const accentColor = isOverdue
-                  ? "#b42318"
-                  : isToday
-                    ? "var(--brand, #0f7660)"
-                    : "var(--text-muted)";
-
-                return (
-                  <div
-                    key={todo.id}
-                    style={{
-                      display: "flex",
-                      alignItems: "flex-start",
-                      gap: "0.75rem",
-                      padding: "0.65rem 0.85rem",
-                      borderRadius: "10px",
-                      background: isOverdue
-                        ? "#fff5f5"
-                        : isToday
-                          ? "var(--brand-soft, #d8f3eb)"
-                          : "var(--surface-soft, #f2f6f4)",
-                      border: `1px solid ${isOverdue ? "#fecdca" : isToday ? "var(--brand, #0f7660)" : "var(--border)"}`,
-                    }}
-                  >
-                    {/* Time indicator */}
-                    <div style={{ flexShrink: 0, minWidth: "120px" }}>
-                      <span
-                        style={{
-                          display: "block",
-                          fontSize: "0.78em",
-                          fontWeight: 700,
-                          color: accentColor,
-                          textTransform: "uppercase",
-                          letterSpacing: "0.05em",
-                        }}
-                      >
-                        {label}
-                      </span>
-                      <span style={{ display: "block", fontSize: "0.78em", color: "var(--text-muted)", marginTop: "0.1rem" }}>
-                        {todo.application_date}
-                      </span>
-                    </div>
-
-                    {/* Details */}
-                    <div style={{ flex: 1, minWidth: 0 }}>
-                      <p style={{ margin: 0, fontSize: "0.9em" }}>
-                        <strong>{chemName}</strong>
-                        {" "}
-                        <span className="pest-todo-type-badge" data-type={todo.type} style={{ fontSize: "0.75em", verticalAlign: "middle" }}>
-                          {todo.type === "spray" ? "Spray" : "Drench"}
-                        </span>
-                        {" "}
-                        <span style={{ fontSize: "0.85em", color: "var(--text-muted)" }}>
-                          for {target}
-                        </span>
-                      </p>
-                    </div>
-
-                    {/* Status badge */}
-                    <div style={{ flexShrink: 0 }}>
-                      <span
-                        style={{
-                          display: "inline-block",
-                          padding: "0.15rem 0.5rem",
-                          borderRadius: "999px",
-                          fontSize: "0.72em",
-                          fontWeight: 600,
-                          background: todo.status === "in_progress" ? "var(--brand-soft, #d8f3eb)" : "var(--surface, #fff)",
-                          color: todo.status === "in_progress" ? "var(--brand, #0f7660)" : "var(--text-muted)",
-                          border: "1px solid var(--border)",
-                          whiteSpace: "nowrap",
-                        }}
-                      >
-                        {todo.status === "in_progress" ? "In Progress" : "Not Started"}
-                      </span>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
-      ) : null}
 
       {visibleGreenhouseSnapshots.length > 0 ? (
         <div className="coming-soon-card">
@@ -1231,72 +981,6 @@ export function DashboardPage() {
               </span>
             )}
           </p>
-        </div>
-      ) : null}
-
-      {yieldProjection?.hasProjection ? (
-        <div className="coming-soon-card dashboard-daily-yield-projection-card">
-          <h2>Daily Yield Projection</h2>
-          <p className="dashboard-section-subtitle">
-            Estimated cases from mobile bin sampling — Week {yieldProjection.sessionWeek}, {yieldProjection.sessionYear}.
-            Not recorded/actual yield.
-          </p>
-
-          <div className="dashboard-daily-yield-projection-grid">
-            {yieldProjection.byVariety.map((entry) => {
-              const isProjectionReady = entry.sampledRowCount >= RECOMMENDED_MINIMUM_SAMPLE_COUNT;
-              const rowsNeeded = RECOMMENDED_MINIMUM_SAMPLE_COUNT - entry.sampledRowCount;
-
-              return (
-                <div
-                  key={entry.varietyId}
-                  className="dyp-card"
-                  style={{ borderLeftColor: COLOR_STROKES[entry.color as VarietyColor] ?? "#5c6b66" }}
-                >
-                  <div className="dyp-card-header">
-                    <span className={`color-badge ${entry.color}`}>{entry.varietyName}</span>
-                    <span className="dyp-card-sample-count">
-                      {entry.sampledRowCount} sampled {entry.sampledRowCount === 1 ? "row" : "rows"}
-                    </span>
-                  </div>
-
-                  <div className="dyp-card-metrics">
-                    <div className="dyp-card-metric">
-                      <span className="dyp-card-metric-value">
-                        {Math.round(entry.projectedKg).toLocaleString()} kg
-                      </span>
-                      <span className="dyp-card-metric-label">Projected kg</span>
-                    </div>
-                    <div className="dyp-card-metric">
-                      <span className="dyp-card-metric-value">
-                        {Math.round(entry.projectedCases).toLocaleString()} cases
-                      </span>
-                      <span className="dyp-card-metric-label">Projected cases</span>
-                    </div>
-                  </div>
-
-                  {isProjectionReady ? (
-                    <p className="dyp-card-status dyp-card-status-ready">✓ Projection Ready</p>
-                  ) : (
-                    <p className="dyp-card-status dyp-card-status-preliminary">
-                      ⚠ Preliminary Projection
-                      <br />
-                      Sample {rowsNeeded} more {rowsNeeded === 1 ? "row" : "rows"} for a more reliable estimate.
-                    </p>
-                  )}
-
-                  <p className="dyp-card-meta">
-                    Last sample: {entry.lastUpdatedAt ? formatSampleTimestamp(entry.lastUpdatedAt) : "—"}
-                    {entry.lastEnteredByName ? ` · ${entry.lastEnteredByName}` : ""}
-                  </p>
-                </div>
-              );
-            })}
-          </div>
-
-          <Link className="dashboard-daily-yield-view-samples-link" to="/yield/daily-yield-samples">
-            View Samples →
-          </Link>
         </div>
       ) : null}
 

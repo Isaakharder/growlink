@@ -498,6 +498,318 @@ body.native-shell #root {
   margin-top: 0.55rem;
 }
 
+/* ── Dashboard Alerts / Reminders: button, load error and popup ──────────── */
+.dashboard-alerts-button {
+  display: block;
+  width: 100%;
+  min-height: 48px;
+  margin-top: 0.55rem;
+  padding: 0.7rem 1rem;
+  border: 1px solid #912018;
+  border-radius: 12px;
+  background: #b42318;
+  color: #fff;
+  font-size: 1rem;
+  font-weight: 700;
+  text-align: center;
+  cursor: pointer;
+}
+
+.dashboard-alerts-button:hover {
+  background: #912018;
+}
+
+.dashboard-alerts-button:focus-visible {
+  outline: 3px solid #fda29b;
+  outline-offset: 2px;
+}
+
+.dashboard-alerts-error {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem 0.75rem;
+  margin-top: 0.55rem;
+  padding: 0.55rem 0.8rem;
+  border: 1px solid #fecdca;
+  border-radius: 10px;
+  background: #fff5f5;
+  color: #b42318;
+  font-size: 0.9rem;
+  font-weight: 600;
+}
+
+.dashboard-alerts-error button,
+.dashboard-alerts-modal-header button {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-weight: 600;
+  padding: 0.45rem 0.9rem;
+  cursor: pointer;
+}
+
+.dashboard-alerts-error button {
+  min-height: 36px;
+  border-color: #fecdca;
+  color: #b42318;
+}
+
+.dashboard-alerts-error button:focus-visible,
+.dashboard-alerts-modal-header button:focus-visible {
+  outline: 2px solid var(--brand, #0f7660);
+  outline-offset: 2px;
+}
+
+.dashboard-alerts-modal {
+  display: flex;
+  flex-direction: column;
+  width: min(760px, 100%);
+  max-height: calc(100vh - 2rem);
+  max-height: calc(100dvh - 2rem);
+  overflow: hidden;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  box-shadow: var(--shadow);
+}
+
+.dashboard-alerts-modal-header {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.85rem 1.15rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.dashboard-alerts-modal-header h2 {
+  margin: 0;
+  font-size: 1.05rem;
+}
+
+.dashboard-alerts-modal-header button {
+  min-height: 44px;
+  min-width: 44px;
+}
+
+.dashboard-alerts-modal-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 0.4rem 1.15rem 1.15rem;
+}
+
+.dashboard-alerts-modal-body section + section {
+  margin-top: 1.1rem;
+}
+
+.dashboard-alerts-modal-body h3 {
+  margin: 0.75rem 0 0;
+  font-size: 0.95rem;
+}
+
+.dashboard-alerts-modal .dashboard-alerts-empty {
+  margin: 0.45rem 0 0;
+  font-size: 0.9em;
+  color: var(--text-muted);
+}
+
+.dashboard-alerts-modal .dashboard-alerts-group-error {
+  margin: 0.45rem 0 0;
+  font-size: 0.9em;
+  font-weight: 600;
+  color: #b42318;
+}
+
+/* The Planned Jobs row a pest reminder opened. */
+.varieties-table tr.pest-planner-job-focused > td {
+  background: var(--brand-soft, #d8f3eb);
+}
+
+.varieties-table tr.pest-planner-job-focused {
+  outline: 2px solid var(--brand, #0f7660);
+  outline-offset: -2px;
+}
+
+/* ── Compact reminder cards (pest applications + calibrations) ────────────
+   Small content-width cards in a wrapping row. Scoped to the Alerts /
+   Reminders popup so no other card, alert or error shrinks. */
+
+.dashboard-alerts-modal .dashboard-reminder-list {
+  list-style: none;
+  margin: 0.7rem 0 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: stretch;
+  gap: 0.5rem;
+}
+
+.dashboard-alerts-modal .dashboard-reminder-list > li {
+  display: flex;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.dashboard-alerts-modal .dashboard-reminder-card {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 0.12rem;
+  width: auto;
+  min-width: 0;
+  max-width: min(20rem, 100%);
+  min-height: 44px;
+  padding: 0.5rem 0.7rem;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-soft, #f2f6f4);
+  color: var(--text);
+  font-size: 0.86rem;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+  text-decoration: none;
+}
+
+.dashboard-alerts-modal .dashboard-reminder-status {
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.dashboard-alerts-modal .dashboard-reminder-title .pest-todo-type-badge {
+  font-size: 0.75em;
+  vertical-align: middle;
+}
+
+.dashboard-alerts-modal .dashboard-reminder-meta {
+  font-size: 0.8rem;
+  color: var(--text-muted);
+}
+
+.dashboard-alerts-modal .dashboard-reminder-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.5rem;
+  margin-top: 0.15rem;
+  font-size: 0.76rem;
+  color: var(--text-muted);
+}
+
+.dashboard-alerts-modal .dashboard-pest-progress {
+  display: inline-block;
+  padding: 0.05rem 0.45rem;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface, #fff);
+  font-size: 0.7rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.dashboard-alerts-modal .dashboard-pest-progress.is-in-progress {
+  background: var(--brand-soft, #d8f3eb);
+  color: var(--brand, #0f7660);
+}
+
+/* Tones. Pest keeps its existing colours (red overdue, green today, neutral later). */
+.dashboard-alerts-modal .dashboard-reminder-overdue {
+  background: #fff5f5;
+  border-color: #fecdca;
+}
+
+.dashboard-alerts-modal .dashboard-reminder-overdue .dashboard-reminder-status {
+  color: #b42318;
+}
+
+.dashboard-alerts-modal .dashboard-reminder-today {
+  background: var(--brand-soft, #d8f3eb);
+  border-color: var(--brand, #0f7660);
+}
+
+.dashboard-alerts-modal .dashboard-reminder-today .dashboard-reminder-status {
+  color: var(--brand, #0f7660);
+}
+
+/* Calibration: amber for due today / due soon, and for never calibrated
+   (needs doing, but has no due date so it is not shown as overdue). */
+.dashboard-alerts-modal .dashboard-reminder-upcoming,
+.dashboard-alerts-modal .dashboard-reminder-needed {
+  background: #fffbeb;
+  border-color: #fcd34d;
+}
+
+.dashboard-alerts-modal .dashboard-reminder-upcoming .dashboard-reminder-status,
+.dashboard-alerts-modal .dashboard-reminder-needed .dashboard-reminder-status {
+  color: #92400e;
+}
+
+.dashboard-alerts-modal .dashboard-reminder-needed {
+  border-style: dashed;
+}
+
+.dashboard-alerts-modal a.dashboard-reminder-card {
+  cursor: pointer;
+}
+
+.dashboard-alerts-modal a.dashboard-reminder-card:hover {
+  border-color: var(--brand, #0f7660);
+}
+
+.dashboard-alerts-modal a.dashboard-reminder-card:focus-visible {
+  outline: 2px solid var(--brand, #0f7660);
+  outline-offset: 2px;
+}
+
+/* Calibration due badges (Calibration pages, desktop and mobile). */
+.calibration-due-badge.calibration-due-overdue {
+  color: #b42318;
+  background: #fef3f2;
+}
+
+.calibration-due-badge.calibration-due-upcoming {
+  color: #92400e;
+  background: #fef3c7;
+}
+
+.calibration-due-badge.calibration-due-neutral {
+  color: #0a5e4c;
+  background: var(--brand-soft);
+}
+
+/* Calibration device cards: let the action buttons wrap below the details
+   instead of squeezing the details to one word per line (Calibration page only). */
+.calibration-device-list .cleaning-location-card {
+  flex-wrap: wrap;
+  align-items: flex-start;
+}
+
+.calibration-device-list .cleaning-location-card-info {
+  flex: 1 1 15rem;
+}
+
+.calibration-device-list .cleaning-location-card-actions {
+  flex-shrink: 1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+/* The device a Dashboard reminder opened. */
+.cleaning-location-card.calibration-device-focused {
+  outline: 2px solid var(--brand, #0f7660);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 5px var(--brand-soft, #d8f3eb);
+}
+
 .dashboard-edit-button {
   border: 1px solid var(--border);
   border-radius: 10px;
@@ -609,17 +921,262 @@ body.native-shell #root {
   overflow-wrap: anywhere;
 }
 
-.dashboard-daily-yield-view-samples-link {
-  display: inline-block;
-  margin-top: 0.7rem;
-  font-size: 0.85rem;
-  font-weight: 600;
-  color: var(--brand, #0f7660);
-  text-decoration: none;
+.dyp-size-breakdown {
+  margin-top: 0.5rem;
+  padding-top: 0.45rem;
+  border-top: 1px dashed var(--border);
 }
 
-.dashboard-daily-yield-view-samples-link:hover {
-  text-decoration: underline;
+.dyp-size-title {
+  margin: 0 0 0.25rem;
+  font-size: 0.7rem;
+  font-weight: 700;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.dyp-projection-tag {
+  padding: 0.05rem 0.35rem;
+  border-radius: 999px;
+  border: 1px dashed var(--text-muted);
+  font-size: 0.6rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.dyp-size-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.78rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.dyp-size-table th,
+.dyp-size-table td {
+  padding: 0.14rem 0.2rem;
+  text-align: right;
+}
+
+.dyp-size-table th:first-child,
+.dyp-size-table td:first-child {
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+.dyp-size-table td:not(:first-child) {
+  white-space: nowrap;
+}
+
+.dyp-size-table th {
+  font-size: 0.64rem;
+  font-weight: 600;
+  color: var(--text-muted);
+  border-bottom: 1px solid var(--border);
+}
+
+.dyp-size-table tfoot td {
+  border-top: 1px solid var(--border);
+  font-weight: 700;
+}
+
+.dyp-size-row-muted td {
+  color: var(--text-muted);
+  font-style: italic;
+}
+
+.dyp-size-breakdown .dyp-size-unavailable {
+  margin: 0;
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: #b45309;
+}
+
+.dyp-size-source {
+  margin: 0.25rem 0 0;
+  font-size: 0.68rem;
+  color: var(--text-muted);
+  line-height: 1.35;
+}
+
+.daily-yield-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+
+.daily-yield-header > div {
+  min-width: 0;
+  flex: 1 1 18rem;
+}
+
+.daily-yield-refresh {
+  min-height: 44px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-weight: 600;
+  padding: 0.5rem 0.9rem;
+  cursor: pointer;
+}
+
+.daily-yield-refresh:disabled {
+  opacity: 0.6;
+  cursor: progress;
+}
+
+.dyp-totals {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1.25rem;
+  margin-top: 0.6rem;
+  padding: 0.5rem 0.65rem;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-soft);
+}
+
+.dyp-totals-item {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding: 0.25rem 0.45rem;
+  border: 1px solid transparent;
+  border-radius: 8px;
+}
+
+.dyp-totals-label {
+  font-size: 0.68rem;
+  color: var(--text-muted);
+  text-transform: uppercase;
+}
+
+.dyp-totals-value {
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.dyp-totals-note {
+  font-size: 0.68rem;
+  color: var(--text-muted);
+}
+
+.dyp-harvest {
+  margin-top: 0.5rem;
+}
+
+.dyp-harvest-label {
+  display: block;
+  font-size: 0.7rem;
+  font-weight: 700;
+  color: var(--text-muted);
+  text-transform: uppercase;
+}
+
+.dyp-harvest-input-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  margin-top: 0.15rem;
+}
+
+.dyp-harvest-input {
+  width: 5.5rem;
+  min-height: 44px;
+  padding: 0.35rem 0.5rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 1rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.dyp-harvest-input[aria-invalid="true"] {
+  border-color: #b91c1c;
+}
+
+.dyp-harvest-help,
+.dyp-harvest-error {
+  margin: 0.2rem 0 0;
+  font-size: 0.68rem;
+  line-height: 1.35;
+}
+
+.dyp-harvest .dyp-harvest-help {
+  color: var(--text-muted);
+}
+
+.dyp-harvest .dyp-harvest-error {
+  color: #b91c1c;
+  font-weight: 600;
+}
+
+.dyp-whatif {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0.15rem 0.5rem;
+  margin-top: 0.4rem;
+  padding: 0.3rem 0.45rem;
+  border-radius: 6px;
+  font-size: 0.78rem;
+  background: var(--surface);
+  border: 1px solid var(--border);
+}
+
+.dyp-whatif-label {
+  color: var(--text-muted);
+}
+
+.dyp-whatif-values {
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.dyp-whatif-active {
+  border-color: #7c3aed;
+  border-style: dashed;
+}
+
+.dyp-whatif-active .dyp-whatif-label,
+.dyp-totals-item.dyp-whatif-active .dyp-totals-label {
+  color: #6d28d9;
+  font-weight: 600;
+}
+
+.dyp-whatif-tag {
+  border-color: #7c3aed;
+  color: #6d28d9;
+}
+
+.dyp-case-note {
+  margin: 0.3rem 0 0;
+  font-size: 0.68rem;
+  color: var(--text-muted);
+  line-height: 1.35;
+}
+
+.dyp-case-missing span {
+  font-weight: 600;
+  color: #b45309;
+}
+
+.daily-yield-samples {
+  margin-top: 1rem;
+}
+
+.daily-yield-samples > summary {
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 0.95rem;
 }
 
 .dashboard-card-grid {
@@ -3886,8 +4443,7 @@ body.native-shell #root {
 .iosws {
   font: -apple-system-body;
   font-family: inherit;
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
+  position: relative;
   height: 100vh;
   height: 100dvh;
   overflow: hidden;
@@ -3895,58 +4451,171 @@ body.native-shell #root {
   color: var(--text);
 }
 
-.iosws-rail {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 0.5em;
-  padding: max(0.5em, env(safe-area-inset-top)) 0.35em max(0.5em, env(safe-area-inset-bottom));
-  padding-left: max(0.35em, env(safe-area-inset-left));
-  border-right: 1px solid var(--border);
-  background: #fff;
+/* The page takes the full phone width; only the safe areas inset it. */
+.iosws-main {
+  height: 100%;
+  min-width: 0;
+  overflow-x: hidden;
   overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  padding: max(1em, env(safe-area-inset-top)) max(1em, env(safe-area-inset-right)) max(1em, env(safe-area-inset-bottom)) max(1em, env(safe-area-inset-left));
 }
 
-.iosws-rail-list {
+/* Page navigation: a tab on the right edge, a little below the middle where
+   a right thumb rests, opens a drawer that slides in from the right. The tab
+   is fixed, so it stays put while .iosws-main scrolls under it. Its right
+   side is square and flush with the screen edge; in landscape it reaches
+   across the right safe area to the edge, with the icon kept inside it. */
+.iosws-nav-handle {
+  position: fixed;
+  z-index: 30;
+  top: 58%;
+  right: 0;
+  transform: translateY(-50%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 44px;
+  min-height: 64px;
+  width: calc(44px + env(safe-area-inset-right));
+  padding: 0 env(safe-area-inset-right) 0 0;
+  border: 0;
+  border-radius: 16px 0 0 16px;
+  /* See-through GrowLink green, so the page shows through the tab; the
+     chevron's shadow keeps it readable over whatever is behind. Solid
+     while pressed, so the tap is still obvious. */
+  background: rgba(15, 118, 96, 0.6);
+  color: #fff;
+  box-shadow: -2px 2px 10px rgba(15, 118, 96, 0.18);
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.iosws-nav-handle svg {
+  filter: drop-shadow(0 1px 1.5px rgba(0, 0, 0, 0.35));
+}
+
+.iosws-nav-handle:active {
+  background: #0c6250;
+}
+
+.iosws-nav-handle:focus-visible,
+.iosws-nav-close:focus-visible,
+.iosws-nav-link:focus-visible {
+  outline: 3px solid #f2b84b;
+  outline-offset: 2px;
+}
+
+.iosws-nav-backdrop {
+  position: fixed;
+  z-index: 35;
+  inset: 0;
+  background: rgba(16, 32, 28, 0.35);
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 0.25s ease, visibility 0s linear 0.25s;
+}
+
+.iosws-nav-backdrop[data-open="true"] {
+  opacity: 1;
+  visibility: visible;
+  transition: opacity 0.25s ease, visibility 0s;
+}
+
+.iosws-nav-drawer {
+  position: fixed;
+  z-index: 40;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: min(18em, 85vw);
+  display: flex;
+  flex-direction: column;
+  gap: 0.5em;
+  padding: max(0.75em, env(safe-area-inset-top)) max(0.75em, env(safe-area-inset-right)) max(0.75em, env(safe-area-inset-bottom)) 0.75em;
+  border-left: 1px solid var(--border);
+  border-radius: 20px 0 0 20px;
+  background: #fff;
+  box-shadow: -8px 0 28px rgba(16, 40, 34, 0.18);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  transform: translateX(100%);
+  visibility: hidden;
+  transition: transform 0.25s ease, visibility 0s linear 0.25s;
+}
+
+.iosws-nav-drawer[data-open="true"] {
+  transform: translateX(0);
+  visibility: visible;
+  transition: transform 0.25s ease, visibility 0s;
+}
+
+.iosws-nav-drawer-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5em;
+}
+
+.iosws-nav-drawer-title {
+  font-weight: 700;
+  color: var(--text);
+}
+
+.iosws-nav-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 44px;
+  min-height: 44px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: #fff;
+  color: #51625d;
+  cursor: pointer;
+}
+
+.iosws-nav-list {
   list-style: none;
   margin: 0;
   padding: 0.5em 0 0;
   border-top: 1px solid var(--border);
   display: flex;
   flex-direction: column;
-  gap: 0.35em;
+  gap: 0.25em;
 }
 
-.iosws-rail-link {
+.iosws-nav-link {
   display: flex;
-  flex-direction: column;
   align-items: center;
-  justify-content: center;
+  gap: 0.75em;
   min-width: 44px;
-  min-height: 44px;
-  padding: 0.25em;
+  min-height: 48px;
+  padding: 0.5em 0.75em;
   border-radius: 12px;
   color: #51625d;
+  font-weight: 600;
   text-decoration: none;
+  overflow-wrap: anywhere;
 }
 
-.iosws-rail-link[aria-current="page"] {
+.iosws-nav-link svg {
+  flex-shrink: 0;
+}
+
+.iosws-nav-link[aria-current="page"] {
   background: var(--brand-soft);
   color: var(--brand);
+  font-weight: 700;
 }
 
-.iosws-rail-caption {
-  font-size: 0.65em;
-  font-weight: 600;
-  line-height: 1.1;
-}
-
-.iosws-main {
-  min-width: 0;
-  overflow-x: hidden;
-  overflow-y: auto;
-  -webkit-overflow-scrolling: touch;
-  padding: max(1em, env(safe-area-inset-top)) max(1em, env(safe-area-inset-right)) max(1em, env(safe-area-inset-bottom)) 1em;
+@media (prefers-reduced-motion: reduce) {
+  .iosws-nav-drawer,
+  .iosws-nav-drawer[data-open="true"],
+  .iosws-nav-backdrop,
+  .iosws-nav-backdrop[data-open="true"] {
+    transition: none;
+  }
 }
 
 .iosws-page-title {
@@ -4214,6 +4883,1106 @@ body.native-shell #root {
   font-variant-numeric: tabular-nums;
   text-align: right;
   white-space: nowrap;
+}
+
+/* Compact Yield: crop and week filters, the Variety Summary as cards, and
+   trend charts that open full screen in portrait. */
+.iosws-yield-filters {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 8.5em), 1fr));
+  gap: 0.5em 0.6em;
+}
+
+.iosws-yield-field {
+  display: grid;
+  gap: 0.2em;
+  min-width: 0;
+}
+
+.iosws-yield-field label {
+  font-size: 0.75em;
+  font-weight: 600;
+  color: #51625d;
+}
+
+.iosws-yield-field select {
+  min-height: 44px;
+  width: 100%;
+  min-width: 0;
+  padding: 0 0.6em;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: #fff;
+  color: var(--text);
+  font: inherit;
+  font-size: 0.95em;
+}
+
+.iosws-yield-summary {
+  margin-top: 1em;
+}
+
+.iosws-yield-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4em 0.6em;
+}
+
+.iosws-yield-title {
+  margin: 0;
+  font-size: 1.05em;
+}
+
+.iosws-yield-charts {
+  display: flex;
+  gap: 0.4em;
+}
+
+.iosws-yield-chart-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3em;
+  min-height: 44px;
+  min-width: 44px;
+  padding: 0 0.65em;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: #fff;
+  color: var(--brand);
+  font: inherit;
+  font-size: 0.85em;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.iosws-yield-chart-btn:disabled {
+  color: #8a9a95;
+  cursor: default;
+}
+
+.iosws-yield-chart-btn:focus-visible {
+  outline: 3px solid #f2b84b;
+  outline-offset: 2px;
+}
+
+.iosws-yield-context {
+  margin: 0.2em 0 0.6em;
+  color: #51625d;
+  font-size: 0.85em;
+}
+
+
+.iosws-yield-card-average {
+  border-color: var(--brand);
+  background: var(--brand-soft);
+}
+
+.iosws-yield-unit {
+  text-transform: none;
+}
+
+.iosws-yield-metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 6.5em), 1fr));
+  gap: 0.45em 0.8em;
+  margin: 0.55em 0 0;
+}
+
+.iosws-yield-metric {
+  min-width: 0;
+}
+
+.iosws-yield-metric dt {
+  color: #51625d;
+  font-size: 0.75em;
+  font-weight: 600;
+}
+
+.iosws-yield-metric dd {
+  margin: 0;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.iosws-yield-sizes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3em 0.9em;
+  margin: 0.55em 0 0;
+  padding-top: 0.5em;
+  border-top: 1px solid var(--border);
+  font-size: 0.85em;
+  font-variant-numeric: tabular-nums;
+}
+
+.iosws-yield-sizes > div {
+  display: flex;
+  gap: 0.3em;
+}
+
+.iosws-yield-sizes dt {
+  color: #51625d;
+}
+
+.iosws-yield-sizes dd {
+  margin: 0;
+  font-weight: 700;
+}
+
+.iosws-yield-trends {
+  margin-top: 1.2em;
+}
+
+.iosws-yield-trends .iosws-yield-charts {
+  flex-wrap: wrap;
+}
+
+/* Full-screen chart, portrait: chart on top, variety picker below it. */
+.iosws-chart-full {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  gap: 0.4em;
+  padding: max(0.5em, env(safe-area-inset-top)) max(0.75em, env(safe-area-inset-right)) max(0.5em, env(safe-area-inset-bottom)) max(0.75em, env(safe-area-inset-left));
+  background: #fff;
+  color: var(--text);
+  font: -apple-system-body;
+  font-family: inherit;
+}
+
+.iosws-chart-head {
+  display: flex;
+  align-items: center;
+  gap: 0.5em;
+  min-width: 0;
+}
+
+.iosws-chart-heading {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.iosws-chart-title {
+  margin: 0;
+  font-size: 1em;
+}
+
+.iosws-chart-context {
+  margin: 0;
+  color: #51625d;
+  font-size: 0.8em;
+}
+
+.iosws-chart-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3em;
+  min-height: 44px;
+  min-width: 44px;
+  padding: 0 0.75em;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: #fff;
+  color: var(--brand);
+  font: inherit;
+  font-size: 0.85em;
+  font-weight: 700;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.iosws-chart-close {
+  background: var(--brand);
+  border-color: var(--brand);
+  color: #fff;
+}
+
+.iosws-chart-btn:focus-visible,
+.iosws-chart-check input:focus-visible {
+  outline: 3px solid #f2b84b;
+  outline-offset: 2px;
+}
+
+.iosws-chart-body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6em;
+  min-height: 0;
+}
+
+.iosws-chart-area {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  position: relative;
+}
+
+.iosws-chart-empty {
+  margin: 0;
+  height: 100%;
+  display: grid;
+  place-items: center;
+  color: #51625d;
+  text-align: center;
+}
+
+.iosws-chart-select {
+  flex: 0 0 auto;
+  max-height: 38%;
+  margin: 0;
+  padding: 0.4em 0.5em;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.iosws-chart-select[hidden] {
+  display: none;
+}
+
+.iosws-chart-select-title {
+  padding: 0 0.2em;
+  font-size: 0.72em;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: #51625d;
+}
+
+.iosws-chart-check {
+  display: flex;
+  align-items: center;
+  gap: 0.45em;
+  min-height: 40px;
+  font-size: 0.85em;
+  cursor: pointer;
+}
+
+.iosws-chart-check input {
+  width: 20px;
+  height: 20px;
+  margin: 0;
+  flex-shrink: 0;
+  accent-color: var(--brand);
+}
+
+.iosws-chart-check-all {
+  font-weight: 700;
+  border-bottom: 1px solid var(--border);
+}
+
+.iosws-chart-check-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.iosws-chart-nodata {
+  margin-left: auto;
+  color: #8a9a95;
+  font-size: 0.8em;
+  white-space: nowrap;
+}
+
+.iosws-chart-swatch {
+  flex-shrink: 0;
+  width: 0.8em;
+  height: 0.8em;
+  border-radius: 3px;
+}
+
+.iosws-chart-tip {
+  max-width: 16em;
+  max-height: 60vh;
+  overflow: hidden;
+  padding: 0.45em 0.6em;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: #fff;
+  box-shadow: 0 8px 24px rgba(31, 42, 46, 0.14);
+  font-size: 0.8em;
+}
+
+.iosws-chart-tip-week {
+  margin: 0 0 0.25em;
+  font-weight: 700;
+}
+
+.iosws-chart-tip ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 0.15em;
+}
+
+.iosws-chart-tip li {
+  display: flex;
+  align-items: center;
+  gap: 0.35em;
+  font-variant-numeric: tabular-nums;
+}
+
+.iosws-chart-tip-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+
+.iosws-chart-toggle {
+  align-self: flex-start;
+}
+
+/* Compact CSV Imports: Pending Imports (review, import, delete) and Recent Imports. */
+.iosws-csv-progress {
+  margin: 0;
+  min-height: 1.2em;
+  color: #51625d;
+  font-size: 0.9em;
+}
+
+.iosws-csv-progress:empty {
+  display: none;
+}
+
+.iosws-csv-facts {
+  margin: 0;
+  display: grid;
+  gap: 0.55em;
+}
+
+.iosws-csv-facts > div {
+  min-width: 0;
+}
+
+.iosws-csv-facts dt {
+  font-size: 0.7em;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: #51625d;
+}
+
+.iosws-csv-facts dd {
+  margin: 0.05em 0 0;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.iosws-csv-notice-title {
+  font-weight: 700;
+}
+
+.iosws-csv-issues {
+  margin: 0.4em 0 0;
+  padding-left: 1.1em;
+}
+
+.iosws-csv-ok {
+  margin: 0.75em 0 0;
+  display: flex;
+  align-items: center;
+  gap: 0.35em;
+  color: var(--brand);
+  font-weight: 700;
+}
+
+.iosws-csv-notes {
+  margin-top: 0.6em;
+  color: #51625d;
+  font-size: 0.9em;
+}
+
+.iosws-csv-notes summary {
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.iosws-csv-notes ul {
+  margin: 0;
+  padding-left: 1.1em;
+}
+
+.iosws-csv-import {
+  min-height: 52px;
+  width: 100%;
+  border: 0;
+  border-radius: 14px;
+  background: var(--brand);
+  color: #fff;
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.iosws-csv-import:active {
+  background: #0c6250;
+}
+
+.iosws-csv-import:disabled {
+  background: #9fb5ae;
+  cursor: default;
+}
+
+.iosws-csv-secondary {
+  min-height: 44px;
+  margin-top: 0.6em;
+  padding: 0 0.9em;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: #fff;
+  color: var(--brand);
+  font: inherit;
+  font-size: 0.9em;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.iosws-csv-result-ok {
+  border-color: #9fd4c3;
+  background: #f1faf6;
+}
+
+.iosws-csv-result-partial {
+  border-color: #f2d58a;
+  background: #fffaf0;
+}
+
+.iosws-csv-result-failed {
+  border-color: #f4b8b1;
+  background: #fdf3f2;
+}
+
+.iosws-csv-result-title {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 0.35em;
+  font-size: 1.05em;
+}
+
+.iosws-csv-result-ok .iosws-csv-result-title {
+  color: var(--brand);
+}
+
+.iosws-csv-result-lines {
+  margin: 0.5em 0 0;
+  padding: 0;
+  list-style: none;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.iosws-csv-result-groups {
+  margin: 0.6em 0 0;
+  padding: 0.5em 0 0;
+  border-top: 1px solid var(--border);
+  list-style: none;
+  display: grid;
+  gap: 0.35em;
+  font-size: 0.9em;
+}
+
+.iosws-csv-result-groups li {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0.1em 0.75em;
+}
+
+.iosws-csv-result-group-name {
+  font-weight: 600;
+}
+
+.iosws-csv-result-group-failed {
+  color: #8a1c12;
+}
+
+.iosws-csv-result-template {
+  margin: 0.5em 0 0;
+  color: #51625d;
+  font-size: 0.85em;
+}
+
+.iosws-csv-recent {
+  padding: 0.7em 0.9em;
+}
+
+.iosws-csv-recent-name {
+  overflow-wrap: anywhere;
+}
+
+.iosws-csv-recent-meta {
+  margin: 0.3em 0 0;
+  color: #51625d;
+  font-size: 0.85em;
+  overflow-wrap: anywhere;
+}
+
+.iosws-csv-pending-item {
+  width: 100%;
+  min-height: 64px;
+  display: flex;
+  align-items: center;
+  gap: 0.6em;
+  padding: 0.75em 0.8em 0.75em 0.9em;
+  border: 1px solid var(--border);
+  border-left-width: 4px;
+  border-radius: 12px;
+  background: #fff;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.iosws-csv-pending-item:active {
+  background: #f6faf8;
+}
+
+.iosws-csv-pending-item:focus-visible,
+.iosws-csv-back:focus-visible {
+  outline: 3px solid #f2b84b;
+  outline-offset: 2px;
+}
+
+.iosws-csv-pending-ready {
+  border-left-color: var(--brand);
+}
+
+.iosws-csv-pending-attention {
+  border-left-color: #d97706;
+}
+
+.iosws-csv-pending-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: grid;
+  gap: 0.2em;
+}
+
+.iosws-csv-pending-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.25em 0.5em;
+}
+
+.iosws-csv-pending-name {
+  flex: 1 1 8em;
+  min-width: 0;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+.iosws-csv-pending-meta {
+  color: #51625d;
+  font-size: 0.85em;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.iosws-csv-pending-chevron {
+  flex-shrink: 0;
+  color: #8a9a95;
+}
+
+.iosws-csv-detail {
+  display: grid;
+  gap: 0.75em;
+}
+
+.iosws-csv-back {
+  justify-self: start;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25em;
+  min-height: 44px;
+  min-width: 44px;
+  padding: 0 0.6em 0 0.3em;
+  border: 0;
+  background: none;
+  color: var(--brand);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.iosws-csv-detail-title {
+  margin: 0 0 0.6em;
+  font-size: 1.05em;
+}
+
+.iosws-csv-hint {
+  margin: 0.4em 0 0;
+  color: #51625d;
+  font-size: 0.9em;
+}
+
+.iosws-csv-pending-status-ready {
+  background: var(--brand-soft);
+  color: var(--brand);
+}
+
+.iosws-csv-pending-status-issues,
+.iosws-csv-pending-status-needs_template,
+.iosws-csv-pending-status-unchecked {
+  background: #fff3d6;
+  color: #6b4e00;
+}
+
+.iosws-csv-pending-status-already_imported {
+  background: #eef1f0;
+  color: #51625d;
+}
+
+.iosws-csv-done {
+  margin-bottom: 0.8em;
+  border-color: var(--brand);
+  background: var(--brand-soft);
+}
+
+/* Delete pending lot: a quiet, clearly destructive secondary action. */
+.iosws-csv-delete {
+  min-height: 44px;
+  width: 100%;
+  border: 1px solid #e2b4ae;
+  border-radius: 12px;
+  background: #fff;
+  color: #a3271b;
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.iosws-csv-delete:disabled {
+  color: #b9a5a2;
+  cursor: default;
+}
+
+.iosws-csv-confirm {
+  width: min(24em, calc(100vw - 2em));
+  padding: 1.1em 1.1em max(1.1em, env(safe-area-inset-bottom));
+  border-radius: 16px;
+  background: #fff;
+  color: var(--text);
+  font: -apple-system-body;
+  font-family: inherit;
+  box-sizing: border-box;
+}
+
+.iosws-csv-confirm-title {
+  margin: 0 0 0.7em;
+  font-size: 1.15em;
+}
+
+.iosws-csv-confirm-note {
+  margin: 0.8em 0 0;
+  color: #51625d;
+  font-size: 0.9em;
+}
+
+.iosws-csv-confirm-actions {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 8em), 1fr));
+  gap: 0.6em;
+  margin-top: 1em;
+}
+
+.iosws-csv-confirm-actions .iosws-csv-secondary {
+  margin-top: 0;
+}
+
+.iosws-csv-danger {
+  min-height: 44px;
+  padding: 0 0.9em;
+  border: 0;
+  border-radius: 10px;
+  background: #b3261e;
+  color: #fff;
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.iosws-csv-danger:disabled {
+  background: #d9a19c;
+  cursor: default;
+}
+
+.iosws-csv-delete:focus-visible,
+.iosws-csv-danger:focus-visible,
+.iosws-csv-secondary:focus-visible,
+.iosws-csv-import:focus-visible {
+  outline: 3px solid #f2b84b;
+  outline-offset: 2px;
+}
+
+.iosws-csv-status-pending {
+  background: #fff3d6;
+  color: #7a5600;
+}
+
+.iosws-csv-status-needs_template {
+  background: #fdecea;
+  color: #8a1c12;
+}
+
+.iosws-csv-status-not_queued {
+  background: #eef1f0;
+  color: #51625d;
+}
+
+/* Compact Pest Planner: Planned Jobs cards, a job's review, and a compact
+   plan form with a summary before saving. */
+.iosws-pest-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5em;
+}
+
+.iosws-pest-head .iosws-section-title {
+  margin: 0;
+}
+
+.iosws-pest-primary {
+  min-height: 44px;
+  padding: 0 1.1em;
+  border: 1px solid var(--brand);
+  border-radius: 10px;
+  background: var(--brand);
+  color: #fff;
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.iosws-pest-primary:disabled {
+  border-color: #b8c4c0;
+  background: #b8c4c0;
+  cursor: default;
+}
+
+.iosws-pest-summary > .iosws-pest-primary,
+.iosws-pest-detail > .iosws-pest-primary,
+.iosws-pest-actions .iosws-pest-primary {
+  width: 100%;
+  margin-top: 0.8em;
+}
+
+.iosws-pest-back {
+  min-height: 44px;
+  padding: 0 0.2em;
+  border: 0;
+  background: none;
+  color: var(--brand);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.iosws-pest-primary:focus-visible,
+.iosws-pest-back:focus-visible,
+.iosws-pest-job-open:focus-visible {
+  outline: 3px solid #f2b84b;
+  outline-offset: 2px;
+}
+
+.iosws-pest-saved {
+  margin: 0.6em 0;
+  border-color: var(--brand);
+  background: var(--brand-soft);
+}
+
+.iosws-pest-job {
+  padding: 0;
+}
+
+.iosws-pest-job-open {
+  display: grid;
+  gap: 0.2em;
+  width: 100%;
+  min-height: 44px;
+  padding: 0.75em 0.9em;
+  border: 0;
+  border-radius: 12px;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.iosws-pest-job-date {
+  color: var(--brand);
+  font-size: 0.85em;
+  font-weight: 700;
+}
+
+.iosws-pest-job-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.3em 0.5em;
+}
+
+.iosws-pest-job-name {
+  min-width: 0;
+  font-size: 1.05em;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+.iosws-pest-job-meta {
+  color: #51625d;
+  font-size: 0.88em;
+  overflow-wrap: anywhere;
+}
+
+.iosws-pest-status-in_progress {
+  background: #fff3d6;
+  color: #6b4e00;
+}
+
+.iosws-pest-detail-title {
+  margin: 0.2em 0 0.6em;
+  font-size: 1.15em;
+  overflow-wrap: anywhere;
+}
+
+.iosws-pest-subtitle {
+  margin: 1em 0 0.4em;
+  font-size: 0.95em;
+}
+
+.iosws-pest-facts {
+  display: grid;
+  margin: 0;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: #fff;
+  overflow: hidden;
+}
+
+.iosws-pest-facts > div {
+  display: grid;
+  grid-template-columns: minmax(6.5em, 38%) minmax(0, 1fr);
+  gap: 0.6em;
+  padding: 0.55em 0.8em;
+  border-top: 1px solid var(--border);
+}
+
+.iosws-pest-facts > div:first-child {
+  border-top: 0;
+}
+
+.iosws-pest-facts dt {
+  color: #51625d;
+  font-size: 0.85em;
+  font-weight: 600;
+}
+
+.iosws-pest-facts dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.iosws-pest-link {
+  color: var(--brand);
+  font-weight: 700;
+}
+
+.iosws-pest-step {
+  display: grid;
+  gap: 0.7em;
+  margin-bottom: 0.8em;
+  padding: 0.8em 0.9em;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: #fff;
+}
+
+.iosws-pest-field {
+  display: grid;
+  gap: 0.25em;
+  min-width: 0;
+}
+
+.iosws-pest-field label,
+.iosws-pest-choice legend,
+.iosws-pest-checklist legend {
+  padding: 0;
+  color: #51625d;
+  font-size: 0.8em;
+  font-weight: 700;
+}
+
+.iosws-pest-field input,
+.iosws-pest-field select,
+.iosws-pest-field textarea {
+  min-height: 44px;
+  width: 100%;
+  min-width: 0;
+  padding: 0 0.6em;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: #fff;
+  color: var(--text);
+  font: inherit;
+  /* 16px stops iOS zooming into a field on focus. */
+  font-size: max(16px, 0.95em);
+  box-sizing: border-box;
+}
+
+.iosws-pest-field textarea {
+  padding: 0.5em 0.6em;
+  resize: vertical;
+}
+
+/* iOS sizes a native date input to its own content and ignores width: 100%,
+   so it ran past the card's edge and was shorter than the other fields.
+   Drawn like the other inputs it fills the field exactly; tapping it still
+   opens the native date picker. */
+.iosws-pest-field input[type="date"] {
+  -webkit-appearance: none;
+  appearance: none;
+  display: block;
+  max-width: 100%;
+  line-height: 42px; /* 44pt with its 1px borders */
+  text-align: left;
+}
+
+.iosws-pest-field input[type="date"]::-webkit-date-and-time-value {
+  margin: 0;
+  text-align: left;
+}
+
+/* WebKit ignores min-height on a native select; draw it like the inputs. */
+.iosws-pest-field select {
+  -webkit-appearance: none;
+  appearance: none;
+  padding-right: 2em;
+  background: #fff url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath d='M3 4.5 6 7.5 9 4.5' fill='none' stroke='%2351625d' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") no-repeat right 0.7em center;
+}
+
+.iosws-pest-pair {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 8em), 1fr));
+  gap: 0.7em;
+}
+
+.iosws-pest-hint {
+  margin: 0;
+  color: #51625d;
+  font-size: 0.85em;
+}
+
+.iosws-pest-choice,
+.iosws-pest-checklist {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.iosws-pest-choice-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4em;
+  margin-top: 0.3em;
+}
+
+.iosws-pest-choice-options label {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 0 0.9em;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: #fff;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.iosws-pest-choice-options input {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.iosws-pest-choice-options label.iosws-pest-choice-on {
+  border-color: var(--brand);
+  background: var(--brand-soft);
+  color: var(--brand);
+}
+
+.iosws-pest-choice-options label:focus-within {
+  outline: 3px solid #f2b84b;
+  outline-offset: 2px;
+}
+
+.iosws-pest-checklist label {
+  display: flex;
+  align-items: center;
+  gap: 0.55em;
+  min-height: 44px;
+  border-bottom: 1px solid var(--border);
+  cursor: pointer;
+}
+
+.iosws-pest-checklist label:last-child {
+  border-bottom: 0;
+}
+
+.iosws-pest-checklist input {
+  flex-shrink: 0;
+  width: 22px;
+  height: 22px;
+  margin: 0;
+  accent-color: var(--brand);
+}
+
+.iosws-pest-check-label {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.iosws-pest-check-note {
+  margin-left: auto;
+  color: #51625d;
+  font-size: 0.85em;
+  white-space: nowrap;
+}
+
+.iosws-pest-check-disabled {
+  color: #8a9a95;
+  cursor: default;
+}
+
+.iosws-pest-actions {
+  position: sticky;
+  bottom: 0;
+  padding: 0.6em 0 max(0.6em, env(safe-area-inset-bottom));
+  background: linear-gradient(to top, #f7f9f8 80%, transparent);
 }
 
 .mobile-content {
@@ -6216,8 +7985,8 @@ body.keyboard-open .mobile-bottom-nav {
    pagination even though nothing of it is visible. display:none removes
    the box entirely, so it can never push out extra pages.
 
-   Every print flow in this file (H1 sheet preview, Food Safety cleaning
-   log, Bonus History — see BonusPrintStatements.tsx) shares this single
+   Every print flow in this file (Food Safety cleaning log, Bonus
+   History — see BonusPrintStatements.tsx) shares this single
    rule instead of each rolling its own "hide everything else" logic, so
    they can never fight each other for what gets shown during a print job. */
 @media print {
@@ -6227,21 +7996,6 @@ body.keyboard-open .mobile-bottom-nav {
 
   [data-print-root] {
     display: block !important;
-  }
-}
-
-/* ── H1 preview print styles ───────────────────────────────────────────────── */
-
-@media print {
-  @page { size: landscape; margin: 8mm; }
-
-  /* Remove modal chrome so only the document body prints */
-  .h1-sheet-preview {
-    position: fixed;
-    top: 0;
-    left: 0;
-    width: 100%;
-    background: #fff;
   }
 }
 
@@ -13631,4 +15385,284 @@ details.pack-week-manual > :not(summary) {
   overflow: hidden;
   clip: rect(0 0 0 0);
   white-space: nowrap;
+}
+
+/* ── Mobile Pest Log — actual mixes, progress and planned vs actual ─────── */
+
+.pest-mix-progress {
+  margin-top: 0.6rem;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+  padding: 0.7rem 0.85rem;
+}
+
+.pest-mix-progress-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.5rem;
+  margin-bottom: 0.5rem;
+}
+
+.pest-mix-progress-label {
+  display: block;
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+}
+
+.pest-mix-progress-value {
+  font-size: 1.15rem;
+  font-weight: 700;
+}
+
+.pest-mix-progress-value small {
+  font-size: 0.75rem;
+  font-weight: 500;
+  color: var(--text-muted);
+}
+
+.pest-mix-progress-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.82rem;
+}
+
+.pest-mix-progress-table th,
+.pest-mix-progress-table td {
+  padding: 0.3rem 0.25rem;
+  text-align: right;
+  border-top: 1px solid var(--border);
+  font-variant-numeric: tabular-nums;
+}
+
+.pest-mix-progress-table thead th {
+  border-top: none;
+  font-size: 0.7rem;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.pest-mix-progress-table tbody th {
+  text-align: left;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.pest-mix-progress-note {
+  margin: 0.45rem 0 0;
+  font-size: 0.74rem;
+  color: var(--text-muted);
+  line-height: 1.35;
+}
+
+.pest-mix-extra-tag,
+.pest-mix-pending-tag {
+  display: inline-block;
+  font-size: 0.66rem;
+  font-weight: 700;
+  padding: 0.12rem 0.45rem;
+  border-radius: 999px;
+  margin-left: 0.25rem;
+}
+
+.pest-mix-extra-tag {
+  background: #fdecc8;
+  color: #8a4b0a;
+}
+
+.pest-mix-pending-tag {
+  background: var(--surface-soft);
+  color: var(--text-muted);
+  border: 1px solid var(--border);
+}
+
+.pest-mix-actions {
+  display: grid;
+  gap: 0.4rem;
+}
+
+.pest-mix-actions .secondary {
+  flex: 1;
+  font-size: 0.82em;
+}
+
+.pest-mix-form {
+  margin-top: 0.6rem;
+}
+
+.pest-mix-history {
+  margin: 0.4rem 0 0;
+  padding-left: 1.1rem;
+  font-size: 0.74rem;
+  color: var(--text-muted);
+}
+
+.pest-mix-history li + li {
+  margin-top: 0.15rem;
+}
+
+.pest-plan-vs-actual {
+  margin-top: 0.75rem;
+  border: 1px solid var(--brand);
+  border-radius: 12px;
+  background: var(--surface);
+  padding: 0.75rem 0.9rem;
+}
+
+.pest-plan-vs-actual h3 {
+  margin: 0 0 0.2rem;
+}
+
+.pest-plan-vs-actual-line {
+  border-top: 1px solid var(--border);
+  padding-top: 0.5rem;
+  margin-top: 0.5rem;
+}
+
+.pest-plan-vs-actual-name {
+  margin: 0 0 0.3rem;
+  font-weight: 700;
+}
+
+.pest-plan-vs-actual-line dl {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 0.3rem;
+  margin: 0;
+}
+
+.pest-plan-vs-actual-line dt {
+  font-size: 0.68rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+}
+
+.pest-plan-vs-actual-line dd {
+  margin: 0;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.pest-plan-vs-actual-diff {
+  margin: 0.35rem 0 0;
+  font-size: 0.85rem;
+  font-weight: 700;
+  color: var(--brand);
+}
+
+.pest-plan-vs-actual-diff.is-over {
+  color: #b45309;
+}
+
+.pest-plan-vs-actual-diff.is-under {
+  color: #b42318;
+}
+
+.pest-plan-vs-actual-sub {
+  margin: 0.1rem 0 0;
+  font-size: 0.74rem;
+  color: var(--text-muted);
+}
+
+.pest-mix-form label {
+  min-width: 0;
+}
+
+.pest-mix-form input {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+.pest-mix-estimate-tag {
+  display: inline-block;
+  font-size: 0.66rem;
+  font-weight: 700;
+  padding: 0.12rem 0.45rem;
+  border-radius: 999px;
+  margin-left: 0.25rem;
+  background: #e8e4fb;
+  color: #4b3a9a;
+}
+
+/* Finish job / Save record. Sticky above the fixed .mobile-bottom-nav
+   (44px link + 2 × 0.65rem padding + border), so on a long row list it is
+   visible from any row without scrolling to the end. */
+.pest-finish-card {
+  position: sticky;
+  bottom: calc(44px + 1.3rem + 1px + env(safe-area-inset-bottom, 0px) + 0.5rem);
+  z-index: 4;
+  margin-top: 1rem;
+  padding: 0.8rem 0.9rem;
+  background: var(--surface);
+  border: 2px solid var(--brand);
+  border-radius: 12px;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.14);
+}
+
+.pest-finish-card .pest-section-form {
+  margin: 0;
+  border: none;
+  padding: 0;
+  background: transparent;
+}
+
+/* Scoped under the card so .mobile-page p doesn't grey them out. */
+.pest-finish-card .pest-finish-card-title {
+  margin: 0;
+  font-weight: 700;
+  color: var(--brand);
+}
+
+.pest-finish-card .pest-finish-card-hint {
+  margin: 0.2rem 0 0;
+  font-size: 0.82em;
+  color: var(--text-muted);
+}
+
+.pest-finish-button {
+  width: 100%;
+  margin-top: 0.6rem;
+}
+
+.pest-finish-card .pest-finish-error,
+.mobile-page .pest-finish-error {
+  margin: 0.55rem 0 0;
+  font-size: 0.88em;
+  font-weight: 600;
+  color: #b42318;
+}
+
+.pest-mix-unknown {
+  color: #b45309;
+}
+
+.pest-plan-vs-actual-diff.is-unknown {
+  color: #b45309;
+  font-weight: 600;
+}
+
+.pest-leftover-input {
+  display: grid;
+  gap: 0.3rem;
+}
+
+.pest-leftover-input input[type="number"] {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+label.pest-leftover-unknown {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.85rem;
+}
+
+label.pest-leftover-unknown input {
+  width: auto;
 }

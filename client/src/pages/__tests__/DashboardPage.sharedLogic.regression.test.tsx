@@ -9,12 +9,12 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 // against the code before any logic moved into shared modules, and required
 // to pass unchanged afterwards. Fixtures deliberately include the inputs the
 // calculations filter, coerce or tie-break on.
-const state = vi.hoisted(() => ({ groups: null as unknown, projection: null as unknown }));
+const state = vi.hoisted(() => ({ groups: null as unknown, projection: null as unknown, paths: [] as string[] }));
 vi.mock("../../lib/api", () => ({
   getBackendHealth: () => Promise.resolve({ success: true }),
   getForecastingStatus: () => Promise.resolve({ success: true }),
   getOrganizationId: () => Promise.resolve("org-1"),
-  apiFetch: (path: string) => Promise.resolve({ ok: true, status: 200, json: async () => route(path) })
+  apiFetch: (path: string) => (state.paths.push(path), Promise.resolve({ ok: true, status: 200, json: async () => route(path) }))
 }));
 vi.mock("../../hooks/usePermissions", () => ({
   usePermissions: () => ({ loading: false, isOwnerOrAdmin: true, can: () => true, canAny: () => false })
@@ -132,6 +132,7 @@ beforeEach(() => {
   chartData.length = 0;
   state.groups = null;
   state.projection = null;
+  state.paths = [];
 });
 afterEach(() => vi.clearAllMocks());
 
@@ -268,8 +269,8 @@ describe("desktop Yield by Color — pinned values", () => {
   });
 });
 
-describe("desktop Daily Yield Projection placement", () => {
-  it("renders after all other dashboard cards and preserves the projection details and samples link", async () => {
+describe("Daily Yield Projection moved off the Dashboard", () => {
+  it("no longer renders the projection card or requests the projection, even when one exists", async () => {
     state.projection = {
       hasProjection: true,
       sessionYear: 2026,
@@ -295,19 +296,9 @@ describe("desktop Daily Yield Projection placement", () => {
 
     await renderDashboard();
 
-    const projectionCard = card("Daily Yield Projection");
-    const allDashboardCards = Array.from(document.querySelectorAll(".coming-soon-card"));
-    expect(allDashboardCards.at(-1)).toBe(projectionCard);
-    expect(projectionCard).toHaveTextContent("Week 38, 2026");
-    expect(projectionCard).toHaveTextContent("Not recorded/actual yield.");
-    expect(projectionCard).toHaveTextContent("Ruby Crown");
-    expect(projectionCard).toHaveTextContent("1,240 kg");
-    expect(projectionCard).toHaveTextContent("82 cases");
-    expect(projectionCard).toHaveTextContent("14 sampled rows");
-    expect(projectionCard).toHaveTextContent("Projection Ready");
-    expect(within(projectionCard).getByRole("link", { name: /View Samples/ })).toHaveAttribute(
-      "href",
-      "/yield/daily-yield-samples"
-    );
+    expect(screen.queryByRole("heading", { name: "Daily Yield Projection" })).toBeNull();
+    expect(screen.queryByText(/View Samples/)).toBeNull();
+    expect(document.querySelector(".dashboard-daily-yield-projection-card")).toBeNull();
+    expect(state.paths.some((path) => path.includes("daily-yield"))).toBe(false);
   });
 });

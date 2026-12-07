@@ -4,7 +4,7 @@ import { downloadBlobFile } from "../../lib/downloadFile";
 import { compressRows } from "../../lib/plants/plantingCards";
 
 // Setup → Map: each row's real width and length (meters), the source of truth
-// for every area figure (preview, migration 0157). The baseline is copied
+// for every area figure (preview, migration 0163). The baseline is copied
 // exactly from Greenhouse Setup; the map drawing's sizes are only for drawing,
 // and moving a row on the map changes only where it's drawn. A resize applies
 // from a date and a new row exists from a date, so earlier dates keep the size
@@ -209,7 +209,7 @@ export function RowMeasurementsPanel({ selectedOnMap }: { selectedOnMap?: Set<st
       {notice ? <p className="form-success" role="status">{notice}</p> : null}
       {error ? <p className="form-error" role="alert">{error}</p> : null}
 
-      {!data.available ? <p className="crop-plan-flag">Row measurements aren't set up yet (migration 0157).</p> : null}
+      {!data.available ? <p className="crop-plan-flag">Row measurements aren't set up yet (migration 0163).</p> : null}
 
       {data.available && !data.copied ? (
         <div className="gh-measure-copy">

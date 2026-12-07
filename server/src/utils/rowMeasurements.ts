@@ -1,10 +1,10 @@
-// Dated row measurements (migration 0157, preview): each greenhouse row's real
+// Dated row measurements (migration 0163, preview): each greenhouse row's real
 // width and length in meters, as versions that apply from a date. Setup → Map
 // edits them; every area figure reads the version in effect on its own date,
 // so resizing or adding rows for a future season never changes a past or
 // current figure.
 //
-// Where 0157 isn't applied the table doesn't exist; callers get null and keep
+// Where 0163 isn't applied the table doesn't exist; callers get null and keep
 // using today's Greenhouse Setup values (rowAreaM2 in varietyAreaFootprints).
 import { supabase } from "../config/supabase";
 
@@ -23,7 +23,7 @@ const num = (v: unknown) => (v === null || v === undefined || v === "" ? null : 
 const isoDate = (v: unknown): string | null =>
   typeof v === "string" ? v.slice(0, 10) : v instanceof Date && !Number.isNaN(v.getTime()) ? v.toISOString().slice(0, 10) : null;
 
-/** Every measurement version of the organization by row, oldest first; null when 0157 isn't applied. */
+/** Every measurement version of the organization by row, oldest first; null when 0163 isn't applied. */
 export async function loadRowMeasurements(organizationId: string): Promise<Map<string, MeasurementVersion[]> | null> {
   const all: MeasurementVersion[] = [];
   for (let from = 0; ; from += PAGE) {

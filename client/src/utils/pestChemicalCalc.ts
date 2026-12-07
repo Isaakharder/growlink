@@ -1,25 +1,87 @@
 // Chemical-rate and mixing math shared by every spray/drench method
 // (Wanjet, Bogaerts Qii-Jet, valve drench). Method-specific concerns
 // (travel speed, nozzle flow calibration, robot setup) do not belong here —
-// this module only knows about product rate, area, and batch/tank division.
+// this module only knows about product rate, area, planned water volume
+// (for concentration rates), and batch/tank division.
 
-export type RateUnit =
+export type AreaRateUnit =
   | "ml_per_acre" | "L_per_acre" | "ml_per_hectare" | "L_per_hectare"
   | "g_per_acre"  | "kg_per_acre" | "g_per_hectare"  | "kg_per_hectare";
 
-export const LIQUID_RATE_OPTIONS: { value: RateUnit; label: string }[] = [
+// Concentration rates for liquid spray products. They depend on the spray
+// job's planned volume, not on area:
+//   ml_per_1000_L_water / L_per_1000_L_water — product per 1,000 L of the
+//     planned WATER volume;
+//   percent_v_v — product volume as a % of the FINAL mixed volume (water +
+//     product).
+// The planner's spray volume and tank/batch volumes are planned water (they
+// become each mix's planned_water_l in Pest Log), so for % v/v the final mix
+// is that water plus the product added to it.
+// None of these start with "g_"/"kg_": the server, the 0158 mix functions
+// and Pest Log all read a unit that doesn't as a liquid (ml).
+export type ConcentrationRateUnit = "ml_per_1000_L_water" | "L_per_1000_L_water" | "percent_v_v";
+
+export type RateUnit = AreaRateUnit | ConcentrationRateUnit;
+
+/** What a rate is applied to: the target area, the planned water, or the final mixed volume. */
+export type RateBasis = "area" | "water" | "final_mix";
+
+export type RateOption = { value: RateUnit; label: string; disabled?: boolean };
+
+export const LIQUID_RATE_OPTIONS: RateOption[] = [
   { value: "ml_per_acre", label: "ml / acre" },
   { value: "L_per_acre", label: "L / acre" },
   { value: "ml_per_hectare", label: "ml / hectare" },
   { value: "L_per_hectare", label: "L / hectare" }
 ];
 
-export const DRY_RATE_OPTIONS: { value: RateUnit; label: string }[] = [
+export const CONCENTRATION_RATE_OPTIONS: RateOption[] = [
+  { value: "ml_per_1000_L_water", label: "mL / 1,000 L water" },
+  { value: "L_per_1000_L_water", label: "L / 1,000 L water" },
+  { value: "percent_v_v", label: "% v/v (of final spray volume)" }
+];
+
+export const DRY_RATE_OPTIONS: RateOption[] = [
   { value: "g_per_acre", label: "g / acre" },
   { value: "kg_per_acre", label: "kg / acre" },
   { value: "g_per_hectare", label: "g / hectare" },
   { value: "kg_per_hectare", label: "kg / hectare" }
 ];
+
+/** Every rate unit's label, for showing a saved job's rate. */
+export const RATE_UNIT_LABELS: Record<string, string> = Object.fromEntries(
+  [...LIQUID_RATE_OPTIONS, ...CONCENTRATION_RATE_OPTIONS, ...DRY_RATE_OPTIONS].map((o) => [o.value, o.label])
+);
+
+export function isConcentrationRateUnit(unit: string): unit is ConcentrationRateUnit {
+  return unit === "ml_per_1000_L_water" || unit === "L_per_1000_L_water" || unit === "percent_v_v";
+}
+
+export function rateBasisFor(unit: string): RateBasis {
+  if (unit === "percent_v_v") return "final_mix";
+  return isConcentrationRateUnit(unit) ? "water" : "area";
+}
+
+/**
+ * Product (ml) per litre of planned water for a concentration rate; null
+ * when the rate isn't a usable number (or a % rate isn't below 100).
+ *   mL / 1,000 L water: rate / 1000 ml per L
+ *   L / 1,000 L water:  rate ml per L (1 L per 1,000 L = 1 ml per L)
+ *   % v/v:              product = p × final, final = water + product, so
+ *                       product = water × p / (1 − p)
+ */
+export function productMlPerLiterWater(rate: number, unit: ConcentrationRateUnit): number | null {
+  if (!Number.isFinite(rate) || rate <= 0) return null;
+  switch (unit) {
+    case "ml_per_1000_L_water": return rate / 1000;
+    case "L_per_1000_L_water":  return rate;
+    case "percent_v_v": {
+      if (rate >= 100) return null;
+      const p = rate / 100;
+      return (1000 * p) / (1 - p);
+    }
+  }
+}
 
 export const M2_TO_FT2 = 10.7639;
 export const M2_TO_HECTARES = 1 / 10000;
@@ -78,8 +140,9 @@ export function isDryRateUnit(rateUnit: RateUnit): boolean {
 
 // Base-unit product amount needed for m2 at the given rate (ml for liquids,
 // g for dry product). Never crosses mass <-> volume — the unit determines
-// which base unit comes out.
-export function computeChemicalMl(m2: number, rate: number, rateUnit: RateUnit): number {
+// which base unit comes out. Area rates only: a concentration rate has no
+// per-area amount (see productMlPerLiterWater).
+export function computeChemicalMl(m2: number, rate: number, rateUnit: AreaRateUnit): number {
   const acres = m2 * M2_TO_ACRES;
   const ha = m2 * M2_TO_HECTARES;
   switch (rateUnit) {
@@ -113,6 +176,7 @@ export function computeChemicalNeeded(
 ): ChemicalNeededResult | null {
   if (!Number.isFinite(rate) || rate <= 0) return null;
   if (!Number.isFinite(m2) || m2 <= 0) return null;
+  if (isConcentrationRateUnit(rateUnit)) return null;
 
   const ml = computeChemicalMl(m2, rate, rateUnit);
   const isDry = isDryRateUnit(rateUnit);
@@ -123,6 +187,35 @@ export function computeChemicalNeeded(
     : `${roundTo(ha, 4)} ha`;
 
   return { ml, L: ml / 1000, areaLabel, isDry, unit: isDry ? "g" : "ml", unitLarge: isDry ? "kg" : "L" };
+}
+
+export type ConcentrationProductResult = ChemicalNeededResult & {
+  basis: Exclude<RateBasis, "area">;
+  mlPerLiterWater: number;
+  totalWaterL: number;
+  /** Water plus the product added to it. */
+  totalFinalMixL: number;
+};
+
+// PRODUCT FROM A CONCENTRATION RATE — "how much product goes into the
+// planned water." Null until the planned water volume (and the rate) is a
+// usable number, so no amount is shown before the volume is known.
+export function computeChemicalNeededForWater(
+  totalWaterL: number | null | undefined,
+  rate: number,
+  rateUnit: ConcentrationRateUnit
+): ConcentrationProductResult | null {
+  if (totalWaterL == null || !Number.isFinite(totalWaterL) || totalWaterL <= 0) return null;
+  const mlPerLiterWater = productMlPerLiterWater(rate, rateUnit);
+  if (mlPerLiterWater == null) return null;
+  const ml = mlPerLiterWater * totalWaterL;
+  const totalFinalMixL = totalWaterL + ml / 1000;
+  const basis = rateUnit === "percent_v_v" ? "final_mix" : "water";
+  const areaLabel =
+    basis === "final_mix"
+      ? `${roundTo(totalFinalMixL, 1)} L final spray volume (${roundTo(totalWaterL, 1)} L water + product)`
+      : `${roundTo(totalWaterL, 1)} L water`;
+  return { ml, L: ml / 1000, areaLabel, isDry: false, unit: "ml", unitLarge: "L", basis, mlPerLiterWater, totalWaterL, totalFinalMixL };
 }
 
 // SPRAY VOLUME — "how much total spray solution/water is required."

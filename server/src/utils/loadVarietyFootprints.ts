@@ -2,12 +2,12 @@
 // behind Yield Analytics' farm-wide kg/m² and CropLink v2's physicalAreaM2 —
 // in one place, so the two reports can't drift apart.
 //
-// Row sizes: where Setup → Map measurements exist (migration 0157) each row
+// Row sizes: where Setup → Map measurements exist (migration 0163) each row
 // carries its dated sizes, and a report for a packing week uses the size in
 // effect on that week's Monday (footprintRowAreaOn + isoWeekMondayUtc). A
 // resize or new rows for a future season therefore never change a past
 // week, and they take effect on their own date without anything having to
-// rewrite greenhouse_rows. Before 0157, rows keep Greenhouse Setup's size.
+// rewrite greenhouse_rows. Before 0163, rows keep Greenhouse Setup's size.
 import { supabase } from "../config/supabase";
 import { DEFAULT_ORG_TIMEZONE } from "../config/orgTimezone";
 import { todayInOrgTimezone } from "../routes/foodSafety/services/checklistPeriod";

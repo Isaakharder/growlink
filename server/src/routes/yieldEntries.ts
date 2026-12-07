@@ -1204,7 +1204,7 @@ async function updatePieceEntry(
 // variety_area_links arrives with migration 0138; until it is applied,
 // footprints come from row assignments alone and linksAvailable tells the
 // page why a legacy variety shows as unlinked. With Setup → Map measurements
-// (0157) each row also carries its dated sizes, and the page puts each
+// (0163) each row also carries its dated sizes, and the page puts each
 // packing week over the sizes in effect on that week's Monday.
 yieldEntriesRouter.get("/yield-analytics/area-footprints", canYieldView, async (req, res) => {
   try {

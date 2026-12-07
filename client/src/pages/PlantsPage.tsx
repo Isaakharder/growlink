@@ -8,7 +8,7 @@ import { PlantingEditor, type EditorResult } from "../components/plants/Planting
 import type { GreenhouseMapResponse } from "../lib/greenhouseMap/types";
 import { buildBoard, compressRows, type DatedPlantingsData, type Measure, type PlantingCard, type PlantingStatus, type RowRef } from "../lib/plants/plantingCards";
 
-// Crop Planner → Plants (PREVIEW of the dated planting model, 0156): cards in
+// Crop Planner → Plants (PREVIEW of the dated planting model, 0162): cards in
 // Active, Upcoming and Past, each a variety on its own rows from its planting
 // date to its optional pull-out date. Add planting → choose variety → set
 // dates → Link rows → Save rows (this planting only). Edit planting changes one

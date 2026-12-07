@@ -162,7 +162,7 @@ test("uses the Greenhouse Setup view permission", async () => {
   assert.equal((await get(YIELD_EDITOR)).status, 403);
 });
 
-test("rollout safety: with the server live before 0156/0157 are applied, the new endpoints say so instead of failing", async () => {
+test("rollout safety: with the server live before 0162/0163 are applied, the new endpoints say so instead of failing", async () => {
   const headers = { "content-type": "application/json", "x-test-user": OWNER, "x-test-org": ORG };
   const dated = await fetch(`${baseUrl}/api/crop-planner/dated-plantings`, { headers });
   assert.equal(dated.status, 409);

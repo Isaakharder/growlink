@@ -343,9 +343,16 @@ describe("moving between pages", () => {
     again.resolve({ status: 200, body: FIXTURES["/api/irrigation-setup"] });
   });
 
-  it("leaves Yield, Cases and CSV Imports as placeholders", async () => {
+  it("opens the real Yield and CSV Imports pages, keeps Yield by Color separate, and leaves Cases as a placeholder", async () => {
     const { user } = renderAt("/workspace/overview");
-    for (const label of ["Yield", "Cases", "CSV Imports"]) {
+    await user.click(screen.getByRole("link", { name: "Yield", exact: true }));
+    expect(await screen.findByRole("region", { name: "Yield" })).toBeInTheDocument();
+    expect(screen.queryByText("Coming soon to the compact workspace.")).toBeNull();
+    await user.click(screen.getByRole("link", { name: "Yield by Color", exact: true }));
+    expect(await screen.findByRole("region", { name: "Yield by Color" })).toBeInTheDocument();
+    await user.click(screen.getByRole("link", { name: "CSV Imports", exact: true }));
+    expect(await screen.findByRole("region", { name: "CSV Imports" })).toBeInTheDocument();
+    for (const label of ["Cases"]) {
       await user.click(screen.getByRole("link", { name: label, exact: true }));
       expect(await screen.findByText("Coming soon to the compact workspace.")).toBeInTheDocument();
     }

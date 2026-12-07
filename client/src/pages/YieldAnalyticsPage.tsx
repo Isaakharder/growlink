@@ -19,115 +19,36 @@ import { ModalOverlay } from "../components/ModalOverlay";
 import { ExpandChartButton, FullscreenChartOverlay, useFullscreenChart } from "../components/charts/FullscreenChart";
 import { formatWeekAxisTick } from "../components/charts/weekAxis";
 import { computeFarmKgPerM2, type AreaFootprints } from "../lib/yieldAnalytics/farmKgPerM2";
-
-type YieldSize = {
-  id: string;
-  name: string;
-  sort_order: number;
-  /** The crop the size belongs to (migration 0152); absent from a server before it, where every size is Bell Peppers. */
-  product_code?: string;
-};
-
-type AnalyticsRow = {
-  variety_id: string;
-  variety_name: string;
-  entries_count: number;
-  total_kg: number;
-  waste_pct: number;
-  avg_fruit_weight_g: number | null;
-  kg_per_m2: number | null;
-  size_pct: Record<string, number>;
-  /** The share recorded without a size, for a crop whose sizes are optional. */
-  unsized_pct?: number;
-};
-
-type WasteImport = {
-  id: string;
-  variety_id: string | null;
-  year: number;
-  week: number;
-  waste_kg: number;
-};
-
-/** An enabled product (crop) and what its yield records carry. */
-type CropOption = {
-  code: string;
-  name: string;
-  tracksColour: boolean;
-  tracksSizes: boolean;
-  status: "active" | "inactive";
-  defaultUnitCode?: string;
-};
-
-type AnalyticsSummary = {
-  sizes: YieldSize[];
-  rows: AnalyticsRow[];
-  products?: CropOption[];
-};
-
-type YieldEntry = {
-  id: string;
-  variety_id: string;
-  variety_name: string;
-  year: number;
-  week: number;
-  kg_per_m2: number;
-  total_kg: number;
-  average_fruit_weight_g: number | null;
-  size_kg?: Record<string, number>;
-  /** The variety's product; absent from a server that predates products. */
-  product_code?: string | null;
-  /** "pcs" for a piece count (migration 0151): its kg fields are null and never counted as kg. */
-  unit_code?: "kg" | "pcs";
-  total_pieces?: number;
-  /** Pieces per size of the crop's own sizes (migration 0152). */
-  size_pieces?: Record<string, number>;
-  pieces_per_m2?: number | null;
-};
-
-/** One variety's piece counts for the selected period. */
-type PieceRow = {
-  variety_id: string;
-  variety_name: string;
-  entries_count: number;
-  total_pieces: number;
-  pieces_per_m2: number | null;
-  /** Pieces per size, summed over the period. */
-  size_pieces_sum: Record<string, number>;
-};
+import {
+  analyzeYieldAnalytics,
+  buildReconciliationRows,
+  createWeekOptions,
+  formatAreaFigure,
+  formatAvgFruitWeight,
+  formatKgFigure,
+  formatKgPerM2,
+  formatWastePct,
+  formatWholePercent,
+  getCurrentWeek,
+  getWeekFilterLabel,
+  parseVarietyMeta,
+  roundTo,
+  shippedRangeFor,
+  type AnalyticsRow,
+  type AnalyticsSummary,
+  type ChartPoint,
+  type PieceRow,
+  type VarietyMeta,
+  type WasteImport,
+  type WeekFilterMode,
+  type YieldEntry
+} from "../lib/yieldAnalytics/varietyAnalytics";
 
 /** The Variety Summary as the screen, the preview, the CSV and the PDF all show it. */
 type SummaryCell = string | number;
 type SummaryTableRow = { key: string; cells: SummaryCell[] };
 type SummaryTarget = "screen" | "pdf" | "csv";
 
-type ChartPoint = {
-  label: string;
-  sortKey: number;
-  [varietyId: string]: number | string;
-};
-
-type VarietyColor = "red" | "orange" | "yellow" | "green";
-
-type VarietyMeta = {
-  id: string;
-  name: string;
-  area_m2: number;
-  color: VarietyColor | null;
-  case_kg: number;
-};
-
-type ReconciliationRow = {
-  color: VarietyColor;
-  harvestedKg: number;
-  /** Single-colour shipping cases (mixed packs are counted once, separately). */
-  shippedCases: number;
-  /** From the shipped-yield calculation: measured cases only. */
-  shippedKg: number;
-  remainingKg: number;
-};
-
-type WeekFilterMode = "full-year" | "single-week" | "week-range";
 type ExportPreviewType = "pdf" | "csv";
 
 const LINE_COLORS = [
@@ -278,112 +199,6 @@ function TrendChart({
   );
 }
 
-const COLOR_ORDER: VarietyColor[] = ["red", "orange", "yellow", "green"];
-
-function roundTo(value: number, decimals: number) {
-  const factor = 10 ** decimals;
-  return Math.round(value * factor) / factor;
-}
-
-function formatWholePercent(value: number) {
-  return `${Math.round(value || 0)}%`;
-}
-
-function formatKgPerM2(value: number | null) {
-  if (value === null || !Number.isFinite(Number(value))) {
-    return "-";
-  }
-
-  return Number(value).toFixed(1);
-}
-
-/** Numerator / denominator shown under the farm kg/m2 — grouped, with the precision the figures carry. */
-function formatKgFigure(value: number) {
-  return value.toLocaleString(undefined, { maximumFractionDigits: 2 });
-}
-
-function formatAreaFigure(value: number) {
-  return value.toLocaleString(undefined, { maximumFractionDigits: 1 });
-}
-
-function formatWastePct(value: number) {
-  return `${value.toFixed(1)}%`;
-}
-
-function formatAvgFruitWeight(value: number | null) {
-  if (value === null || !Number.isFinite(Number(value))) {
-    return "-";
-  }
-
-  return String(Math.round(Number(value)));
-}
-
-function normalizeColor(value: unknown): VarietyColor | null {
-  const color = typeof value === "string" ? value.trim().toLowerCase() : "";
-  if (color === "red" || color === "orange" || color === "yellow" || color === "green") {
-    return color;
-  }
-
-  return null;
-}
-
-function getWeekStartSunday(year: number, week: number) {
-  const jan1 = new Date(year, 0, 1);
-  const start = new Date(jan1);
-  start.setDate(jan1.getDate() - jan1.getDay() + (week - 1) * 7);
-  return start;
-}
-
-function formatMonthDay(date: Date) {
-  return date.toLocaleDateString(undefined, {
-    month: "short",
-    day: "2-digit"
-  });
-}
-
-function createWeekOptions(year: number) {
-  const options: Array<{ value: number; label: string }> = [];
-
-  for (let week = 1; week <= 53; week += 1) {
-    const start = getWeekStartSunday(year, week);
-    const end = new Date(start);
-    end.setDate(start.getDate() + 6);
-
-    options.push({
-      value: week,
-      label: `Week ${week} - ${formatMonthDay(start)} to ${formatMonthDay(end)}`
-    });
-  }
-
-  return options;
-}
-
-function getCurrentWeek(year: number) {
-  const now = new Date();
-  const jan1 = new Date(year, 0, 1);
-  const weekOneStart = new Date(jan1);
-  weekOneStart.setDate(jan1.getDate() - jan1.getDay());
-
-  const diffMs = now.getTime() - weekOneStart.getTime();
-  const week = Math.floor(diffMs / (7 * 24 * 60 * 60 * 1000)) + 1;
-
-  return Math.min(Math.max(week, 1), 53);
-}
-
-function getWeekFilterLabel(mode: WeekFilterMode, singleWeek: number, fromWeek: number, toWeek: number) {
-  if (mode === "single-week") {
-    return `Week ${singleWeek}`;
-  }
-
-  if (mode === "week-range") {
-    const start = Math.min(fromWeek, toWeek);
-    const end = Math.max(fromWeek, toWeek);
-    return `Weeks ${start}-${end}`;
-  }
-
-  return "Full Year";
-}
-
 // cropSlug is set only when the organization grows more than one crop, so a
 // single-crop organization's file names are unchanged.
 function getExportFileBaseName(year: number, mode: WeekFilterMode, singleWeek: number, fromWeek: number, toWeek: number, cropSlug: string | null = null) {
@@ -406,11 +221,6 @@ function cropSlugFor(name: string) {
   return name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
 }
 
-/** Bell Peppers when the organization grows them, else its first crop. */
-function defaultCropCode(crops: CropOption[]) {
-  return crops.find((crop) => crop.code === "bell_pepper")?.code ?? crops[0]?.code ?? null;
-}
-
 function toCsvCell(value: string | number) {
   const stringValue = String(value ?? "");
   if (/[",\n]/.test(stringValue)) {
@@ -420,123 +230,6 @@ function toCsvCell(value: string | number) {
   return stringValue;
 }
 
-
-function buildChartData(
-  entries: YieldEntry[],
-  valueOf: (entry: YieldEntry) => number | null | undefined = (entry) => entry.kg_per_m2
-): { points: ChartPoint[]; varietyIds: string[] } {
-  const labelMap = new Map<string, ChartPoint>();
-  const varietyIdSet = new Set<string>();
-
-  for (const entry of entries) {
-    const label = `W${entry.week} ${entry.year}`;
-    const sortKey = entry.year * 100 + entry.week;
-
-    if (!labelMap.has(label)) {
-      labelMap.set(label, { label, sortKey });
-    }
-
-    const point = labelMap.get(label)!;
-    const value = valueOf(entry);
-    if (value === null || value === undefined || !Number.isFinite(Number(value))) continue;
-    point[entry.variety_id] = roundTo(Number(value), 3);
-    varietyIdSet.add(entry.variety_id);
-  }
-
-  const points = Array.from(labelMap.values()).sort((a, b) => a.sortKey - b.sortKey);
-  const varietyIds = Array.from(varietyIdSet);
-
-  return { points, varietyIds };
-}
-
-function buildAverageFruitWeightChartData(
-  entries: YieldEntry[]
-): { points: ChartPoint[]; varietyIds: string[] } {
-  type VarietyWeightAggregate = {
-    weightedFruitWeightSum: number;
-    weightedKgTotal: number;
-    simpleFruitWeightSum: number;
-    simpleCount: number;
-  };
-
-  type WeekAggregate = {
-    label: string;
-    sortKey: number;
-    byVariety: Map<string, VarietyWeightAggregate>;
-  };
-
-  const byWeek = new Map<string, WeekAggregate>();
-
-  for (const entry of entries) {
-    const fruitWeight = Number(entry.average_fruit_weight_g);
-    if (!Number.isFinite(fruitWeight)) {
-      continue;
-    }
-
-    const weekKey = `${entry.year}-${entry.week}`;
-    const label = `W${entry.week} ${entry.year}`;
-    const sortKey = entry.year * 100 + entry.week;
-
-    if (!byWeek.has(weekKey)) {
-      byWeek.set(weekKey, {
-        label,
-        sortKey,
-        byVariety: new Map<string, VarietyWeightAggregate>()
-      });
-    }
-
-    const weekAggregate = byWeek.get(weekKey)!;
-    if (!weekAggregate.byVariety.has(entry.variety_id)) {
-      weekAggregate.byVariety.set(entry.variety_id, {
-        weightedFruitWeightSum: 0,
-        weightedKgTotal: 0,
-        simpleFruitWeightSum: 0,
-        simpleCount: 0
-      });
-    }
-
-    const varietyAggregate = weekAggregate.byVariety.get(entry.variety_id)!;
-    const totalKg = Number(entry.total_kg);
-
-    if (Number.isFinite(totalKg) && totalKg > 0) {
-      varietyAggregate.weightedFruitWeightSum += fruitWeight * totalKg;
-      varietyAggregate.weightedKgTotal += totalKg;
-    }
-
-    varietyAggregate.simpleFruitWeightSum += fruitWeight;
-    varietyAggregate.simpleCount += 1;
-  }
-
-  const varietyIdSet = new Set<string>();
-  const points = Array.from(byWeek.values())
-    .sort((a, b) => a.sortKey - b.sortKey)
-    .map((weekAggregate) => {
-      const point: ChartPoint = {
-        label: weekAggregate.label,
-        sortKey: weekAggregate.sortKey
-      };
-
-      for (const [varietyId, aggregate] of weekAggregate.byVariety.entries()) {
-        const value = aggregate.weightedKgTotal > 0
-          ? aggregate.weightedFruitWeightSum / aggregate.weightedKgTotal
-          : aggregate.simpleCount > 0
-            ? aggregate.simpleFruitWeightSum / aggregate.simpleCount
-            : null;
-
-        if (value !== null && Number.isFinite(value)) {
-          point[varietyId] = roundTo(value, 3);
-          varietyIdSet.add(varietyId);
-        }
-      }
-
-      return point;
-    });
-
-  return {
-    points,
-    varietyIds: Array.from(varietyIdSet)
-  };
-}
 
 export function YieldAnalyticsPage() {
   const currentYear = new Date().getFullYear();
@@ -594,32 +287,9 @@ export function YieldAnalyticsPage() {
 
         let varietiesData: VarietyMeta[] = [];
         if (varietiesRes.ok) {
-          const rawVarieties = (await varietiesRes.json()) as Array<{
-            id: string;
-            name: string;
-            area_m2: number;
-            color: unknown;
-            case_kg: number;
-          }>;
-          varietiesData = rawVarieties
-            .map((item) => {
-              const color = normalizeColor(item.color);
-              const caseKg = Number(item.case_kg);
-              const areaM2 = Number(item.area_m2);
-
-              if (!Number.isFinite(caseKg) || !Number.isFinite(areaM2)) {
-                return null;
-              }
-
-              return {
-                id: item.id,
-                name: item.name,
-                area_m2: areaM2,
-                color,
-                case_kg: caseKg
-              };
-            })
-            .filter((item): item is VarietyMeta => item !== null);
+          varietiesData = parseVarietyMeta(
+            (await varietiesRes.json()) as Array<{ id: string; name: string; area_m2: number; color: unknown; case_kg: number }>
+          );
         }
 
         let wasteData: WasteImport[] = [];
@@ -658,48 +328,37 @@ export function YieldAnalyticsPage() {
     };
   }, [reloadKey]);
 
-  // Crops: the organization's enabled products. A server or organization
-  // without products information is treated as one crop (no filtering).
-  const crops = useMemo(() => summary?.products ?? [], [summary]);
+  // Every figure on the page — totals, kg/m², waste, size mix, piece
+  // counts, charts, exports — comes from this one shared calculation
+  // (lib/yieldAnalytics/varietyAnalytics.ts), for the selected crop and period.
+  const analytics = useMemo(
+    () =>
+      analyzeYieldAnalytics(
+        { summary, entries, varieties: varietyMeta, wasteImports, areaFootprints },
+        {
+          cropCode: selectedCropCode,
+          filter: { year: selectedYear, mode: weekFilterMode, singleWeek: selectedWeek, fromWeek, toWeek },
+          currentYear
+        }
+      ),
+    [summary, entries, varietyMeta, wasteImports, areaFootprints, selectedCropCode, selectedYear, weekFilterMode, selectedWeek, fromWeek, toWeek, currentYear]
+  );
+  const {
+    crops,
+    cropCode,
+    crop: selectedCrop,
+    cropPieceEntries,
+    filteredEntries,
+    yearOptions,
+    farmKgPerM2,
+    farmPiecesPerM2,
+    varietySummary: filteredVarietySummary,
+    pieceSummary
+  } = analytics;
   const showCropSelector = crops.length > 1;
-  const cropCode = selectedCropCode && crops.some((crop) => crop.code === selectedCropCode)
-    ? selectedCropCode
-    : defaultCropCode(crops);
-  const selectedCrop = crops.find((crop) => crop.code === cropCode) ?? null;
-
-  // Every figure below — totals, kg/m², waste, size mix, charts, exports —
-  // is computed from this one list, so they always agree and one crop's kg
-  // never lands in another's.
-  //
-  // Piece counts are never in this list: they have no kg. They get their
-  // own list, summary rows, KPIs and chart (cropPieceEntries below).
-  const kgEntries = useMemo(() => entries.filter((entry) => entry.unit_code !== "pcs"), [entries]);
-  const pieceEntries = useMemo(() => entries.filter((entry) => entry.unit_code === "pcs"), [entries]);
-
-  const cropEntries = useMemo(() => {
-    if (!cropCode) return kgEntries;
-    return kgEntries.filter((entry) => (entry.product_code ?? "bell_pepper") === cropCode);
-  }, [kgEntries, cropCode]);
-
-  const cropPieceEntries = useMemo(() => {
-    if (!cropCode) return pieceEntries;
-    return pieceEntries.filter((entry) => (entry.product_code ?? "bell_pepper") === cropCode);
-  }, [pieceEntries, cropCode]);
-
-  const { points: pieceChartPoints, varietyIds: pieceVarietyIds } = useMemo(
-    () => buildChartData(cropPieceEntries, (entry) => entry.pieces_per_m2),
-    [cropPieceEntries]
-  );
-
-  const { points: chartPoints, varietyIds } = useMemo(
-    () => buildChartData(cropEntries),
-    [cropEntries]
-  );
-
-  const { points: fruitWeightChartPoints, varietyIds: fruitWeightVarietyIds } = useMemo(
-    () => buildAverageFruitWeightChartData(cropEntries),
-    [cropEntries]
-  );
+  const { points: chartPoints, varietyIds } = analytics.charts.kgm2;
+  const { points: fruitWeightChartPoints, varietyIds: fruitWeightVarietyIds } = analytics.charts.afw;
+  const { points: pieceChartPoints, varietyIds: pieceVarietyIds } = analytics.charts.pcsm2;
 
   const varietyNameById = useMemo(() => {
     const map: Record<string, string> = {};
@@ -720,329 +379,6 @@ export function YieldAnalyticsPage() {
   }, [summary, varietyMeta]);
 
   const weekOptions = useMemo(() => createWeekOptions(selectedYear), [selectedYear]);
-
-  const yearOptions = useMemo(() => {
-    const years = new Set<number>();
-    years.add(currentYear);
-
-    for (const entry of [...cropEntries, ...cropPieceEntries]) {
-      const year = Number(entry.year);
-      if (Number.isInteger(year)) {
-        years.add(year);
-      }
-    }
-
-    return Array.from(years).sort((a, b) => b - a);
-  }, [cropEntries, cropPieceEntries, currentYear]);
-
-  // The selected year and week filter, as one test for kg entries and piece counts alike.
-  const inSelectedPeriod = useMemo(
-    () => (entry: YieldEntry) => {
-      const year = Number(entry.year);
-      const week = Number(entry.week);
-      if (!Number.isInteger(year) || !Number.isInteger(week) || year !== selectedYear) return false;
-      if (weekFilterMode === "single-week") return week === selectedWeek;
-      if (weekFilterMode === "week-range") {
-        return week >= Math.min(fromWeek, toWeek) && week <= Math.max(fromWeek, toWeek);
-      }
-      return true;
-    },
-    [selectedYear, weekFilterMode, selectedWeek, fromWeek, toWeek]
-  );
-
-  const filteredPieceEntries = useMemo(() => cropPieceEntries.filter(inSelectedPeriod), [cropPieceEntries, inSelectedPeriod]);
-
-  const filteredEntries = useMemo(() => {
-    return cropEntries.filter((entry) => {
-      const year = Number(entry.year);
-      const week = Number(entry.week);
-
-      if (!Number.isInteger(year) || !Number.isInteger(week)) {
-        return false;
-      }
-
-      if (year !== selectedYear) {
-        return false;
-      }
-
-      if (weekFilterMode === "single-week") {
-        return week === selectedWeek;
-      }
-
-      if (weekFilterMode === "week-range") {
-        const minWeek = Math.min(fromWeek, toWeek);
-        const maxWeek = Math.max(fromWeek, toWeek);
-        return week >= minWeek && week <= maxWeek;
-      }
-
-      return true;
-    });
-  }, [cropEntries, selectedYear, weekFilterMode, selectedWeek, fromWeek, toWeek]);
-
-  const filteredWasteKgByVarietyId = useMemo(() => {
-    const map = new Map<string, number>();
-
-    for (const row of wasteImports) {
-      if (!row.variety_id) continue;
-
-      const year = Number(row.year);
-      const week = Number(row.week);
-
-      if (!Number.isInteger(year) || !Number.isInteger(week)) continue;
-      if (year !== selectedYear) continue;
-
-      if (weekFilterMode === "single-week" && week !== selectedWeek) continue;
-
-      if (weekFilterMode === "week-range") {
-        const minWeek = Math.min(fromWeek, toWeek);
-        const maxWeek = Math.max(fromWeek, toWeek);
-        if (week < minWeek || week > maxWeek) continue;
-      }
-
-      const wasteKg = Number(row.waste_kg);
-      if (!Number.isFinite(wasteKg) || wasteKg < 0) continue;
-
-      map.set(row.variety_id, (map.get(row.variety_id) ?? 0) + wasteKg);
-    }
-
-    return map;
-  }, [wasteImports, selectedYear, weekFilterMode, selectedWeek, fromWeek, toWeek]);
-
-  const farmKgPerM2 = useMemo(() => computeFarmKgPerM2(filteredEntries, areaFootprints), [filteredEntries, areaFootprints]);
-
-  const filteredVarietySummary = useMemo(() => {
-    if (!summary) {
-      return { sizes: [] as YieldSize[], rows: [] as AnalyticsRow[], averageRow: null as AnalyticsRow | null, showUnsized: false };
-    }
-
-    // The selected crop's own sizes (each crop has its own list). A crop
-    // with no sizes (Cucumbers until it gets some) has no size mix columns.
-    const sizes = (summary.sizes ?? []).filter(
-      (size) => !selectedCrop || (size.product_code ?? "bell_pepper") === selectedCrop.code
-    );
-    // A crop whose sizes are optional can hold kg recorded without a size;
-    // its share gets its own "Not sized" column so the mix adds up to 100%.
-    const showUnsized = !!selectedCrop && !selectedCrop.tracksSizes && sizes.length > 0;
-    const varietiesById = new Map<string, VarietyMeta>();
-    for (const variety of varietyMeta) {
-      varietiesById.set(variety.id, variety);
-    }
-
-    type SummaryAccumulator = {
-      variety_id: string;
-      variety_name: string;
-      entries_count: number;
-      total_kg: number;
-      weighted_fw_sum: number;
-      weighted_fw_kg: number;
-      fruit_count_sum: number;
-      fruit_count_kg: number;
-      area_m2: number;
-      size_kg_sum: Record<string, number>;
-    };
-
-    const byVariety = new Map<string, SummaryAccumulator>();
-
-    for (const entry of filteredEntries) {
-      const varietyId = entry.variety_id;
-      if (!varietyId) {
-        continue;
-      }
-
-      const variety = varietiesById.get(varietyId);
-      const totalKg = Number(entry.total_kg);
-      const avgFruitWeightG = Number(entry.average_fruit_weight_g);
-
-      if (!byVariety.has(varietyId)) {
-        byVariety.set(varietyId, {
-          variety_id: varietyId,
-          variety_name: variety?.name ?? entry.variety_name ?? "-",
-          entries_count: 0,
-          total_kg: 0,
-          weighted_fw_sum: 0,
-          weighted_fw_kg: 0,
-          fruit_count_sum: 0,
-          fruit_count_kg: 0,
-          area_m2: variety?.area_m2 ?? 0,
-          size_kg_sum: {}
-        });
-      }
-
-      const bucket = byVariety.get(varietyId)!;
-      bucket.entries_count += 1;
-
-      if (Number.isFinite(totalKg)) {
-        bucket.total_kg += totalKg;
-      }
-
-      if (Number.isFinite(avgFruitWeightG) && Number.isFinite(totalKg) && totalKg > 0) {
-        bucket.weighted_fw_sum += avgFruitWeightG * totalKg;
-        bucket.weighted_fw_kg += totalKg;
-      }
-
-      // Fruit count derived per entry (kg -> g / AFW g-per-fruit), kept separate from the
-      // arithmetic weighted_fw_sum/kg above since combining mass/count across entries requires
-      // a harmonic-style ratio (total kg / total fruit count), not an average of AFW values.
-      if (Number.isFinite(avgFruitWeightG) && avgFruitWeightG > 0 && Number.isFinite(totalKg) && totalKg > 0) {
-        bucket.fruit_count_sum += (totalKg * 1000) / avgFruitWeightG;
-        bucket.fruit_count_kg += totalKg;
-      }
-
-      const sizeKg = (entry.size_kg ?? {}) as Record<string, number>;
-      for (const [sizeId, kgRaw] of Object.entries(sizeKg)) {
-        const kg = Number(kgRaw);
-        if (!Number.isFinite(kg)) {
-          continue;
-        }
-
-        bucket.size_kg_sum[sizeId] = (bucket.size_kg_sum[sizeId] ?? 0) + kg;
-      }
-    }
-
-    const rows: AnalyticsRow[] = Array.from(byVariety.values())
-      .map((item) => {
-        const sizePct: Record<string, number> = {};
-
-        let sizedKg = 0;
-        for (const size of sizes) {
-          const sizeKg = item.size_kg_sum[size.id] ?? 0;
-          sizedKg += sizeKg;
-          sizePct[size.id] = item.total_kg > 0 ? (sizeKg / item.total_kg) * 100 : 0;
-        }
-
-        const wasteKg = filteredWasteKgByVarietyId.get(item.variety_id) ?? 0;
-        const waste_pct = item.total_kg > 0 ? (wasteKg / item.total_kg) * 100 : 0;
-
-        return {
-          variety_id: item.variety_id,
-          variety_name: item.variety_name,
-          entries_count: item.entries_count,
-          total_kg: item.total_kg,
-          waste_pct,
-          avg_fruit_weight_g:
-            item.weighted_fw_kg > 0 ? item.weighted_fw_sum / item.weighted_fw_kg : null,
-          kg_per_m2: item.area_m2 > 0 ? item.total_kg / item.area_m2 : null,
-          size_pct: sizePct,
-          ...(showUnsized ? { unsized_pct: item.total_kg > 0 ? Math.max(0, ((item.total_kg - sizedKg) / item.total_kg) * 100) : 0 } : {})
-        };
-      })
-      .sort((a, b) => a.variety_name.localeCompare(b.variety_name));
-
-    let averageRow: AnalyticsRow | null = null;
-
-    if (byVariety.size > 0) {
-      let totalEntriesCount = 0;
-      let totalKg = 0;
-      let totalWasteKg = 0;
-      let totalFruitCount = 0;
-      let totalFruitCountKg = 0;
-      const sizeKgTotals: Record<string, number> = {};
-
-      for (const item of byVariety.values()) {
-        totalEntriesCount += item.entries_count;
-        totalKg += item.total_kg;
-        totalWasteKg += filteredWasteKgByVarietyId.get(item.variety_id) ?? 0;
-        totalFruitCount += item.fruit_count_sum;
-        totalFruitCountKg += item.fruit_count_kg;
-
-        for (const [sizeId, kg] of Object.entries(item.size_kg_sum)) {
-          sizeKgTotals[sizeId] = (sizeKgTotals[sizeId] ?? 0) + kg;
-        }
-      }
-
-      // Denominator is the total kg actually classified into a size bucket, not the
-      // variety's overall total_kg (which can include waste/unclassified kg) — otherwise
-      // the size percentages would under-total instead of summing to ~100%.
-      let totalClassifiedSizeKg = 0;
-      for (const size of sizes) {
-        totalClassifiedSizeKg += sizeKgTotals[size.id] ?? 0;
-      }
-
-      // With a "Not sized" column the denominator is all kg, so sizes and
-      // Not sized add up to 100%; Bell Peppers keep the classified-kg mix.
-      const averageDenominator = showUnsized ? totalKg : totalClassifiedSizeKg;
-      const averageSizePct: Record<string, number> = {};
-      for (const size of sizes) {
-        const sizeKg = sizeKgTotals[size.id] ?? 0;
-        averageSizePct[size.id] = averageDenominator > 0 ? (sizeKg / averageDenominator) * 100 : 0;
-      }
-
-      averageRow = {
-        variety_id: "__average__",
-        variety_name: "Average",
-        entries_count: totalEntriesCount,
-        total_kg: totalKg,
-        waste_pct: totalKg > 0 ? (totalWasteKg / totalKg) * 100 : 0,
-        // Combined AFW = total kg / total estimated fruit count (a mass-weighted harmonic
-        // mean), not a simple kg-weighted average of AFW values — those diverge whenever
-        // entries with very different fruit sizes are combined.
-        avg_fruit_weight_g: totalFruitCount > 0 ? (totalFruitCountKg * 1000) / totalFruitCount : null,
-        // Farm-wide: all qualifying kg over unique physical growing area (see farmKgPerM2.ts),
-        // never a sum of variety area_m2, which double-counts renamed or split varieties.
-        kg_per_m2: farmKgPerM2.kgPerM2,
-        size_pct: averageSizePct,
-        ...(showUnsized ? { unsized_pct: totalKg > 0 ? Math.max(0, ((totalKg - totalClassifiedSizeKg) / totalKg) * 100) : 0 } : {})
-      };
-    }
-
-    return { sizes, rows, averageRow, showUnsized };
-  }, [summary, selectedCrop, varietyMeta, filteredEntries, filteredWasteKgByVarietyId, farmKgPerM2]);
-
-  // Piece counts per variety for the period: total pieces, and pieces/m² over
-  // the variety's area (none without one). The total row's pieces/m² is
-  // farm-wide over unique growing area, as kg/m² is.
-  const farmPiecesPerM2 = useMemo(
-    () =>
-      computeFarmKgPerM2(
-        filteredPieceEntries.map((entry) => ({ variety_id: entry.variety_id, total_kg: Number(entry.total_pieces ?? 0), year: Number(entry.year), week: Number(entry.week) })),
-        areaFootprints
-      ),
-    [filteredPieceEntries, areaFootprints]
-  );
-
-  const pieceSummary = useMemo(() => {
-    const areaById = new Map(varietyMeta.map((variety) => [variety.id, variety]));
-    const byVariety = new Map<string, PieceRow>();
-    for (const entry of filteredPieceEntries) {
-      const pieces = Number(entry.total_pieces ?? 0);
-      if (!Number.isFinite(pieces)) continue;
-      const row = byVariety.get(entry.variety_id) ?? {
-        variety_id: entry.variety_id,
-        variety_name: areaById.get(entry.variety_id)?.name ?? entry.variety_name ?? "-",
-        entries_count: 0,
-        total_pieces: 0,
-        pieces_per_m2: null,
-        size_pieces_sum: {}
-      };
-      row.entries_count += 1;
-      row.total_pieces += pieces;
-      for (const [sizeId, count] of Object.entries(entry.size_pieces ?? {})) {
-        const value = Number(count);
-        if (Number.isFinite(value)) row.size_pieces_sum[sizeId] = (row.size_pieces_sum[sizeId] ?? 0) + value;
-      }
-      byVariety.set(entry.variety_id, row);
-    }
-    const rows = Array.from(byVariety.values())
-      .map((row) => {
-        const area = areaById.get(row.variety_id)?.area_m2 ?? 0;
-        return { ...row, pieces_per_m2: area > 0 ? row.total_pieces / area : null };
-      })
-      .sort((a, b) => a.variety_name.localeCompare(b.variety_name));
-    const total: PieceRow | null = rows.length
-      ? {
-          variety_id: "__average__",
-          variety_name: "Average",
-          entries_count: rows.reduce((sum, row) => sum + row.entries_count, 0),
-          total_pieces: rows.reduce((sum, row) => sum + row.total_pieces, 0),
-          pieces_per_m2: farmPiecesPerM2.kgPerM2,
-          size_pieces_sum: rows.reduce<Record<string, number>>((sums, row) => {
-            for (const [sizeId, count] of Object.entries(row.size_pieces_sum)) sums[sizeId] = (sums[sizeId] ?? 0) + count;
-            return sums;
-          }, {})
-        }
-      : null;
-    return { rows, total };
-  }, [filteredPieceEntries, varietyMeta, farmPiecesPerM2]);
 
   // With piece counts in the period, every Variety Summary view gets a Unit
   // column and pieces columns; a piece row leaves the weight-only columns
@@ -1271,14 +607,14 @@ export function YieldAnalyticsPage() {
     downloadBlobFile(pdfBlob, `${varietySummaryExportBaseName}.pdf`);
   }
 
-  // The analytics filter as an ISO week range for the shipped-yield calculation.
-  const shippedRange = useMemo(() => {
-    if (weekFilterMode === "single-week") return { fromYear: selectedYear, fromWeek: selectedWeek, toYear: selectedYear, toWeek: selectedWeek };
-    if (weekFilterMode === "week-range") {
-      return { fromYear: selectedYear, fromWeek: Math.min(fromWeek, toWeek), toYear: selectedYear, toWeek: Math.max(fromWeek, toWeek) };
-    }
-    return { fromYear: selectedYear, fromWeek: 1, toYear: selectedYear };
-  }, [selectedYear, weekFilterMode, selectedWeek, fromWeek, toWeek]);
+
+  // The analytics filter as an ISO week range for the shipped-yield
+  // calculation; memoised on the filter alone so shipped totals are only
+  // re-requested when the period changes.
+  const shippedRange = useMemo(
+    () => shippedRangeFor({ year: selectedYear, mode: weekFilterMode, singleWeek: selectedWeek, fromWeek, toWeek }),
+    [selectedYear, weekFilterMode, selectedWeek, fromWeek, toWeek]
+  );
 
   useEffect(() => {
     let active = true;
@@ -1296,29 +632,10 @@ export function YieldAnalyticsPage() {
   }, [shippedRange, reloadKey]);
 
   // Harvested kg by colour for the filtered weeks, against the same weeks' shipped cases and kg.
-  const reconciliationRows = useMemo<ReconciliationRow[]>(() => {
-    const harvestedByColor: Record<VarietyColor, number> = { red: 0, orange: 0, yellow: 0, green: 0 };
-    const colorByVarietyId = new Map(varietyMeta.map((v) => [v.id, v.color]));
-
-    for (const entry of filteredEntries) {
-      const harvestedKg = Number(entry.total_kg);
-      const color = colorByVarietyId.get(entry.variety_id);
-      if (!color || !Number.isFinite(harvestedKg) || harvestedKg <= 0) continue;
-      harvestedByColor[color] += harvestedKg;
-    }
-
-    return COLOR_ORDER.map((color) => {
-      const harvestedKg = harvestedByColor[color];
-      const shippedKg = shipped?.totals.colors[color].kg ?? 0;
-      return {
-        color,
-        harvestedKg,
-        shippedCases: shipped?.totals.colors[color].cases ?? 0,
-        shippedKg,
-        remainingKg: harvestedKg - shippedKg
-      };
-    });
-  }, [filteredEntries, shipped, varietyMeta]);
+  const reconciliationRows = useMemo(
+    () => buildReconciliationRows(filteredEntries, varietyMeta, shipped),
+    [filteredEntries, shipped, varietyMeta]
+  );
 
   const averageRow = filteredVarietySummary.averageRow;
   const hasSummaryRows = summaryTable.body.length > 0;

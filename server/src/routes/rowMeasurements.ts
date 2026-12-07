@@ -1,4 +1,4 @@
-// Setup → Map: real row measurements (migration 0157, PREVIEW for review).
+// Setup → Map: real row measurements (migration 0163, PREVIEW for review).
 //
 // Setup → Map is the source of truth for each row's real width and length
 // (meters). The baseline is copied exactly from Greenhouse Setup (the row's
@@ -65,7 +65,7 @@ function handleError(res: Response, error: unknown, message: string, context: st
   const code = (error as { code?: string } | null)?.code;
   if (code === "23505") return res.status(409).json({ message: "Some of those row numbers already exist in this phase." });
   if (code === "23514") return res.status(400).json({ message: (error as { message?: string }).message ?? "Those sizes or dates aren't valid." });
-  if (code === "42P01" || code === "42883") return res.status(409).json({ message: "Row measurements aren't set up yet (migration 0157)." });
+  if (code === "42P01" || code === "42883") return res.status(409).json({ message: "Row measurements aren't set up yet (migration 0163)." });
   return sendSafeError(res, 500, message, context, error);
 }
 
@@ -256,7 +256,7 @@ rowMeasurementsRouter.put("/setup/map/measurements", canEdit, async (req, res) =
       return { row_id: r.row_id, width_m: positive(r.width_m, "Width"), length_m: positive(r.length_m, "Length") };
     });
     const { rows, measurements } = await loadAll(organizationId);
-    if (measurements === null) throw new InputError("Row measurements aren't set up yet (migration 0157).", 409);
+    if (measurements === null) throw new InputError("Row measurements aren't set up yet (migration 0163).", 409);
     const known = new Set(rows.map((r) => String(r.id)));
     const unknown = asked.filter((r) => !known.has(r.row_id));
     if (unknown.length) throw new InputError("Some rows aren't in this greenhouse", 400, { unknownRows: unknown.map((r) => r.row_id) });
@@ -304,7 +304,7 @@ rowMeasurementsRouter.post("/setup/map/rows", canEdit, async (req, res) => {
     if (!Number.isFinite(stems) || stems < 0) throw new InputError("Stems per plant must be 0 or more");
 
     const { groups, rows, measurements } = await loadAll(organizationId);
-    if (measurements === null) throw new InputError("Row measurements aren't set up yet (migration 0157).", 409);
+    if (measurements === null) throw new InputError("Row measurements aren't set up yet (migration 0163).", 409);
     if (!groups.some((g) => String(g.id) === groupId)) throw new InputError("Choose a phase");
     const numbers = Array.from({ length: toRow - fromRow + 1 }, (_, i) => fromRow + i);
     const taken = new Set(rows.filter((r) => String(r.group_id) === groupId).map((r) => Number(r.row_number)));

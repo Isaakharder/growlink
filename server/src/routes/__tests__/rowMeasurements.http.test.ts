@@ -1,9 +1,9 @@
-// Setup → Map row measurements over HTTP (migration 0157, preview): the
+// Setup → Map row measurements over HTTP (migration 0163, preview): the
 // baseline is copied exactly from Greenhouse Setup (per-row differences kept,
 // section fallback, missing flagged; the map drawing never used), rows keep
 // their ids, moving a row on the map changes nothing measured, and resizing or
 // adding rows for a future season changes neither today's nor past figures.
-// The real routers run on PGlite with 0148-0150 and 0155-0157 applied verbatim.
+// The real routers run on PGlite with 0148-0150 and 0155-0163 applied verbatim.
 // Run: node --require tsx/cjs --test src/routes/__tests__/rowMeasurements.http.test.ts
 import { test, before, after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
@@ -26,7 +26,7 @@ const P2 = "d0000000-0000-4000-8000-000000000002";
 const S1 = "e0000000-0000-4000-8000-000000000001"; // Phase 1 rows 1-4: 1.61 x 58.52
 const S2 = "e0000000-0000-4000-8000-000000000002"; // Phase 2 rows 1-4: 1.6 x 91.44
 const migration = (name: string) => readFileSync(path.resolve(__dirname, "../../../../supabase/migrations", name), "utf8");
-const M0157 = migration("0157_row_measurements.sql");
+const M0157 = migration("0163_row_measurements.sql");
 
 let db: PGlite;
 let server: Server;
@@ -78,7 +78,7 @@ async function resetDatabase() {
       ('c0000000-0000-4000-8000-000000000204', '${ORG}', '${P2}', 4, 166, 3, 2, '${S2}', 1.6, 91.44),
       ('c0000000-0000-4000-8000-000000000205', '${ORG}', '${P2}', 5, 166, 3, 2, null, null, null);
   `);
-  for (const name of ["0148_product_catalog.sql", "0149_cucumber_product.sql", "0150_varieties_product_required.sql", "0155_greenhouse_maps.sql", "0156_dated_plantings.sql"]) {
+  for (const name of ["0148_product_catalog.sql", "0149_cucumber_product.sql", "0150_varieties_product_required.sql", "0155_greenhouse_maps.sql", "0162_dated_plantings.sql"]) {
     await db.exec(migration(name));
   }
   await db.exec(M0157);
@@ -156,7 +156,7 @@ const measuredOn = async (date: string) =>
 const today = async () => (await call("/setup/map/measurements")).body.today as string;
 const ROW = (id: string) => `c0000000-0000-4000-8000-000000000${id}`;
 
-test("0157: RLS on with no policies, service role only, safe to re-run", async () => {
+test("0163: RLS on with no policies, service role only, safe to re-run", async () => {
   const r = await db.query<{ rls: boolean; policies: number }>(
     `select relrowsecurity as rls, (select count(*)::int from pg_policies where tablename = 'greenhouse_row_measurements') as policies from pg_class where oid = 'public.greenhouse_row_measurements'::regclass`
   );

@@ -1,4 +1,4 @@
--- Migration 0156: Dated plantings (DRAFT for review: not applied anywhere)
+-- Migration 0162: Dated plantings (DRAFT for review: not applied anywhere)
 --
 -- A planting is one variety on a set of greenhouse rows from its planting
 -- date to its optional pull-out date. It replaces the undated
@@ -321,10 +321,10 @@ declare
 begin
   foreach t in array array['plantings', 'planting_rows'] loop
     if not (select relrowsecurity from pg_class where oid = ('public.' || t)::regclass) then
-      raise exception '0156 aborted: row level security is off on public.%', t;
+      raise exception '0162 aborted: row level security is off on public.%', t;
     end if;
     if exists (select 1 from pg_policies where schemaname = 'public' and tablename = t) then
-      raise exception '0156 aborted: unexpected policy on public.%', t;
+      raise exception '0162 aborted: unexpected policy on public.%', t;
     end if;
   end loop;
 end $$;

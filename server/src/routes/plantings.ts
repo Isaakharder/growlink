@@ -42,9 +42,9 @@ const numOrNull = (value: unknown) => (value === null || value === undefined || 
  * The organization's greenhouse as Plants reads it: groups, rows, varieties
  * with their dates, crops, and today's local date.
  *
- * Row area: with dated measurements (0157), area_m2 is the size in effect
+ * Row area: with dated measurements (0163), area_m2 is the size in effect
  * today and measurements lists every version, so a planting reads the size
- * that applied on its own date. Without them (0157 not applied, or the
+ * that applied on its own date. Without them (0163 not applied, or the
  * baseline not copied yet) area_m2 is today's Greenhouse Setup value (row
  * width × length, else its section's, as yield analytics works it out).
  * Plants and heads always come from the row's slabs, plants per slab and

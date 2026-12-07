@@ -483,7 +483,7 @@ greenhouseSetupRouter.get("/greenhouse-setup", canView, async (req, res) => {
   // rowValves gracefully degrades — table may not exist if migration is pending
   const rowValves = rowValvesResult.error ? [] : (rowValvesResult.data ?? []);
 
-  // Row sizes come from Setup → Map (0157) once they've been copied: each row
+  // Row sizes come from Setup → Map (0163) once they've been copied: each row
   // shows the size in effect today, so a future-season resize shows up here
   // on its own date and not before. Rows added for a later season aren't in
   // the greenhouse yet and are left out until then.
@@ -565,8 +565,8 @@ greenhouseSetupRouter.delete("/greenhouse-groups/:id", canEdit, async (req, res)
   const organizationId = req.organizationId;
   const { id } = req.params;
 
-  // A phase with planting history (dated plantings, 0156) is kept so the
-  // history stays readable. Before 0156 is applied the table doesn't exist,
+  // A phase with planting history (dated plantings, 0162) is kept so the
+  // history stays readable. Before 0162 is applied the table doesn't exist,
   // the lookup fails, and deleting works as before.
   const history = await supabase
     .from("planting_rows")

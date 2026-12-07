@@ -1,16 +1,8 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { apiFetch } from "../lib/api";
-import { CalibrationDevice, DueStatus } from "./pestCalibration/types";
-
-function dueStatusLabel(status: DueStatus): string {
-  switch (status) {
-    case "overdue": return "Overdue";
-    case "due_soon": return "Due Soon";
-    case "on_demand": return "On Demand";
-    default: return "OK";
-  }
-}
+import { CalibrationDevice } from "./pestCalibration/types";
+import { calibrationDueLabel, dueTone, lastCalibratedLabel } from "./pestCalibration/dueLabels";
 
 export function MobilePestCalibrationPage() {
   const [devices, setDevices] = useState<CalibrationDevice[]>([]);
@@ -54,11 +46,11 @@ export function MobilePestCalibrationPage() {
               </div>
               {device.area ? <div className="cleaning-checklist-card-area">{device.area}</div> : null}
               <div className="cleaning-checklist-card-footer">
-                <div className={`cleaning-checklist-status-badge status-${device.due_status === "overdue" ? "not-started" : "complete"}`}>
-                  {dueStatusLabel(device.due_status)}
+                <div className={`cleaning-checklist-status-badge calibration-due-badge calibration-due-${dueTone(device.due_status)}`}>
+                  {calibrationDueLabel(device.due_status, device.days_until)}
                 </div>
                 <span className="cleaning-checklist-last-completed">
-                  {device.last_completed_at ? `Last: ${new Date(device.last_completed_at).toLocaleDateString()}` : "Never completed"}
+                  {lastCalibratedLabel(device.last_performed_date, device.last_performed_entered_at)}
                 </span>
               </div>
             </Link>

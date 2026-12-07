@@ -119,6 +119,7 @@ export function createPgliteSupabase(db: PGlite) {
       gt: (c: string, v: unknown) => (where.push(`${c} > ${p(v)}`), builder),
       gte: (c: string, v: unknown) => (where.push(`${c} >= ${p(v)}`), builder),
       lte: (c: string, v: unknown) => (where.push(`${c} <= ${p(v)}`), builder),
+      is: (c: string, v: null) => (where.push(`${c} is ${v === null ? "null" : p(v)}`), builder),
       in: (c: string, vs: unknown[]) => (where.push(vs.length ? `${c} in (${vs.map(p).join(", ")})` : "false"), builder),
       not: (c: string, op: string, v: unknown) => {
         // PostgREST's not(col, "in", "(1,2,3)") — Greenhouse Setup's section save uses it.

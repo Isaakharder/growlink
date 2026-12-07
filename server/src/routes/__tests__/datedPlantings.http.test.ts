@@ -1,11 +1,11 @@
-// Dated plantings over HTTP (migration 0156, preview): one row can carry this
+// Dated plantings over HTTP (migration 0162, preview): one row can carry this
 // year's crop and next year's crop, today's counts see only what is in the
 // ground today, a past date still sees what was in the ground then, and
 // overlaps are refused with the rows listed — nothing is ended or replaced
 // silently. Save rows changes only the planting being edited, some rows can
 // be pulled out early without ending the planting, and a phase with planting
 // history can't be deleted. The real routers run on PGlite with 0148-0150 and
-// 0156 applied verbatim.
+// 0162 applied verbatim.
 // Run: node --require tsx/cjs --test src/routes/__tests__/datedPlantings.http.test.ts
 import { test, before, after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
@@ -28,7 +28,7 @@ const P1 = "d0000000-0000-4000-8000-000000000001";
 const OTHER_PHASE = "d0000000-0000-4000-8000-000000000009";
 
 const migration = (name: string) => readFileSync(path.resolve(__dirname, "../../../../supabase/migrations", name), "utf8");
-const M0156 = migration("0156_dated_plantings.sql");
+const M0156 = migration("0162_dated_plantings.sql");
 
 let db: PGlite;
 let server: Server;
@@ -144,7 +144,7 @@ const endRows = (id: string, list: unknown[], pull_out_date: string | null) =>
 const assignmentsFingerprint = async () =>
   (await db.query<{ f: string }>("select md5(string_agg(t::text, '|' order by id)) f from greenhouse_variety_assignments t")).rows[0].f;
 
-test("0156: RLS on with no policies, service role only, safe to re-run", async () => {
+test("0162: RLS on with no policies, service role only, safe to re-run", async () => {
   for (const table of ["plantings", "planting_rows"]) {
     const r = await db.query<{ rls: boolean; policies: number }>(
       `select relrowsecurity as rls, (select count(*)::int from pg_policies where tablename = $1) as policies from pg_class where oid = ('public.' || $1)::regclass`,

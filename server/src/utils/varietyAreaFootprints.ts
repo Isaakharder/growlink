@@ -42,7 +42,7 @@ export type FootprintLinkInput = {
 
 export type FootprintGroupInput = { id: string; name: string };
 
-/** A dated size from Setup → Map (migration 0157): applies from `from` (null = since the beginning). */
+/** A dated size from Setup → Map (migration 0163): applies from `from` (null = since the beginning). */
 export type FootprintRowSize = { from: string | null; areaM2: number | null };
 
 export type FootprintRow = {
@@ -106,7 +106,7 @@ export function resolveVarietyFootprints(input: {
   sections: FootprintSectionInput[];
   assignments: FootprintAssignmentInput[];
   links: FootprintLinkInput[];
-  /** Setup → Map measurements by row id (null/absent before 0157); rows that have them use them instead of Greenhouse Setup. */
+  /** Setup → Map measurements by row id (null/absent before 0163); rows that have them use them instead of Greenhouse Setup. */
   measurements?: Map<string, MeasurementVersionInput[]> | null;
   /** Today in the organization's time zone, for areaM2 of measured rows. */
   today?: string;

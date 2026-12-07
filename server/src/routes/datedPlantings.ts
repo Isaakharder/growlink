@@ -1,4 +1,4 @@
-// Dated plantings (migration 0156, PREVIEW for review): a planting is one
+// Dated plantings (migration 0162, PREVIEW for review): a planting is one
 // variety on a set of rows from its planting date to its optional pull-out
 // date. Add planting → choose variety → set dates → Link rows → Save rows.
 //
@@ -6,7 +6,7 @@
 // occupies at an overlapping time (or indefinitely, when it has no pull-out
 // date) is refused with 409 and the list of rows and plantings, so the person
 // can leave those rows out or set the other planting's pull-out date
-// themselves. The database (0156's triggers) backs this up against
+// themselves. The database (0162's triggers) backs this up against
 // concurrent saves.
 //
 // "Today" is the organization's local date. GET /dated-plantings/on answers
@@ -52,7 +52,7 @@ type PlantingRow = RowRef & { planting_id: string; pull_out_date: string | null 
 const rowKey = (r: RowRef) => `${r.group_id}:${r.row_number}`;
 
 type GreenhouseRow = Awaited<ReturnType<typeof loadPlantsGreenhouse>>["rows"][number];
-/** A row's m² on a date: the measured size in effect then (0157), else today's Greenhouse Setup value. */
+/** A row's m² on a date: the measured size in effect then (0163), else today's Greenhouse Setup value. */
 function areaOn(row: GreenhouseRow, date: string): number | null {
   if (!("measurements" in row) || !row.measurements) return row.area_m2;
   let area: number | null = null;
@@ -211,9 +211,9 @@ function handleError(res: Response, error: unknown, message: string, context: st
   const code = (error as { code?: string } | null)?.code;
   if (code === "23P01") return res.status(409).json({ message: "Another save changed these rows at the same time. Try again.", conflicts: [] });
   if (code === "23514" || code === "22007" || code === "22008") return res.status(400).json({ message: "Those dates or rows aren't valid." });
-  // The server can go out before 0156 is applied (or 0156 can fail): say so instead of a bare 500.
+  // The server can go out before 0162 is applied (or 0162 can fail): say so instead of a bare 500.
   if (code === "42P01" || code === "PGRST205" || code === "42883" || code === "PGRST202") {
-    return res.status(409).json({ message: "Dated plantings aren't set up yet (migration 0156).", notSetUp: true });
+    return res.status(409).json({ message: "Dated plantings aren't set up yet (migration 0162).", notSetUp: true });
   }
   return sendSafeError(res, 500, message, context, error);
 }

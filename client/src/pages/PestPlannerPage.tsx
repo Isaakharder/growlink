@@ -3,208 +3,46 @@ import { apiFetch } from "../lib/api";
 import {
   type RateUnit,
   type TargetVolumeUnit,
-  LIQUID_RATE_OPTIONS,
-  DRY_RATE_OPTIONS,
   TARGET_VOLUME_UNIT_OPTIONS,
   IMPERIAL_GALLON_TO_L,
   M2_TO_FT2,
   M2_TO_HECTARES,
   M2_TO_ACRES,
-  roundTo,
-  isDryChemical,
-  computeChemicalMl,
-  computeChemicalNeeded,
-  computeSprayVolumeLPerAcre,
-  convertTargetVolumeToLPerAcre,
-  computeMixPlan
+  roundTo
 } from "../utils/pestChemicalCalc";
 
-type SetupGroup = {
-  id: string;
-  type: string;
-  name: string;
-  status: string;
-};
-
-type SetupRow = {
-  id: string;
-  group_id: string;
-  row_number?: number;
-  width_meters: number | null;
-  length_meters: number | null;
-};
-
-type FeedValve = { id: string; name: string; };
-type RowValveLink = { id: string; valve_id: string; row_id: string; };
-
-type SprayerTank = { id: string; name: string; volume_liters: number };
-
-type Sprayer = {
-  id: string;
-  name: string;
-  nozzle_count: number;
-  nozzle_volume_l_per_min: number;
-  nozzle_psi: number;
-  speed_m_per_min: number | null;
-  min_speed_m_per_min: number | null;
-  max_speed_m_per_min: number | null;
-  speed_step_m_per_min: number | null;
-  has_tank: boolean;
-  tank_volume_liters: number | null;
-  tank_id: string | null;
-  tank: SprayerTank | null;
-};
-
-type Tank = {
-  id: string;
-  name: string;
-  volume_liters: number;
-  active: boolean;
-};
-
-type SprayMethod = "wanjet" | "bogaerts";
-
-type BogaertsRobot = {
-  id: string;
-  name: string;
-  tank_volume_liters: number;
-  active: boolean;
-};
-
-type BogaertsNozzleType = {
-  id: string;
-  name: string;
-  color: string | null;
-  spray_tip_code: string | null;
-  active: boolean;
-};
-
-type BatchSizePreset = "1000" | "600" | "300" | "custom";
-
-type CalibrationPoint = {
-  psi: number;
-  avg_ml_per_min: number;
-};
-
-type ChemicalType = "fungicide" | "insecticide" | "herbicide" | "pesticide";
-
-type Chemical = {
-  id: string;
-  name: string;
-  active: boolean;
-  inventory_qty: number;
-  inventory_unit: string;
-  pest_target: string;
-  notes: string | null;
-  rei?: string | null;
-  phi: string | null;
-  chemical_group: string | null;
-  chemical_type: ChemicalType | null;
-  active_ingredients: string | null;
-  registration_number: string | null;
-  label_pdf_path: string | null;
-};
+import {
+  PSI_OPTIONS,
+  buildPestJobBody,
+  formatHoursMinutes,
+  planPestJob,
+  rateBasisHint,
+  rateOptionsFor,
+  rateUnitForChemical,
+  type BatchSizePreset,
+  type BogaertsNozzleType,
+  type BogaertsRobot,
+  type CalibrationPoint,
+  type Chemical,
+  type FeedValve,
+  type RowValveLink,
+  type SetupGroup,
+  type SetupRow,
+  type Sprayer,
+  type SprayMethod,
+  type Tank
+} from "../lib/pestPlanner/plan";
+import {
+  formatJobDate as formatTodoDate,
+  jobProductQuantity as todoChemQuantity,
+  jobProgressSummary as todoProgressSummary,
+  jobTargetSummary as todoTargetSummary,
+  type PestJob as PestTodo
+} from "../lib/pestPlanner/jobs";
 
 type ApplicationType = "drench" | "spray";
 
-const PSI_OPTIONS: number[] = [];
-for (let p = 40; p <= 1000; p += 5) PSI_OPTIONS.push(p);
 
-function formatHoursMinutes(hours: number): string {
-  const totalMinutes = Math.round(hours * 60);
-  const h = Math.floor(totalMinutes / 60);
-  const m = totalMinutes % 60;
-  if (h > 0 && m > 0) return `${h} hr ${m} min`;
-  if (h > 0) return `${h} hr`;
-  return `${m} min`;
-}
-
-function rowAreaM2(row: SetupRow): number {
-  return (row.width_meters ?? 0) * (row.length_meters ?? 0);
-}
-
-function interpolateFlowPerNozzle(psi: number, points: CalibrationPoint[]): number | null {
-  if (points.length === 0) return null;
-  const sorted = [...points].sort((a, b) => a.psi - b.psi);
-  if (psi <= sorted[0].psi) return sorted[0].avg_ml_per_min / 1000;
-  if (psi >= sorted[sorted.length - 1].psi) return sorted[sorted.length - 1].avg_ml_per_min / 1000;
-  const exact = sorted.find((p) => p.psi === psi);
-  if (exact) return exact.avg_ml_per_min / 1000;
-  const lower = sorted.filter((p) => p.psi < psi).pop()!;
-  const upper = sorted.find((p) => p.psi > psi)!;
-  const t = (psi - lower.psi) / (upper.psi - lower.psi);
-  return (lower.avg_ml_per_min + t * (upper.avg_ml_per_min - lower.avg_ml_per_min)) / 1000;
-}
-
-// ── Planned Jobs types ────────────────────────────────────────────────────────
-
-type TodoChemSnap  = { name?: string; rate_value?: number | null; rate_unit?: string | null };
-type TodoTargetSnap = { target_mode?: string; valve_names?: string[]; group_names?: string[]; total_m2?: number | null };
-type TodoCalcSnap  = { total_chemical_ml?: number | null; rate_unit?: string | null };
-type TodoProgSnap  = {
-  type?: string;
-  phases?: Array<{ completed: boolean }>;
-  valves?: Array<{ completed: boolean }>;
-};
-
-type PestTodo = {
-  id: string;
-  type: "spray" | "drench";
-  status: "pending" | "in_progress";
-  application_date: string | null;
-  chemical_snapshot: TodoChemSnap;
-  target_snapshot: TodoTargetSnap;
-  calculation_snapshot: TodoCalcSnap;
-  progress_snapshot: TodoProgSnap;
-  created_at: string;
-};
-
-// ── Planned Jobs helpers ───────────────────────────────────────────────────────
-
-function todoProgressSummary(prog: TodoProgSnap | null): string {
-  if (!prog) return "—";
-  if (prog.type === "valve_drench" && Array.isArray(prog.valves) && prog.valves.length > 0) {
-    const done = prog.valves.filter((v) => v.completed).length;
-    return `${done}/${prog.valves.length} valves`;
-  }
-  if (Array.isArray(prog.phases) && prog.phases.length > 0) {
-    const done = prog.phases.filter((p) => p.completed).length;
-    return `${done}/${prog.phases.length} phases`;
-  }
-  return "—";
-}
-
-function todoTargetSummary(target: TodoTargetSnap | null): string {
-  if (!target) return "—";
-  if (target.target_mode === "valve" && Array.isArray(target.valve_names) && target.valve_names.length > 0) {
-    const names = target.valve_names;
-    return names.length <= 3 ? names.join(", ") : `${names.length} valves`;
-  }
-  if (Array.isArray(target.group_names) && target.group_names.length > 0) {
-    const names = target.group_names;
-    return names.length <= 3 ? names.join(", ") : `${names.length} groups`;
-  }
-  if (target.total_m2 != null) return `${target.total_m2.toFixed(1)} m²`;
-  return "—";
-}
-
-function todoChemQuantity(calc: TodoCalcSnap | null): string {
-  if (!calc) return "—";
-  const raw = calc.total_chemical_ml;
-  if (raw == null || !Number.isFinite(raw)) return "—";
-  const ru = calc.rate_unit ?? "";
-  const dry = ru.startsWith("g_") || ru.startsWith("kg_");
-  if (dry) return raw >= 1000 ? `${(raw / 1000).toFixed(2)} kg` : `${Math.round(raw)} g`;
-  return raw >= 1000 ? `${(raw / 1000).toFixed(2)} L` : `${raw.toFixed(1)} ml`;
-}
-
-function formatTodoDate(iso: string): string {
-  try {
-    return new Date(iso).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
-  } catch {
-    return iso;
-  }
-}
 
 export function PestPlannerPage() {
   const [groups, setGroups] = useState<SetupGroup[]>([]);
@@ -217,7 +55,23 @@ export function PestPlannerPage() {
 
   // ── Tab state
   type PlannerTab = "create" | "planned";
-  const [activeTab, setActiveTab] = useState<PlannerTab>("create");
+  // ?tab=planned&job=<id> (from a Dashboard reminder) opens Planned Jobs with that job highlighted.
+  // Read once at mount from the URL (works with or without a router around the page).
+  const [{ focusJobId, openPlanned }] = useState(() => {
+    const params = new URLSearchParams(typeof window === "undefined" ? "" : window.location.search);
+    const job = params.get("job");
+    return { focusJobId: job, openPlanned: params.get("tab") === "planned" || Boolean(job) };
+  });
+  const [activeTab, setActiveTab] = useState<PlannerTab>(openPlanned ? "planned" : "create");
+  // Focus the job's row once, whenever it actually mounts (the jobs table can
+  // appear after the page's own loading state, so an effect could miss it).
+  const focusedJobOnceRef = useRef(false);
+  const focusJobRow = useCallback((row: HTMLTableRowElement | null) => {
+    if (!row || focusedJobOnceRef.current) return;
+    focusedJobOnceRef.current = true;
+    row.scrollIntoView?.({ block: "center" });
+    row.focus({ preventScroll: true });
+  }, []);
 
   // ── Planned application date (defaults to today in local time)
   const [applicationDate, setApplicationDate] = useState<string>(() => {
@@ -416,96 +270,10 @@ export function PestPlannerPage() {
     }
   }
 
-  // ── Area derivations ───────────────────────────────────────────────────────
-
-  const rowsByGroupId = useMemo(() => {
-    const map: Record<string, SetupRow[]> = {};
-    for (const row of rows) {
-      if (!map[row.group_id]) map[row.group_id] = [];
-      map[row.group_id].push(row);
-    }
-    return map;
-  }, [rows]);
-
-  const rowById = useMemo(() => {
-    const map: Record<string, SetupRow> = {};
-    for (const row of rows) map[row.id] = row;
-    return map;
-  }, [rows]);
-
-  const areaByGroupId = useMemo(() => {
-    const result: Record<string, number> = {};
-    for (const id of selectedGroupIds) {
-      const groupRows = rowsByGroupId[id] ?? [];
-      result[id] = groupRows.reduce((sum, r) => sum + rowAreaM2(r), 0);
-    }
-    return result;
-  }, [selectedGroupIds, rowsByGroupId]);
-
-  // Rows linked to the currently selected valves (valve mode).
-  const valveTargetRows = useMemo(() => {
-    if (targetMode !== "valve" || selectedValveIds.length === 0) return [];
-    const valveSet = new Set(selectedValveIds);
-    return rowValves
-      .filter((rv) => valveSet.has(rv.valve_id))
-      .map((rv) => rowById[rv.row_id])
-      .filter((r): r is SetupRow => r !== undefined);
-  }, [targetMode, selectedValveIds, rowValves, rowById]);
-
-  const totalM2 = useMemo(() => {
-    if (targetMode === "valve") {
-      return valveTargetRows.reduce((sum, r) => sum + rowAreaM2(r), 0);
-    }
-    return Object.values(areaByGroupId).reduce((sum, a) => sum + a, 0);
-  }, [targetMode, valveTargetRows, areaByGroupId]);
-
-  // Sum of length_meters across every row in every selected group/valve.
-  // This is the actual linear distance the sprayer travels.
-  const totalRowLengthMeters = useMemo(() => {
-    if (targetMode === "valve") {
-      return valveTargetRows.reduce((sum, r) => sum + (r.length_meters ?? 0), 0);
-    }
-    let total = 0;
-    for (const id of selectedGroupIds) {
-      for (const row of rowsByGroupId[id] ?? []) {
-        total += row.length_meters ?? 0;
-      }
-    }
-    return total;
-  }, [targetMode, valveTargetRows, selectedGroupIds, rowsByGroupId]);
-
-  const groupsWithNoDimensions = useMemo(
-    () =>
-      selectedGroupIds
-        .map((id) => groups.find((g) => g.id === id))
-        .filter((g): g is SetupGroup => g !== undefined && areaByGroupId[g.id] === 0),
-    [selectedGroupIds, groups, areaByGroupId]
-  );
-
-  const selectedGroupNames = useMemo(
-    () =>
-      selectedGroupIds
-        .map((id) => groups.find((g) => g.id === id)?.name ?? "")
-        .filter(Boolean),
-    [selectedGroupIds, groups]
-  );
-
-  const selectedValveNames = useMemo(
-    () =>
-      selectedValveIds
-        .map((id) => feedValves.find((v) => v.id === id)?.name ?? "")
-        .filter(Boolean),
-    [selectedValveIds, feedValves]
-  );
-
   // ── Valve selection ────────────────────────────────────────────────────────
 
   const selectAllValvesRef = useRef<HTMLInputElement>(null);
 
-  const valveIdsWithRows = useMemo(
-    () => new Set(rowValves.map((rv) => rv.valve_id)),
-    [rowValves]
-  );
 
   const allValvesSelected = feedValves.length > 0 && selectedValveIds.length === feedValves.length;
   const someValvesSelected = selectedValveIds.length > 0 && selectedValveIds.length < feedValves.length;
@@ -529,223 +297,65 @@ export function PestPlannerPage() {
     else setSelectedValveIds(feedValves.map((v) => v.id));
   }
 
-  // ── Application rate calculation ───────────────────────────────────────────
-
-  const chemicalNeededResult = useMemo(
-    () => computeChemicalNeeded(totalM2, Number(rateValue), rateUnit),
-    [rateValue, rateUnit, totalM2]
+  // ── The plan: every figure below comes from the shared calculation
+  // (lib/pestPlanner/plan.ts), which the iOS planner uses too.
+  const planInput = {
+    applicationType, applicationDate, chemicalId, rateValue, rateUnit, targetMode, selectedGroupIds, selectedValveIds,
+    sprayMethod, sprayerId, nozzlesOpen, spraySpeed, selectedPsi, targetVolumeValue, targetVolumeUnit, activeNozzles,
+    nozzleTypeId, pressurePsi, mixingMethod, batchSizePreset, customBatchSizeL, selectedRobotIds, instructions
+  };
+  const plan = useMemo(
+    () =>
+      planPestJob(
+        { groups, rows, rowValves, feedValves, sprayers, tanks, chemicals, sprayerCalibrations, bogaertsRobots, bogaertsNozzleTypes },
+        {
+          applicationType, applicationDate, chemicalId, rateValue, rateUnit, targetMode, selectedGroupIds, selectedValveIds,
+          sprayMethod, sprayerId, nozzlesOpen, spraySpeed, selectedPsi, targetVolumeValue, targetVolumeUnit, activeNozzles,
+          nozzleTypeId, pressurePsi, mixingMethod, batchSizePreset, customBatchSizeL, selectedRobotIds, instructions
+        }
+      ),
+    [
+      groups, rows, rowValves, feedValves, sprayers, tanks, chemicals, sprayerCalibrations, bogaertsRobots, bogaertsNozzleTypes,
+      applicationType, applicationDate, chemicalId, rateValue, rateUnit, targetMode, selectedGroupIds, selectedValveIds,
+      sprayMethod, sprayerId, nozzlesOpen, spraySpeed, selectedPsi, targetVolumeValue, targetVolumeUnit, activeNozzles,
+      nozzleTypeId, pressurePsi, mixingMethod, batchSizePreset, customBatchSizeL, selectedRobotIds, instructions
+    ]
   );
-
-  const perValveBreakdown = useMemo(() => {
-    if (targetMode !== "valve" || selectedValveIds.length === 0) return [];
-    if (!chemicalNeededResult) return [];
-    const rate = Number(rateValue);
-    if (!Number.isFinite(rate) || rate <= 0) return [];
-
-    return selectedValveIds.map((valveId) => {
-      const valve = feedValves.find((v) => v.id === valveId);
-      const valveName = valve?.name ?? "Unknown";
-      const linkedLinks = rowValves.filter((rv) => rv.valve_id === valveId);
-      const valveRows = linkedLinks
-        .map((rv) => rowById[rv.row_id])
-        .filter((r): r is SetupRow => r !== undefined);
-
-      if (valveRows.length === 0) {
-        return { valveId, valveName, hasRows: false, m2: 0, ml: 0 };
-      }
-      const m2 = valveRows.reduce((sum, r) => sum + rowAreaM2(r), 0);
-      const ml = computeChemicalMl(m2, rate, rateUnit);
-      return { valveId, valveName, hasRows: true, m2, ml };
-    });
-  }, [targetMode, selectedValveIds, feedValves, rowValves, rowById, rateValue, rateUnit, chemicalNeededResult]);
-
-  // ── Sprayer derivations ────────────────────────────────────────────────────
-
-  const selectedSprayer = useMemo(
-    () => sprayers.find((s) => s.id === sprayerId) ?? null,
-    [sprayers, sprayerId]
-  );
-
-  // Generate speed options from the sprayer's min/max/step range.
-  // Falls back to the legacy single speed_m_per_min for old records.
-  const speedOptions = useMemo<number[]>(() => {
-    if (!selectedSprayer) return [];
-    const { min_speed_m_per_min: min, max_speed_m_per_min: max, speed_step_m_per_min: step, speed_m_per_min: legacy } = selectedSprayer;
-    if (min != null && max != null && min < max) {
-      const inc = step != null && step > 0 ? step : 1;
-      const opts: number[] = [];
-      for (let v = min; v <= max + 1e-9; v += inc) {
-        opts.push(Math.round(v * 1000) / 1000);
-      }
-      return opts;
-    }
-    if (legacy != null && legacy > 0) return [legacy];
-    return [];
-  }, [selectedSprayer]);
-
-  // Effective tank volume: built-in on sprayer, or a linked standalone tank.
-  const effectiveTankVolume = useMemo<number | null>(() => {
-    if (!selectedSprayer) return null;
-    if (selectedSprayer.has_tank && selectedSprayer.tank_volume_liters != null) {
-      return selectedSprayer.tank_volume_liters;
-    }
-    // prefer the joined tank object returned by the API; fall back to tanks list
-    const linkedTank = selectedSprayer.tank ?? tanks.find((t) => t.id === selectedSprayer.tank_id);
-    return linkedTank?.volume_liters ?? null;
-  }, [selectedSprayer, tanks]);
-
-  const effectiveTankName = useMemo<string | null>(() => {
-    if (!selectedSprayer) return null;
-    if (selectedSprayer.has_tank) return "Built-in tank";
-    const linkedTank = selectedSprayer.tank ?? tanks.find((t) => t.id === selectedSprayer.tank_id);
-    return linkedTank?.name ?? null;
-  }, [selectedSprayer, tanks]);
-
-  const nozzlesOpenNum = useMemo(() => {
-    const n = Number(nozzlesOpen);
-    return Number.isFinite(n) && n >= 1 ? Math.floor(n) : 0;
-  }, [nozzlesOpen]);
-
-  const nozzlesOpenError = useMemo(() => {
-    if (!selectedSprayer || !nozzlesOpen) return null;
-    const n = Number(nozzlesOpen);
-    if (!Number.isInteger(n) || n < 1) return "Nozzles open must be 1 or greater.";
-    if (n > selectedSprayer.nozzle_count)
-      return `Cannot exceed sprayer nozzle count (${selectedSprayer.nozzle_count}).`;
-    return null;
-  }, [nozzlesOpen, selectedSprayer]);
-
-  // Spray run calculations — only valid when sprayer + nozzles are set
-  // and row lengths are known. Returns null when any input is missing/invalid.
-  const sprayCalc = useMemo(() => {
-    if (!selectedSprayer || nozzlesOpenNum < 1 || nozzlesOpenError) return null;
-    if (totalRowLengthMeters <= 0) return null;
-
-    const speed = Number(spraySpeed);
-    if (!Number.isFinite(speed) || speed <= 0) return null;
-
-    const psiNum = Number(selectedPsi);
-    const calibPoints = sprayerCalibrations[selectedSprayer.id] ?? [];
-    const calibFlow =
-      Number.isFinite(psiNum) && psiNum > 0
-        ? interpolateFlowPerNozzle(psiNum, calibPoints)
-        : null;
-
-    const flowPerNozzle = calibFlow ?? selectedSprayer.nozzle_volume_l_per_min;
-    const usingCalibration = calibFlow !== null;
-
-    const sortedCalib = [...calibPoints].sort((a, b) => a.psi - b.psi);
-    const psiOutOfRange =
-      usingCalibration &&
-      sortedCalib.length > 0 &&
-      (psiNum < sortedCalib[0].psi || psiNum > sortedCalib[sortedCalib.length - 1].psi);
-
-    const sprayTimeMinutes = totalRowLengthMeters / speed;
-    const totalFlowLPerMin = flowPerNozzle * nozzlesOpenNum;
-    const totalVolumeL = sprayTimeMinutes * totalFlowLPerMin;
-
-    return {
-      sprayTimeMinutes,
-      sprayTimeHours: sprayTimeMinutes / 60,
-      totalFlowLPerMin,
-      totalVolumeL,
-      flowPerNozzle,
-      usingCalibration,
-      psiOutOfRange
-    };
-  }, [selectedSprayer, nozzlesOpenNum, nozzlesOpenError, totalRowLengthMeters, spraySpeed, selectedPsi, sprayerCalibrations]);
-
-  const tankCalc = useMemo(() => {
-    if (!sprayCalc || !effectiveTankVolume || !chemicalNeededResult) return null;
-    const plan = computeMixPlan(sprayCalc.totalVolumeL, chemicalNeededResult.ml, effectiveTankVolume);
-    if (!plan) return null;
-
-    return {
-      tankCount: plan.totalBatchCount,
-      chemPerLiterMl: plan.chemPerLiterMl,
-      chemPerFullTankMl: plan.chemPerFullBatchMl,
-      finalTankVolumeL: plan.finalBatchVolumeL,
-      chemForFinalTankMl: plan.chemForFinalBatchMl,
-      isLastFull: plan.isLastFull
-    };
-  }, [sprayCalc, effectiveTankVolume, chemicalNeededResult]);
-
-  // ── Bogaerts Qii-Jet derivations ────────────────────────────────────────────
-
-  const selectedNozzleType = useMemo(
-    () => bogaertsNozzleTypes.find((n) => n.id === nozzleTypeId) ?? null,
-    [bogaertsNozzleTypes, nozzleTypeId]
-  );
-
-  const activeNozzlesNum = useMemo(() => {
-    const n = Number(activeNozzles);
-    return Number.isFinite(n) && n >= 1 ? Math.floor(n) : 0;
-  }, [activeNozzles]);
-
-  // Target Spray Volume can be entered as L/acre or imp gal/acre — confirmed
-  // directly from the physical Qii-Jet display, see IMPERIAL_GALLON_TO_L.
-  // Normalize to L/acre once here so every downstream calc only reasons in liters.
-  const targetVolumeLPerAcre = useMemo(() => {
-    const raw = Number(targetVolumeValue);
-    if (!Number.isFinite(raw) || raw <= 0) return null;
-    return convertTargetVolumeToLPerAcre(raw, targetVolumeUnit);
-  }, [targetVolumeValue, targetVolumeUnit]);
-
-  // SPRAY VOLUME — independent of the product rate; area x target L/acre only.
-  // The Qii-Jet robot is calibrated in acres, so this must always be
-  // (area in acres) x (L/acre) — never a hectare-based step.
-  const totalSolutionL = useMemo(
-    () => (targetVolumeLPerAcre != null ? computeSprayVolumeLPerAcre(totalM2, targetVolumeLPerAcre) : null),
-    [totalM2, targetVolumeLPerAcre]
-  );
-
-  const resolvedBatchSizeL = useMemo(() => {
-    if (batchSizePreset === "custom") {
-      const n = Number(customBatchSizeL);
-      return Number.isFinite(n) && n > 0 ? n : 0;
-    }
-    return Number(batchSizePreset);
-  }, [batchSizePreset, customBatchSizeL]);
-
-  // MIXING — divides the two independent totals above into batches. Never
-  // re-derives total solution or total chemical from anything else.
-  const bogaertsMixPlan = useMemo(() => {
-    if (!chemicalNeededResult || totalSolutionL == null || totalSolutionL <= 0) return null;
-    if (resolvedBatchSizeL <= 0) return null;
-    return computeMixPlan(totalSolutionL, chemicalNeededResult.ml, resolvedBatchSizeL);
-  }, [chemicalNeededResult, totalSolutionL, resolvedBatchSizeL]);
-
-  const selectedRobots = useMemo(
-    () => bogaertsRobots.filter((r) => selectedRobotIds.includes(r.id)),
-    [bogaertsRobots, selectedRobotIds]
-  );
-
-  const totalOnboardCapacityL = useMemo(
-    () => selectedRobots.reduce((sum, r) => sum + r.tank_volume_liters, 0),
-    [selectedRobots]
-  );
+  const {
+    rowsByGroupId, areaByGroupId, totalM2, totalRowLengthMeters, groupsWithNoDimensions, valveIdsWithRows,
+    chemicalNeededResult, perValveBreakdown, selectedSprayer, speedOptions, effectiveTankVolume, effectiveTankName,
+    nozzlesOpenNum, nozzlesOpenError, sprayCalc, tankCalc, selectedNozzleType, activeNozzlesNum, targetVolumeLPerAcre,
+    totalSolutionL, resolvedBatchSizeL, bogaertsMixPlan, selectedRobots, totalOnboardCapacityL, availableChemicals,
+    selectedChemical, showCreateJobCard, canCreateJob, createJobBlockedReason, selectedGroupNames, selectedValveNames, hasTargetArea,
+    rateBasis, concentrationResult, capacityWarning
+  } = plan;
+  const rateHint = rateBasisHint(rateUnit);
+  /** "1,010.1 L estimated final mix" for a concentration rate: the planned water plus the product added to it. */
+  const finalMixNote = (waterL: number, productMl: number) =>
+    rateBasis !== "area" ? ` · ${roundTo(waterL + productMl / 1000, 1).toLocaleString()} L estimated final mix` : "";
+  /** Shown, never blocking, when a tank's or batch's estimated final mix is more than its configured capacity. */
+  const capacityNotice = capacityWarning ? (
+    <p
+      className="pest-planner-capacity-warning"
+      style={{
+        fontSize: "0.85em",
+        margin: "0.6rem 0 0",
+        padding: "0.55rem 0.7rem",
+        borderRadius: "8px",
+        border: "1px solid #f2d58a",
+        background: "#fff8e6",
+        color: "#6b4e00"
+      }}
+    >
+      {capacityWarning}
+    </p>
+  ) : null;
 
   function toggleRobot(id: string) {
     setSelectedRobotIds((prev) =>
       prev.includes(id) ? prev.filter((r) => r !== id) : [...prev, id]
     );
   }
-
-  // Validates the normalized L/acre figure rather than the raw entry, so an
-  // imp gal/acre entry is checked against the same value the mixing plan uses.
-  //
-  // Nozzle type is deliberately NOT required. Nozzle flow calibration is not
-  // implemented in this version — nozzle type is recorded on the job for the
-  // robot operator's reference and feeds no calculation (see the note rendered
-  // under the Bogaerts Qii-Jet Setup card). Requiring it made Create Spray Job
-  // permanently un-clickable for any org with no pest_bogaerts_nozzle_types
-  // rows, because the Nozzle Type select is not rendered at all when that list
-  // is empty — there was no way to satisfy the condition from the UI.
-  const bogaertsInputsValid =
-    targetVolumeLPerAcre != null && targetVolumeLPerAcre > 0 &&
-    Number.isInteger(activeNozzlesNum) && activeNozzlesNum >= 1 &&
-    Number.isFinite(Number(pressurePsi)) && Number(pressurePsi) > 0 &&
-    resolvedBatchSizeL > 0;
 
   function handleSprayerChange(id: string) {
     setSprayerId(id);
@@ -755,80 +365,13 @@ export function PestPlannerPage() {
     setSelectedPsi("");
   }
 
-  // ── Chemical derivations ───────────────────────────────────────────────────
-
-  const availableChemicals = useMemo(
-    () =>
-      chemicals
-        .filter((c) => c.active && c.inventory_qty > 0)
-        .sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase())),
-    [chemicals]
-  );
-
-  const selectedChemical = useMemo(
-    () => availableChemicals.find((c) => c.id === chemicalId) ?? null,
-    [availableChemicals, chemicalId]
-  );
-
+  // A dry product takes a weight rate, a liquid one a volume rate.
   useEffect(() => {
     if (!selectedChemical) return;
-    const dry = isDryChemical(selectedChemical.inventory_unit);
-    setRateUnit((prev) => {
-      const prevIsDry = prev.startsWith("g_") || prev.startsWith("kg_");
-      if (dry && !prevIsDry) return "g_per_acre";
-      if (!dry && prevIsDry) return "ml_per_acre";
-      return prev;
-    });
+    setRateUnit((prev) => rateUnitForChemical(prev, selectedChemical));
   }, [selectedChemical]);
 
-  const currentRateOptions = useMemo(
-    () => (selectedChemical && isDryChemical(selectedChemical.inventory_unit) ? DRY_RATE_OPTIONS : LIQUID_RATE_OPTIONS),
-    [selectedChemical]
-  );
-
-  const hasTargetArea =
-    targetMode === "valve" ? selectedValveIds.length > 0 : selectedGroupIds.length > 0;
-
-  // Card is visible as soon as type + area are chosen so the operator sees what's next.
-  const showCreateJobCard = applicationType !== "" && hasTargetArea;
-
-  // Button is only enabled when chemical is also selected (required for the todo payload).
-  const canCreateJob =
-    showCreateJobCard &&
-    chemicalId !== "" &&
-    applicationDate !== "" &&
-    (applicationType === "drench" ||
-      (sprayMethod === "wanjet" && selectedSprayer !== null) ||
-      (sprayMethod === "bogaerts" && bogaertsInputsValid));
-
-  // A disabled Create Job button with no explanation is indistinguishable from
-  // a bug (and was one — see bogaertsInputsValid above). Name the single unmet
-  // condition so the operator can fix it without guessing. Returns null when
-  // the "Select a chemical" message above the button already covers it.
-  const createJobBlockedReason = useMemo(() => {
-    if (!showCreateJobCard || canCreateJob || chemicalId === "") return null;
-    if (applicationDate === "") return "Set an application date in Application Details.";
-    if (applicationType === "spray" && sprayMethod === "wanjet" && !selectedSprayer) {
-      return "Select a sprayer in Sprayer Details.";
-    }
-    if (applicationType === "spray" && sprayMethod === "bogaerts") {
-      if (targetVolumeLPerAcre == null || targetVolumeLPerAcre <= 0) {
-        return "Enter a Target Spray Volume greater than 0 in Bogaerts Qii-Jet Setup.";
-      }
-      if (!Number.isInteger(activeNozzlesNum) || activeNozzlesNum < 1) {
-        return "Enter Active Nozzles (1 or more) in Bogaerts Qii-Jet Setup.";
-      }
-      if (!Number.isFinite(Number(pressurePsi)) || Number(pressurePsi) <= 0) {
-        return "Enter a Pressure (PSI) greater than 0 in Bogaerts Qii-Jet Setup.";
-      }
-      if (resolvedBatchSizeL <= 0) return "Choose a batch size in Mixing.";
-    }
-    return null;
-  }, [
-    showCreateJobCard, canCreateJob, chemicalId, applicationDate, applicationType,
-    sprayMethod, selectedSprayer, targetVolumeLPerAcre, activeNozzlesNum,
-    pressurePsi, resolvedBatchSizeL
-  ]);
+  const currentRateOptions = useMemo(() => rateOptionsFor(selectedChemical, applicationType), [selectedChemical, applicationType]);
 
   const createJobLabel =
     applicationType === "spray"
@@ -848,172 +391,10 @@ export function PestPlannerPage() {
     setTodoSavedMessage("");
     setError(null);
 
-    const chemical_snapshot = selectedChemical
-      ? {
-          id: selectedChemical.id,
-          name: selectedChemical.name,
-          chemical_type: selectedChemical.chemical_type,
-          phi: selectedChemical.phi,
-          chemical_group: selectedChemical.chemical_group,
-          rate_value: rateValue || null,
-          rate_unit: rateUnit
-        }
-      : {};
-
-    const target_snapshot =
-      targetMode === "valve"
-        ? {
-            target_mode: "valve",
-            valve_ids: selectedValveIds,
-            valve_names: selectedValveNames,
-            total_m2: totalM2,
-            total_row_length_meters: totalRowLengthMeters
-          }
-        : {
-            target_mode: "phase",
-            group_ids: selectedGroupIds,
-            group_names: selectedGroupNames,
-            total_m2: totalM2,
-            total_row_length_meters: totalRowLengthMeters
-          };
-
-    const isBogaertsSpray = applicationType === "spray" && sprayMethod === "bogaerts";
-    const isWanjetSpray = applicationType === "spray" && sprayMethod === "wanjet";
-
-    const sprayer_snapshot =
-      isWanjetSpray && selectedSprayer
-        ? {
-            method: "wanjet",
-            id: selectedSprayer.id,
-            name: selectedSprayer.name,
-            nozzle_count: selectedSprayer.nozzle_count,
-            nozzle_volume_l_per_min: selectedSprayer.nozzle_volume_l_per_min,
-            nozzle_psi: selectedSprayer.nozzle_psi,
-            speed_m_per_min: Number(spraySpeed) || null,
-            nozzles_open: nozzlesOpenNum,
-            selected_psi: Number(selectedPsi) || null,
-            flow_per_nozzle_l_per_min: sprayCalc?.flowPerNozzle ?? selectedSprayer.nozzle_volume_l_per_min
-          }
-        : isBogaertsSpray
-          ? {
-              method: "bogaerts",
-              nozzle_type_id: nozzleTypeId || null,
-              nozzle_type_name: selectedNozzleType?.name ?? null,
-              active_nozzles: activeNozzlesNum,
-              pressure_psi: Number(pressurePsi) || null,
-              // target_volume_value/target_volume_unit record exactly what the
-              // operator entered/selected (unambiguous audit trail);
-              // target_volume_l_per_acre is always the normalized-to-liters
-              // value used in the actual calculation — never reinterpret it.
-              target_volume_value: Number(targetVolumeValue) || null,
-              target_volume_unit: targetVolumeUnit,
-              target_volume_l_per_acre: targetVolumeLPerAcre,
-              robot_ids: selectedRobotIds,
-              robot_names: selectedRobots.map((r) => r.name)
-            }
-          : {};
-
-    const tank_snapshot =
-      isWanjetSpray && effectiveTankVolume != null
-        ? {
-            name: effectiveTankName ?? "Tank",
-            volume_liters: effectiveTankVolume,
-            is_builtin: selectedSprayer?.has_tank ?? false
-          }
-        : isBogaertsSpray
-          ? {
-              mixing_method: mixingMethod,
-              batch_size_l: resolvedBatchSizeL || null,
-              robots_in_use: selectedRobotIds.length,
-              total_onboard_capacity_l: selectedRobots.length > 0 ? totalOnboardCapacityL : null
-            }
-          : {};
-
-    const calc_base = chemicalNeededResult
-      ? {
-          total_chemical_ml: chemicalNeededResult.ml,
-          total_chemical_l: chemicalNeededResult.L,
-          rate_value: rateValue ? Number(rateValue) : null,
-          rate_unit: rateUnit,
-          area_label: chemicalNeededResult.areaLabel
-        }
-      : {};
-
-    const calculation_snapshot = isWanjetSpray && sprayCalc
-      ? {
-          ...calc_base,
-          type: "spray",
-          method: "wanjet",
-          total_volume_l: sprayCalc.totalVolumeL,
-          spray_time_minutes: sprayCalc.sprayTimeMinutes,
-          spray_time_hours: sprayCalc.sprayTimeHours,
-          total_flow_l_per_min: sprayCalc.totalFlowLPerMin,
-          tank_volume_l: effectiveTankVolume,
-          tank_count: tankCalc?.tankCount ?? null,
-          chem_per_liter_ml: tankCalc?.chemPerLiterMl ?? null,
-          chem_per_full_tank_ml: tankCalc?.chemPerFullTankMl ?? null,
-          final_tank_volume_l: tankCalc?.finalTankVolumeL ?? null,
-          chem_for_final_tank_ml: tankCalc?.chemForFinalTankMl ?? null,
-          is_last_full: tankCalc?.isLastFull ?? null
-        }
-      : isBogaertsSpray
-        ? {
-            ...calc_base,
-            type: "spray",
-            method: "bogaerts",
-            target_volume_value: Number(targetVolumeValue) || null,
-            target_volume_unit: targetVolumeUnit,
-            target_volume_l_per_acre: targetVolumeLPerAcre,
-            // "tank_*" key names are the pre-existing generic batch-plan fields
-            // (see pest_control_todos.calculation_snapshot) — reused here so a
-            // Bogaerts batch plan is a batch plan, not a parallel shape.
-            total_volume_l: totalSolutionL,
-            tank_volume_l: resolvedBatchSizeL || null,
-            tank_count: bogaertsMixPlan?.totalBatchCount ?? null,
-            chem_per_liter_ml: bogaertsMixPlan?.chemPerLiterMl ?? null,
-            chem_per_full_tank_ml: bogaertsMixPlan?.chemPerFullBatchMl ?? null,
-            final_tank_volume_l: bogaertsMixPlan?.finalBatchVolumeL ?? null,
-            chem_for_final_tank_ml: bogaertsMixPlan?.chemForFinalBatchMl ?? null,
-            is_last_full: bogaertsMixPlan?.isLastFull ?? null
-          }
-        : { ...calc_base, type: applicationType };
-
-    // For valve-drench plans, pre-build the progress snapshot so mobile can show
-    // per-valve cards immediately without needing a greenhouse-setup lookup.
-    const progress_snapshot =
-      applicationType === "drench" &&
-      targetMode === "valve" &&
-      chemicalNeededResult &&
-      perValveBreakdown.length > 0
-        ? {
-            type: "valve_drench",
-            valves: perValveBreakdown.map((v) => ({
-              valveId: v.valveId,
-              valveName: v.valveName,
-              areaM2: v.m2,
-              productAmount: v.ml,
-              productUnit: chemicalNeededResult.unit,
-              completed: false,
-              completedAt: null
-            }))
-          }
-        : null;
-
     try {
       const res = await apiFetch("/api/pest/todos", {
         method: "POST",
-        body: JSON.stringify({
-          type: applicationType,
-          application_date: applicationDate || null,
-          chemical_id: chemicalId || null,
-          chemical_snapshot,
-          target_snapshot,
-          sprayer_snapshot,
-          tank_snapshot,
-          calculation_snapshot,
-          progress_snapshot,
-          instructions: instructions.trim() || null
-        })
+        body: JSON.stringify(buildPestJobBody(planInput, plan))
       });
       if (!res.ok) {
         const body = (await res.json().catch(() => null)) as { message?: string } | null;
@@ -1140,7 +521,14 @@ export function PestPlannerPage() {
                     const qty      = todoChemQuantity(todo.calculation_snapshot);
                     const isInProgress = todo.status === "in_progress";
                     return (
-                      <tr key={todo.id}>
+                      <tr
+                        key={todo.id}
+                        className={todo.id === focusJobId ? "pest-planner-job-focused" : undefined}
+                        data-testid={`pest-job-${todo.id}`}
+                        ref={todo.id === focusJobId ? focusJobRow : undefined}
+                        tabIndex={todo.id === focusJobId ? -1 : undefined}
+                        aria-label={todo.id === focusJobId ? `${chemName} (opened from a reminder)` : undefined}
+                      >
                         <td><strong>{chemName}</strong></td>
                         <td>
                           <span className="pest-todo-type-badge" data-type={todo.type}>
@@ -1265,13 +653,16 @@ export function PestPlannerPage() {
                   style={{ flex: "1 1 120px", minWidth: 0 }}
                 >
                   {currentRateOptions.map((opt) => (
-                    <option key={opt.value} value={opt.value}>
+                    <option key={opt.value} value={opt.value} disabled={opt.disabled}>
                       {opt.label}
                     </option>
                   ))}
                 </select>
               </div>
             </label>
+            {rateHint ? (
+              <p style={{ fontSize: "0.8em", color: "var(--text-muted)", margin: "0.1rem 0 0" }}>{rateHint}</p>
+            ) : null}
           </div>
 
           {/* Result card or placeholder */}
@@ -1339,6 +730,10 @@ export function PestPlannerPage() {
             >
               {!applicationType
                 ? "Select application type, target area, and rate to calculate product needed."
+                : rateBasis !== "area" && applicationType === "spray"
+                ? createJobBlockedReason ?? "Enter the rate and complete the spray setup below: the product amount is worked out from the planned water volume."
+                : rateBasis !== "area"
+                ? "Per-water and % v/v rates are for spray jobs. Choose a per-acre or per-hectare rate for a drench."
                 : totalM2 === 0
                 ? "Add row dimensions in Greenhouse Setup to calculate product needed."
                 : "Enter an application rate to calculate product needed."}
@@ -2054,7 +1449,7 @@ export function PestPlannerPage() {
                           style={{ gridColumn: "1 / -1" }}
                         >
                           <span className="greenhouse-stat-label">
-                            Total spray volume
+                            {rateBasis === "area" ? "Total spray volume" : "Total spray volume (planned water)"}
                           </span>
                           <span
                             className="greenhouse-stat-value"
@@ -2126,6 +1521,7 @@ export function PestPlannerPage() {
                                 </span>
                                 <span className="greenhouse-stat-value">
                                   {roundTo(tankCalc.chemPerFullTankMl, 1)} {chemicalNeededResult?.isDry ? "g" : "ml"} chemical
+                                  {finalMixNote(effectiveTankVolume, tankCalc.chemPerFullTankMl)}
                                 </span>
                               </div>
                               {!tankCalc.isLastFull && (
@@ -2135,9 +1531,11 @@ export function PestPlannerPage() {
                                   </span>
                                   <span className="greenhouse-stat-value">
                                     {roundTo(tankCalc.chemForFinalTankMl, 1)} {chemicalNeededResult?.isDry ? "g" : "ml"} chemical
+                                    {finalMixNote(tankCalc.finalTankVolumeL, tankCalc.chemForFinalTankMl)}
                                   </span>
                                 </div>
                               )}
+                              {capacityNotice ? <div style={{ gridColumn: "1 / -1" }}>{capacityNotice}</div> : null}
                             </div>
                           ) : (
                             <p style={{ fontSize: "0.85em", color: "var(--text-muted)" }}>
@@ -2397,13 +1795,21 @@ export function PestPlannerPage() {
                   </span>
                 </div>
                 <div className="greenhouse-stat-item" style={{ gridColumn: "1 / -1" }}>
-                  <span className="greenhouse-stat-label">Total solution required</span>
+                  <span className="greenhouse-stat-label">
+                    {rateBasis === "area" ? "Total solution required" : "Total solution required (planned water)"}
+                  </span>
                   <span className="greenhouse-stat-value" style={{ fontSize: "1.1rem", color: "var(--brand)" }}>
                     {totalSolutionL != null
                       ? `${roundTo(totalSolutionL, 1).toLocaleString()} L`
                       : "Enter a Target Spray Volume above."}
                   </span>
                 </div>
+                {rateBasis === "final_mix" && concentrationResult ? (
+                  <div className="greenhouse-stat-item" style={{ gridColumn: "1 / -1" }}>
+                    <span className="greenhouse-stat-label">Final spray volume (water + product)</span>
+                    <span className="greenhouse-stat-value">{roundTo(concentrationResult.totalFinalMixL, 1).toLocaleString()} L</span>
+                  </div>
+                ) : null}
               </div>
             )}
           </div>
@@ -2438,6 +1844,7 @@ export function PestPlannerPage() {
                   <span className="greenhouse-stat-label">Chemical per full batch</span>
                   <span className="greenhouse-stat-value">
                     {roundTo(bogaertsMixPlan.chemPerFullBatchMl, 1)} {chemicalNeededResult.isDry ? "g" : "ml"}
+                    {finalMixNote(resolvedBatchSizeL, bogaertsMixPlan.chemPerFullBatchMl)}
                   </span>
                 </div>
                 {!bogaertsMixPlan.isLastFull ? (
@@ -2450,6 +1857,7 @@ export function PestPlannerPage() {
                       <span className="greenhouse-stat-label">Chemical for final batch</span>
                       <span className="greenhouse-stat-value">
                         {roundTo(bogaertsMixPlan.chemForFinalBatchMl, 1)} {chemicalNeededResult.isDry ? "g" : "ml"}
+                        {finalMixNote(bogaertsMixPlan.finalBatchVolumeL, bogaertsMixPlan.chemForFinalBatchMl)}
                       </span>
                     </div>
                   </>
@@ -2465,6 +1873,7 @@ export function PestPlannerPage() {
                     {bogaertsMixPlan.totalBatchCount}
                   </span>
                 </div>
+                {capacityNotice ? <div style={{ gridColumn: "1 / -1" }}>{capacityNotice}</div> : null}
               </div>
             ) : null}
           </div>

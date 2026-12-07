@@ -3,6 +3,9 @@ import { supabase } from "../config/supabase";
 import { sendSafeError } from "../utils/safeError";
 import { requireAnyPermission } from "../middleware/requirePermission";
 import { resolveActor } from "./foodSafety/services/actorIdentity";
+import { computeTodayProjection, ProjectionSamplesError } from "./mobileDailyYield";
+import { buildProjectedSizeBreakdown } from "./dailyYieldSizeBreakdown";
+import { loadSizeSources } from "../lib/dailyYieldSizeSources";
 
 const dailyYieldSamplesRouter = Router();
 
@@ -95,6 +98,66 @@ dailyYieldSamplesRouter.get("/daily-yield-samples", canViewSamples, async (req, 
   });
 
   return res.json(result);
+});
+
+/**
+ * The Daily Yield page: this week's projection (the same numbers as the
+ * mobile today-projection route) with each variety's projected kg split by
+ * the size shares of that variety's own latest saved harvest.
+ */
+dailyYieldSamplesRouter.get("/daily-yield/projection", canViewSamples, async (req, res) => {
+  const organizationId = req.organizationId;
+
+  try {
+    const projection = await computeTodayProjection(organizationId);
+    if (!projection.hasProjection) return res.json(projection);
+
+    const varietyIds = projection.byVariety.map((entry) => entry.varietyId);
+    // Size mix: each variety's own latest harvest up to this week, the same
+    // rule the retention snapshots use (lib/dailyYieldSizeSources).
+    const sources = await loadSizeSources(organizationId, varietyIds, {
+      year: projection.sessionYear,
+      week: projection.sessionWeek
+    });
+
+    // Each variety's configured case weight (Setup -> Varieties), for the
+    // page's estimated case equivalents. 0 means not set: sent as null.
+    const { data: caseRows, error: caseError } = await supabase
+      .from("varieties")
+      .select("id, case_kg")
+      .eq("organization_id", organizationId)
+      .in("id", varietyIds);
+    if (caseError) throw caseError;
+    const caseKgByVariety = new Map(
+      (caseRows ?? []).map((row) => {
+        const kg = Number(row.case_kg);
+        return [row.id as string, Number.isFinite(kg) && kg > 0 ? kg : null] as const;
+      })
+    );
+
+    return res.json({
+      ...projection,
+      byVariety: projection.byVariety.map((entry) => {
+        const source = sources.get(entry.varietyId);
+        return {
+          ...entry,
+          caseKg: caseKgByVariety.get(entry.varietyId) ?? null,
+          sizeBreakdown: buildProjectedSizeBreakdown({
+            projectedKg: entry.projectedKg,
+            productCode: source?.productCode ?? null,
+            latestKgHarvest: source?.latestKgHarvest ?? null,
+            latestPieceHarvest: source?.latestPieceHarvest ?? null,
+            sizes: source?.sizes ?? []
+          })
+        };
+      })
+    });
+  } catch (error) {
+    if (error instanceof ProjectionSamplesError) {
+      return sendSafeError(res, 500, "Failed to load yield projection.", "Projection samples fetch error:", error.details);
+    }
+    return sendSafeError(res, 500, "Failed to load yield projection.", "Daily Yield projection error:", error);
+  }
 });
 
 export { dailyYieldSamplesRouter };

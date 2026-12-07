@@ -1,4 +1,4 @@
--- Migration 0157: Dated row measurements (DRAFT for review: not applied anywhere)
+-- Migration 0163: Dated row measurements (DRAFT for review: not applied anywhere)
 --
 -- Setup → Map becomes the source of truth for each greenhouse row's real
 -- width and length (meters). Measurements are kept as dated versions, so a
@@ -34,7 +34,7 @@
 -- reviewed step (it only inserts measurement rows; greenhouse_rows is not
 -- changed by the copy).
 --
--- Access: service role only (RLS on, no policies), like 0154-0156.
+-- Access: service role only (RLS on, no policies), like 0154-0162.
 
 begin;
 
@@ -241,10 +241,10 @@ grant select, insert, update, delete on table public.greenhouse_row_measurements
 do $$
 begin
   if not (select relrowsecurity from pg_class where oid = 'public.greenhouse_row_measurements'::regclass) then
-    raise exception '0157 aborted: row level security is off on public.greenhouse_row_measurements';
+    raise exception '0163 aborted: row level security is off on public.greenhouse_row_measurements';
   end if;
   if exists (select 1 from pg_policies where schemaname = 'public' and tablename = 'greenhouse_row_measurements') then
-    raise exception '0157 aborted: unexpected policy on public.greenhouse_row_measurements';
+    raise exception '0163 aborted: unexpected policy on public.greenhouse_row_measurements';
   end if;
 end $$;
 
