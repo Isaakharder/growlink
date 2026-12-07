@@ -11,6 +11,8 @@ export type PlanGreenhouseRow = {
   slab_count: number;
   plants_per_slab: number;
   stems_per_plant?: number;
+  /** The row's m² today (Setup → Map's measured size, else Greenhouse Setup's); null when unknown. */
+  area_m2?: number | null;
 };
 export type RowRef = { group_id: string; row_number: number };
 export type PlantingAssignment = RowRef & { variety_id: string };
@@ -316,4 +318,109 @@ export function orderCsv({ season, planName, seeds, slabs }: OrderCsvInput): str
     lines.push([line.slab_type_name, "All phases", line.rows, line.slabs, line.incomplete ? "Incomplete" : "Complete"]);
   }
   return lines.map((row) => row.map(csvCell).join(",")).join("\n") + "\n";
+}
+
+/** A farm-wide figure: the sum over the rows that have the inputs, and the rows that don't. */
+export type FarmFigure = { value: number; missingRows: RowRef[] };
+
+export type FarmPlanTotals = {
+  /** Phases (greenhouse groups) with at least one planted row. */
+  phases: number;
+  plantedRows: number;
+  area: FarmFigure;
+  plants: FarmFigure;
+  heads: FarmFigure;
+  /** Slabs needed, all slab types: the same lines as the slab order. */
+  slabs: FarmFigure & { rows: number; byType: SlabLine[] };
+  /** Planted rows with no slab type yet: slabs needed doesn't cover them. */
+  plantedWithoutSlabType: RowRef[];
+  /** Rows given a slab type but no planting: their slabs are counted. */
+  slabsWithoutPlanting: RowRef[];
+  /** False when the row sizes couldn't be loaded at all. */
+  areaAvailable: boolean;
+  /** True when every figure covers every row it should. */
+  complete: boolean;
+};
+
+/**
+ * The Total Farm Plan for one plan: every phase together, from the plan's
+ * saved assignments, whatever is on screen. Each row counts once in each
+ * total. Area, plants and heads are over the planted rows; slabs needed are
+ * over the rows given a slab type, per type, exactly as the slab order works
+ * them out. A missing size, layout input or slab type is listed, never
+ * counted as zero.
+ */
+export function farmPlanTotals(params: {
+  plantings: PlantingAssignment[];
+  slabs: SlabAssignment[];
+  rows: PlanGreenhouseRow[];
+  groups: PlanGroup[];
+  slabTypes: PlanSlabType[];
+  layoutOf: (ref: RowRef) => RowLayout;
+  areaAvailable?: boolean;
+}): FarmPlanTotals {
+  const areaAvailable = params.areaAvailable !== false;
+  const rowByKey = new Map(params.rows.map((row) => [rowKey(row), row]));
+  const order = new Map(params.groups.map((group, index) => [group.id, index]));
+  const sortRefs = (refs: RowRef[]) =>
+    refs.sort((a, b) => (order.get(a.group_id) ?? 1e9) - (order.get(b.group_id) ?? 1e9) || a.row_number - b.row_number);
+
+  const planted = new Map<string, RowRef>();
+  for (const p of params.plantings) planted.set(rowKey(p), { group_id: p.group_id, row_number: p.row_number });
+  const slabbed = new Map<string, SlabAssignment>();
+  for (const s of params.slabs) slabbed.set(rowKey(s), s);
+
+  const area: FarmFigure = { value: 0, missingRows: [] };
+  const plants: FarmFigure = { value: 0, missingRows: [] };
+  const heads: FarmFigure = { value: 0, missingRows: [] };
+  const phases = new Set<string>();
+  for (const [key, ref] of planted) {
+    phases.add(ref.group_id);
+    const row = rowByKey.get(key);
+    const m2 = row?.area_m2;
+    if (areaAvailable && typeof m2 === "number" && m2 > 0) area.value += m2;
+    else area.missingRows.push(ref);
+    const layout = params.layoutOf(ref);
+    if (layout.plants === null) {
+      plants.missingRows.push(ref);
+      heads.missingRows.push(ref);
+      continue;
+    }
+    plants.value += layout.plants;
+    const stems = row?.stems_per_plant;
+    if (typeof stems === "number" && stems > 0) heads.value += layout.plants * stems;
+    else heads.missingRows.push(ref);
+  }
+
+  const byType = slabOrder({ slabs: [...slabbed.values()], groups: params.groups, slabTypes: params.slabTypes, layoutOf: params.layoutOf });
+  const slabs = {
+    value: byType.reduce((sum, line) => sum + line.slabs, 0),
+    rows: slabbed.size,
+    missingRows: sortRefs(byType.flatMap((line) => line.missingRows)),
+    byType
+  };
+  const plantedWithoutSlabType = sortRefs([...planted].filter(([key]) => !slabbed.has(key)).map(([, ref]) => ref));
+  const slabsWithoutPlanting = sortRefs(
+    [...slabbed].filter(([key]) => !planted.has(key)).map(([, s]) => ({ group_id: s.group_id, row_number: s.row_number }))
+  );
+  for (const figure of [area, plants, heads]) sortRefs(figure.missingRows);
+
+  return {
+    phases: phases.size,
+    plantedRows: planted.size,
+    area,
+    plants,
+    heads,
+    slabs,
+    plantedWithoutSlabType,
+    slabsWithoutPlanting,
+    areaAvailable,
+    complete:
+      planted.size > 0 &&
+      area.missingRows.length === 0 &&
+      plants.missingRows.length === 0 &&
+      heads.missingRows.length === 0 &&
+      slabs.missingRows.length === 0 &&
+      plantedWithoutSlabType.length === 0
+  };
 }

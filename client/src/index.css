@@ -15666,3 +15666,102 @@ label.pest-leftover-unknown {
 label.pest-leftover-unknown input {
   width: auto;
 }
+
+/* Crop Planner → Plants: Add planting in one flow */
+.plants-new-variety {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 0.75rem;
+  display: grid;
+  gap: 0.6rem;
+}
+
+.plants-new-variety legend {
+  font-weight: 600;
+  padding: 0 0.25rem;
+}
+
+.plants-add-rows {
+  border-top: 1px solid var(--border);
+  padding-top: 0.75rem;
+  display: grid;
+  gap: 0.5rem;
+}
+
+.plants-add-rows h3 {
+  margin: 0;
+  font-size: 1rem;
+}
+
+.plants-add-rows > button {
+  justify-self: start;
+}
+
+/* Crop Planner → Plans: Total Farm Plan */
+.crop-plan-farm {
+  margin: 1rem 0;
+}
+
+.crop-plan-farm-head {
+  display: flex;
+  align-items: baseline;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+
+.crop-plan-farm-head h2 {
+  margin: 0;
+}
+
+.crop-plan-farm-status {
+  font-size: 0.85rem;
+  font-weight: 600;
+  border-radius: 999px;
+  padding: 0.1rem 0.6rem;
+  background: #fff8e6;
+}
+
+.crop-plan-farm-status.complete {
+  color: var(--brand);
+  background: var(--brand-soft);
+}
+
+.crop-plan-farm-totals {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr));
+  gap: 0.75rem;
+  margin: 0.75rem 0;
+}
+
+.crop-plan-farm-totals div {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 0.5rem 0.75rem;
+}
+
+.crop-plan-farm-totals dt {
+  font-size: 0.8rem;
+  color: var(--text-muted);
+}
+
+.crop-plan-farm-totals dd {
+  margin: 0.15rem 0 0;
+  font-size: 1.2rem;
+  font-weight: 600;
+}
+
+.crop-plan-farm-totals dd .crop-plan-flag {
+  display: block;
+  font-size: 0.8rem;
+  font-weight: 400;
+}
+
+.crop-plan-farm-slabs {
+  max-width: 32rem;
+}
+
+.crop-plan-farm-notes {
+  margin: 0.75rem 0 0;
+  padding-left: 1.2rem;
+  color: #9a5b00;
+}

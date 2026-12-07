@@ -6,6 +6,7 @@ import { downloadBlobFile } from "../lib/downloadFile";
 import { GreenhouseMapCanvas, mapRowKey } from "../components/greenhouseMap/GreenhouseMapCanvas";
 import type { GreenhouseMapResponse, MapRow } from "../lib/greenhouseMap/types";
 import {
+  farmPlanTotals,
   formatRowRanges,
   layoutIndex,
   orderCsv,
@@ -39,6 +40,8 @@ type PlanDetail = {
   layouts: RowLayoutInput[];
   oversow: Array<{ variety_id: string; oversow_pct: number }>;
   greenhouse: { groups: PlanGroup[]; rows: PlanGreenhouseRow[] };
+  /** False when the server couldn't read row sizes; the Total Farm Plan then shows area as unavailable. */
+  rowSizesAvailable?: boolean;
   varieties: PlanVariety[];
   slabTypes: PlanSlabType[];
   products: Product[];
@@ -225,6 +228,22 @@ export function CropPlannerPage() {
   );
   const slabs = useMemo(
     () => (detail ? slabOrder({ slabs: detail.slabs, groups, slabTypes: detail.slabTypes, layoutOf }) : []),
+    [detail, groups, layoutOf]
+  );
+  // The Total Farm Plan: this plan's saved assignments across every phase, whatever mode or selection is on screen.
+  const farm = useMemo(
+    () =>
+      detail
+        ? farmPlanTotals({
+            plantings: detail.plantings,
+            slabs: detail.slabs,
+            rows: detail.greenhouse.rows,
+            groups,
+            slabTypes: detail.slabTypes,
+            layoutOf,
+            areaAvailable: detail.rowSizesAvailable !== false
+          })
+        : null,
     [detail, groups, layoutOf]
   );
   const unplanted = useMemo(() => (detail ? unassignedRows(detail.greenhouse.rows, detail.plantings) : []), [detail]);
@@ -642,6 +661,93 @@ export function CropPlannerPage() {
       {loading ? <p>Loading...</p> : null}
       {!loading && plans.length === 0 ? (
         <div className="coming-soon-card"><p>No crop plans yet.{canEdit ? " Start one with + New plan." : ""}</p></div>
+      ) : null}
+
+      {detail && farm ? (
+        <section className="coming-soon-card crop-plan-farm" aria-label="Total Farm Plan">
+          <header className="crop-plan-farm-head">
+            <h2>Total Farm Plan · {detail.plan.season} · {detail.plan.name}</h2>
+            {farm.plantedRows === 0 ? null : farm.complete ? (
+              <span className="crop-plan-farm-status complete">Complete</span>
+            ) : (
+              <span className="crop-plan-farm-status crop-plan-incomplete">Incomplete</span>
+            )}
+          </header>
+          <p className="form-hint">
+            All phases of this plan, from its saved assignments. Each row counts once. Area uses each row's size today.
+          </p>
+          <dl className="crop-plan-farm-totals">
+            <div><dt>Phases</dt><dd>{fmt(farm.phases)}</dd></div>
+            <div><dt>Planted rows</dt><dd>{fmt(farm.plantedRows)}</dd></div>
+            <div>
+              <dt>Assigned area</dt>
+              <dd>
+                {farm.areaAvailable ? `${farm.area.value.toLocaleString("en-US", { maximumFractionDigits: 1 })} m²` : "Unavailable"}
+                {farm.areaAvailable && farm.area.missingRows.length ? <span className="crop-plan-flag"> + {fmt(farm.area.missingRows.length)} row{farm.area.missingRows.length === 1 ? "" : "s"} missing</span> : null}
+              </dd>
+            </div>
+            <div>
+              <dt>Plants</dt>
+              <dd>
+                {fmt(farm.plants.value)}
+                {farm.plants.missingRows.length ? <span className="crop-plan-flag"> + {fmt(farm.plants.missingRows.length)} row{farm.plants.missingRows.length === 1 ? "" : "s"} missing</span> : null}
+              </dd>
+            </div>
+            <div>
+              <dt>Heads</dt>
+              <dd>
+                {fmt(farm.heads.value)}
+                {farm.heads.missingRows.length ? <span className="crop-plan-flag"> + {fmt(farm.heads.missingRows.length)} row{farm.heads.missingRows.length === 1 ? "" : "s"} missing</span> : null}
+              </dd>
+            </div>
+            <div>
+              <dt>Slabs needed</dt>
+              <dd>
+                {fmt(farm.slabs.value)}
+                {farm.slabs.missingRows.length ? <span className="crop-plan-flag"> + {fmt(farm.slabs.missingRows.length)} row{farm.slabs.missingRows.length === 1 ? "" : "s"} missing</span> : null}
+              </dd>
+            </div>
+          </dl>
+          {farm.slabs.byType.length ? (
+            <table className="varieties-table crop-plan-farm-slabs" aria-label="Slabs needed by slab type">
+              <thead>
+                <tr><th>Slab type</th><th>Rows</th><th>Slabs needed</th></tr>
+              </thead>
+              <tbody>
+                {farm.slabs.byType.map((line) => (
+                  <tr key={line.slab_type_id}>
+                    <td>{line.slab_type_name}</td>
+                    <td>{fmt(line.rows)}</td>
+                    <td>
+                      <strong>{fmt(line.slabs)}</strong>
+                      {line.incomplete ? <span className="crop-plan-incomplete"> Incomplete</span> : null}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          ) : null}
+          {farm.plantedRows === 0 ? <p className="form-hint">No rows planted in this plan yet.</p> : null}
+          {(() => {
+            const notes: string[] = [];
+            const rowsText = (refs: RowRef[]) => `${fmt(refs.length)} row${refs.length === 1 ? "" : "s"} (${describeRows(refs)})`;
+            const has = (refs: RowRef[]) => (refs.length === 1 ? "has" : "have");
+            const is = (refs: RowRef[]) => (refs.length === 1 ? "is" : "are");
+            if (!farm.areaAvailable) notes.push("Row sizes couldn't be loaded, so the assigned area isn't shown.");
+            else if (farm.area.missingRows.length) notes.push(`${rowsText(farm.area.missingRows)} ${has(farm.area.missingRows)} no size in Setup → Map: the area is incomplete.`);
+            if (farm.plants.missingRows.length) notes.push(`${rowsText(farm.plants.missingRows)} ${is(farm.plants.missingRows)} missing layout inputs: plants and heads are incomplete.`);
+            const noStems = farm.heads.missingRows.length - farm.plants.missingRows.length;
+            if (noStems > 0) notes.push(`${fmt(noStems)} planted row${noStems === 1 ? " has" : "s have"} no stems per plant: heads are incomplete.`);
+            if (farm.plantedWithoutSlabType.length) notes.push(`${rowsText(farm.plantedWithoutSlabType)} ${is(farm.plantedWithoutSlabType)} planted but have no slab type: slabs needed is incomplete.`);
+            if (farm.slabs.missingRows.length) notes.push(`${rowsText(farm.slabs.missingRows)} ${has(farm.slabs.missingRows)} a slab type but no slabs per row: slabs needed is incomplete.`);
+            if (farm.slabsWithoutPlanting.length) notes.push(`${rowsText(farm.slabsWithoutPlanting)} ${has(farm.slabsWithoutPlanting)} a slab type but no planting; their slabs are counted.`);
+            return notes.length ? (
+              <ul className="crop-plan-farm-notes" aria-label="Total Farm Plan needs attention">
+                {notes.map((n) => <li key={n}>{n}</li>)}
+              </ul>
+            ) : null;
+          })()}
+        </section>
       ) : null}
 
       {detail ? (
