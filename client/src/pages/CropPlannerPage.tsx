@@ -674,14 +674,14 @@ export function CropPlannerPage() {
             )}
           </header>
           <p className="form-hint">
-            All phases of this plan, from its saved assignments. Each row counts once. Area uses each row's size today.
+            All phases of this plan, from its saved assignments. Each row counts once.
           </p>
           <dl className="crop-plan-farm-totals">
             <div><dt>Phases</dt><dd>{fmt(farm.phases)}</dd></div>
             <div><dt>Planted rows</dt><dd>{fmt(farm.plantedRows)}</dd></div>
             <div>
               <dt>Assigned area</dt>
-              <dd>
+              <dd aria-describedby="crop-plan-farm-area-basis">
                 {farm.areaAvailable ? `${farm.area.value.toLocaleString("en-US", { maximumFractionDigits: 1 })} m²` : "Unavailable"}
                 {farm.areaAvailable && farm.area.missingRows.length ? <span className="crop-plan-flag"> + {fmt(farm.area.missingRows.length)} row{farm.area.missingRows.length === 1 ? "" : "s"} missing</span> : null}
               </dd>
@@ -708,6 +708,10 @@ export function CropPlannerPage() {
               </dd>
             </div>
           </dl>
+          <p className="crop-plan-farm-basis" id="crop-plan-farm-area-basis">
+            <strong>Area basis: today's row sizes.</strong> Drafts don't have a planting date, so the area uses each row's size in
+            effect today (Setup → Map). A resize dated later shows here from that day, not before.
+          </p>
           {farm.slabs.byType.length ? (
             <table className="varieties-table crop-plan-farm-slabs" aria-label="Slabs needed by slab type">
               <thead>

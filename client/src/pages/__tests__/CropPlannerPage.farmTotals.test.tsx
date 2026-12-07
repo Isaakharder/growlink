@@ -125,6 +125,11 @@ describe("Crop Planner → Plans: Total Farm Plan", () => {
       "1 row (Phase 2 row 3) is missing layout inputs: plants and heads are incomplete.",
       "2 rows (Phase 2 row 3; Phase 3 row 2) are planted but have no slab type: slabs needed is incomplete."
     ]);
+    // The area basis is said next to the figure: today's sizes, since a draft has no planting date.
+    const area = Array.from(card().querySelectorAll(".crop-plan-farm-totals dd")).find((dd) => dd.textContent?.includes("m²"))!;
+    const basis = document.getElementById(area.getAttribute("aria-describedby")!)!;
+    expect(within(card()).getByText(/Area basis: today's row sizes/)).toBe(basis.querySelector("strong"));
+    expect(basis).toHaveTextContent("Drafts don't have a planting date, so the area uses each row's size in effect today (Setup → Map).");
     // The slab totals are the order summary's own.
     const order = screen.getByRole("table", { name: "Slab order" });
     expect(within(order).getAllByRole("row").filter((tr) => tr.classList.contains("crop-plan-total-line")).map((tr) => tr.lastElementChild!.textContent)).toEqual([

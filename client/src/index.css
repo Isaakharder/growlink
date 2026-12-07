@@ -15756,6 +15756,14 @@ label.pest-leftover-unknown input {
   font-weight: 400;
 }
 
+.crop-plan-farm-basis {
+  margin: 0 0 0.75rem;
+  padding: 0.4rem 0.6rem;
+  border-left: 3px solid var(--border);
+  font-size: 0.85rem;
+  color: var(--text-muted);
+}
+
 .crop-plan-farm-slabs {
   max-width: 32rem;
 }
