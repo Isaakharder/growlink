@@ -2,7 +2,7 @@ import { FormEvent, useEffect, useMemo, useState } from "react";
 import { ModalOverlay } from "../ModalOverlay";
 import { GreenhouseMapCanvas, mapRowKey } from "../greenhouseMap/GreenhouseMapCanvas";
 import type { GreenhouseMapResponse, MapRow } from "../../lib/greenhouseMap/types";
-import { compressRows, rowAreaOn, rowEnd, type PlantingRowRef, type PlantsGreenhouse, type RowRef } from "../../lib/plants/plantingCards";
+import { compressRows, rowEnd, selectionTotals, type PlantingRowRef, type PlantsGreenhouse, type RowRef } from "../../lib/plants/plantingCards";
 
 // Link rows → Save rows for one dated planting (preview). Opens only when the
 // person clicks Link rows. The planting's current rows start selected; rows
@@ -16,6 +16,10 @@ import { compressRows, rowAreaOn, rowEnd, type PlantingRowRef, type PlantsGreenh
 // leave those rows out, or open that planting in its own editor (on top of
 // this window, which keeps its selection) to change it there. Nothing here
 // changes another planting. Cancel closes without changing anything.
+//
+// While adding a planting (planting.id null) nothing is saved here: Save rows
+// checks the rows for the planting's dates and returns them to the Add
+// planting form, which saves the planting and its rows together.
 
 export type OtherPlanting = {
   id: string;
@@ -36,10 +40,10 @@ export type RowConflict = RowRef & {
 
 export type SaveRowsResult =
   | { ok: true }
-  | { ok: false; message: string; conflicts?: RowConflict[]; rowsNotInSetup?: RowRef[] };
+  | { ok: false; message: string; conflicts?: RowConflict[]; rowsNotInSetup?: RowRef[]; rowsNotYetBuilt?: RowRef[] };
 
 type Props = {
-  planting: { id: string; varietyName: string; planting_date: string; pull_out_date: string | null; rows: RowRef[] };
+  planting: { id: string | null; varietyName: string; planting_date: string; pull_out_date: string | null; rows: RowRef[] };
   greenhouse: PlantsGreenhouse;
   others: OtherPlanting[];
   map: GreenhouseMapResponse["map"];
@@ -133,22 +137,8 @@ export function LinkRowsDialog({ planting, greenhouse, others, map, onSave, onOp
     () => [...selection].map(fromKey).sort((a, b) => (groupName.get(a.group_id) ?? "").localeCompare(groupName.get(b.group_id) ?? "") || a.row_number - b.row_number),
     [selection, groupName]
   );
-  const summary = useMemo(() => {
-    let m2 = 0, plants = 0, heads = 0, missingArea = 0, missingPlants = 0;
-    for (const r of selectedRows) {
-      const s = setupRows.get(key(r));
-      // The size that applies on this planting's date (Setup → Map measurements).
-      const area = s ? rowAreaOn(s, planting.planting_date).area : null;
-      if (area) m2 += area; else missingArea += 1;
-      const p = s && s.slab_count > 0 && s.plants_per_slab > 0 ? s.slab_count * s.plants_per_slab : null;
-      if (p === null) missingPlants += 1;
-      else {
-        plants += p;
-        heads += p * (s?.stems_per_plant ?? 0);
-      }
-    }
-    return { rows: selectedRows.length, m2, plants, heads, missingArea, missingPlants };
-  }, [selectedRows, setupRows, planting.planting_date]);
+  // Area uses the size in effect on this planting's date (Setup → Map measurements); missing inputs are flagged, not zero.
+  const summary = useMemo(() => selectionTotals(greenhouse, selectedRows, planting.planting_date), [greenhouse, selectedRows, planting.planting_date]);
   const occupiedInSelection = selectedRows.filter((r) => occupiedBy.has(key(r)));
 
   const describe = (refs: RowRef[]) => {
@@ -198,7 +188,7 @@ export function LinkRowsDialog({ planting, greenhouse, others, map, onSave, onOp
     if (result.ok) return; // the page closes the window and returns to the card
     setError(result.message);
     setConflicts(result.conflicts ?? []);
-    setNotInSetup(result.rowsNotInSetup ?? []);
+    setNotInSetup([...(result.rowsNotInSetup ?? []), ...(result.rowsNotYetBuilt ?? [])]);
   }
 
   // Conflicts grouped by the planting that holds the rows.
@@ -329,10 +319,13 @@ export function LinkRowsDialog({ planting, greenhouse, others, map, onSave, onOp
             <strong>{plural(summary.rows, "row")} selected</strong>
           </p>
           <dl className="plants-link-summary">
-            <div><dt>Area</dt><dd>{fmt(summary.m2, 1)} m²{summary.missingArea ? <span className="plants-missing"> + {plural(summary.missingArea, "row")} missing</span> : null}</dd></div>
-            <div><dt>Plants</dt><dd>{fmt(summary.plants)}{summary.missingPlants ? <span className="plants-missing"> + {plural(summary.missingPlants, "row")} missing</span> : null}</dd></div>
-            <div><dt>Heads</dt><dd>{fmt(summary.heads)}</dd></div>
+            <div><dt>Area</dt><dd>{fmt(summary.m2.value, 1)} m²{summary.m2.missingRows ? <span className="plants-missing"> + {plural(summary.m2.missingRows, "row")} missing</span> : null}</dd></div>
+            <div><dt>Plants</dt><dd>{fmt(summary.plants.value)}{summary.plants.missingRows ? <span className="plants-missing"> + {plural(summary.plants.missingRows, "row")} missing</span> : null}</dd></div>
+            <div><dt>Heads</dt><dd>{fmt(summary.heads.value)}{summary.heads.missingRows ? <span className="plants-missing"> + {plural(summary.heads.missingRows, "row")} missing</span> : null}</dd></div>
           </dl>
+          {summary.notYetBuilt.length ? (
+            <p className="plants-missing" role="note">Not in the greenhouse yet on {formatDate(planting.planting_date)}: {describe(summary.notYetBuilt)}.</p>
+          ) : null}
           {selectedRows.length ? <p className="plants-link-rows">{describe(selectedRows)}</p> : null}
           {selectedRows.length ? <button type="button" className="secondary" onClick={() => setSelection(new Set())}>Clear selection</button> : null}
           {occupiedInSelection.length && !conflicts.length ? (
@@ -381,7 +374,7 @@ export function LinkRowsDialog({ planting, greenhouse, others, map, onSave, onOp
             </div>
           ) : null}
           {notInSetup.length ? (
-            <p className="form-error" role="alert">Not in Greenhouse Setup: {describe(notInSetup)}.</p>
+            <p className="form-error" role="alert">Can't be planted on this date: {describe(notInSetup)}.</p>
           ) : null}
 
           <div className="form-actions">

@@ -126,7 +126,7 @@ export async function loadPlantsGreenhouse(organizationId: string) {
       planting_date: isoDate(v.planting_date),
       pull_out_date: isoDate(v.pull_out_date)
     })),
-    products: products.map((p) => ({ code: p.code, name: p.name, status: p.status }))
+    products: products.map((p) => ({ code: p.code, name: p.name, status: p.status, tracksColour: p.tracksColour }))
   };
 }
 

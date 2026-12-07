@@ -1,17 +1,19 @@
-import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { apiFetch } from "../lib/api";
 import { usePermissions } from "../hooks/usePermissions";
-import { ModalOverlay } from "../components/ModalOverlay";
 import { LinkRowsDialog, dayBefore, formatDate, type OtherPlanting, type RowConflict, type SaveRowsResult } from "../components/plants/LinkRowsDialog";
 import { PlantingEditor, type EditorResult } from "../components/plants/PlantingEditor";
+import { AddPlantingDialog, type AddPlantingPayload, type AddPlantingResult } from "../components/plants/AddPlantingDialog";
 import type { GreenhouseMapResponse } from "../lib/greenhouseMap/types";
 import { buildBoard, compressRows, type DatedPlantingsData, type Measure, type PlantingCard, type PlantingStatus, type RowRef } from "../lib/plants/plantingCards";
 
 // Crop Planner → Plants (PREVIEW of the dated planting model, 0162): cards in
 // Active, Upcoming and Past, each a variety on its own rows from its planting
-// date to its optional pull-out date. Add planting → choose variety → set
-// dates → Link rows → Save rows (this planting only). Edit planting changes one
+// date to its optional pull-out date. Add planting is one flow: crop and an
+// existing or new variety, dates, Link rows (checked, not saved), then Save
+// planting writes the variety, planting and rows together. A card's Link rows
+// → Save rows changes that planting only. Edit planting changes one
 // planting's dates or ends some of its rows early (partial pull-out). Dates are
 // compared with the organization's local today. This preview never reads or
 // writes Greenhouse Setup's live assignments.
@@ -27,7 +29,6 @@ const SECTIONS: Array<{ status: PlantingStatus; title: string; empty: string }> 
 const COLOR_SWATCH: Record<string, string> = { red: "#d64545", orange: "#e8862a", yellow: "#e2c12b", green: "#3f9a4f" };
 
 type OnDate = { date: string; today: string; totals: Array<{ variety_id: string; rows: number; m2: number; plants: number; heads: number; rows_missing_inputs: number }> };
-type AddForm = { cropCode: string; varietyId: string; plantingDate: string; pullOutDate: string; error?: string };
 type Editing = { plantingId: string; focusRows?: RowRef[]; suggestedEndDate?: string; openedFrom?: string };
 
 async function readJson(res: Response) {
@@ -121,7 +122,7 @@ export function PlantsPage() {
   const [map, setMap] = useState<GreenhouseMapResponse["map"] | undefined>(undefined);
   const [error, setError] = useState<string | null>(null);
   const [linking, setLinking] = useState<string | null>(null);
-  const [addForm, setAddForm] = useState<AddForm | null>(null);
+  const [adding, setAdding] = useState(false);
   const [editing, setEditing] = useState<Editing | null>(null);
   const [highlight, setHighlight] = useState<string | null>(null);
   const highlightTimer = useRef<number | null>(null);
@@ -156,7 +157,7 @@ export function PlantsPage() {
     highlightTimer.current = window.setTimeout(() => setHighlight(null), 2500);
   }, [highlight, board]);
 
-  async function openLink(id: string) {
+  async function ensureMap() {
     if (map === undefined) {
       try {
         const res = await apiFetch("/api/greenhouse-map");
@@ -166,6 +167,9 @@ export function PlantsPage() {
         setMap(null);
       }
     }
+  }
+  async function openLink(id: string) {
+    await ensureMap();
     setLinking(id);
   }
 
@@ -186,30 +190,40 @@ export function PlantsPage() {
     }
   }
 
-  const activeCrops = (data?.products ?? []).filter((p) => p.status === "active");
-  function openAdd() {
-    const crop = activeCrops.find((c) => c.code === "bell_pepper")?.code ?? activeCrops[0]?.code ?? "";
-    setAddForm({ cropCode: crop, varietyId: "", plantingDate: "", pullOutDate: "" });
-  }
-  async function submitAdd(e: FormEvent) {
-    e.preventDefault();
-    if (!addForm) return;
-    const f = addForm;
+  // Add planting → Link rows → Save rows: are these rows free on these dates? Nothing is written.
+  async function checkRows(body: { planting_date: string; pull_out_date: string | null; rows: RowRef[] }): Promise<SaveRowsResult> {
     try {
-      const res = await apiFetch(PLANTINGS_URL, {
-        method: "POST",
-        body: JSON.stringify({ variety_id: f.varietyId, planting_date: f.plantingDate, pull_out_date: f.pullOutDate || null })
-      });
-      const body = await readJson(res);
+      const res = await apiFetch(`${PLANTINGS_URL}/check-rows`, { method: "POST", body: JSON.stringify(body) });
+      const json = await readJson(res);
       if (!res.ok) {
-        setAddForm({ ...f, error: body?.message ?? "Saving failed. Nothing was changed." });
-        return;
+        return { ok: false, message: json?.message ?? "The rows couldn't be checked.", conflicts: json?.conflicts, rowsNotInSetup: json?.rowsNotInSetup, rowsNotYetBuilt: json?.rowsNotYetBuilt };
       }
-      setAddForm(null);
-      await load();
-      setHighlight(body.id);
+      return { ok: true };
     } catch {
-      setAddForm({ ...f, error: "Saving failed (no connection). Nothing was changed." });
+      return { ok: false, message: "The rows couldn't be checked (no connection). Nothing was changed." };
+    }
+  }
+  // Save planting: the new variety (if any), the planting and its rows, together or not at all.
+  async function savePlanting(payload: AddPlantingPayload): Promise<AddPlantingResult> {
+    try {
+      const res = await apiFetch(PLANTINGS_URL, { method: "POST", body: JSON.stringify(payload) });
+      const json = await readJson(res);
+      if (!res.ok) {
+        return {
+          ok: false,
+          message: json?.message ?? "Saving failed. Nothing was saved.",
+          conflicts: json?.conflicts,
+          rowsNotInSetup: json?.rowsNotInSetup,
+          rowsNotYetBuilt: json?.rowsNotYetBuilt,
+          existingVariety: json?.existingVariety
+        };
+      }
+      await load();
+      setAdding(false);
+      setHighlight(json.id);
+      return { ok: true };
+    } catch {
+      return { ok: false, message: "Saving failed (no connection). Nothing was saved." };
     }
   }
 
@@ -235,10 +249,14 @@ export function PlantsPage() {
   }
 
   const linkingPlanting = data?.plantings.find((p) => p.id === linking) ?? null;
-  const others: OtherPlanting[] = (data?.plantings ?? [])
-    .filter((p) => p.id !== linking)
-    .map((p) => ({ id: p.id, varietyName: varietyName.get(p.variety_id) ?? "Unknown variety", planting_date: p.planting_date, pull_out_date: p.pull_out_date, rows: p.rows }));
-  const cropVarieties = (data?.varieties ?? []).filter((v) => (v.product_code ?? "bell_pepper") === addForm?.cropCode && v.status !== "inactive");
+  const allPlantings: OtherPlanting[] = (data?.plantings ?? []).map((p) => ({
+    id: p.id,
+    varietyName: varietyName.get(p.variety_id) ?? "Unknown variety",
+    planting_date: p.planting_date,
+    pull_out_date: p.pull_out_date,
+    rows: p.rows
+  }));
+  const others = allPlantings.filter((p) => p.id !== linking);
   const editedPlanting = data?.plantings.find((p) => p.id === editing?.plantingId) ?? null;
   const todayTotals = today?.totals.reduce(
     (t, v) => ({ varieties: t.varieties + 1, rows: t.rows + v.rows, m2: t.m2 + v.m2, plants: t.plants + v.plants, heads: t.heads + v.heads, missing: t.missing + v.rows_missing_inputs }),
@@ -254,7 +272,7 @@ export function PlantsPage() {
             come from <Link to="/setup/map">Setup → Map</Link>; a card's area uses the sizes in effect on its planting date.
           </p>
         </div>
-        {canEdit && data ? <button type="button" onClick={openAdd}>+ Add planting</button> : null}
+        {canEdit && data ? <button type="button" onClick={() => setAdding(true)}>+ Add planting</button> : null}
       </header>
       <p className="plants-preview-banner" role="note">
         Preview of dated plantings. These plantings are kept apart from Greenhouse Setup's live variety assignments, which nothing here changes.
@@ -358,38 +376,25 @@ export function PlantsPage() {
           onClose={() => {
             const id = editing.plantingId;
             setEditing(null);
-            if (!linking) setHighlight(id);
+            if (!linking && !adding) setHighlight(id);
           }}
         />
       ) : null}
 
-      {addForm ? (
-        <ModalOverlay onClose={() => setAddForm(null)} contentClassName="variety-modal" titleId="plants-add-title" trapFocus>
-          <h2 id="plants-add-title">Add planting</h2>
-          <form className="varieties-form" onSubmit={submitAdd}>
-            <label>
-              Crop
-              <select value={addForm.cropCode} onChange={(e) => setAddForm({ ...addForm, cropCode: e.target.value, varietyId: "" })}>
-                {activeCrops.map((c) => <option key={c.code} value={c.code}>{c.name}</option>)}
-              </select>
-            </label>
-            <label>
-              Variety
-              <select value={addForm.varietyId} onChange={(e) => setAddForm({ ...addForm, varietyId: e.target.value })} required>
-                <option value="">Choose a variety…</option>
-                {cropVarieties.map((v) => <option key={v.id} value={v.id}>{v.name}</option>)}
-              </select>
-            </label>
-            <label>Planting date<input type="date" value={addForm.plantingDate} onChange={(e) => setAddForm({ ...addForm, plantingDate: e.target.value })} required /></label>
-            <label>Pull-out date (optional)<input type="date" value={addForm.pullOutDate} min={addForm.plantingDate || undefined} onChange={(e) => setAddForm({ ...addForm, pullOutDate: e.target.value })} /></label>
-            <p className="form-hint">The planting counts from its planting date in the greenhouse's time zone. Rows are linked next, with Link rows.</p>
-            {addForm.error ? <p className="form-error" role="alert">{addForm.error}</p> : null}
-            <div className="form-actions">
-              <button type="submit">Add planting</button>
-              <button type="button" className="secondary" onClick={() => setAddForm(null)}>Cancel</button>
-            </div>
-          </form>
-        </ModalOverlay>
+      {adding && data ? (
+        <AddPlantingDialog
+          data={data}
+          others={allPlantings}
+          map={map ?? null}
+          onNeedMap={ensureMap}
+          checkRows={checkRows}
+          save={savePlanting}
+          onOpenPlanting={(plantingId, rows, plantingDate, name) =>
+            setEditing({ plantingId, focusRows: rows, suggestedEndDate: plantingDate ? dayBefore(plantingDate) : undefined, openedFrom: name })
+          }
+          suspended={Boolean(editing)}
+          onCancel={() => setAdding(false)}
+        />
       ) : null}
     </section>
   );

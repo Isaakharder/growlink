@@ -3,7 +3,7 @@
 // section fallback, missing flagged; the map drawing never used), rows keep
 // their ids, moving a row on the map changes nothing measured, and resizing or
 // adding rows for a future season changes neither today's nor past figures.
-// The real routers run on PGlite with 0148-0150 and 0155-0163 applied verbatim.
+// The real routers run on PGlite with 0148-0150 and 0155, 0162 and 0163 applied verbatim.
 // Run: node --require tsx/cjs --test src/routes/__tests__/rowMeasurements.http.test.ts
 import { test, before, after, beforeEach } from "node:test";
 import assert from "node:assert/strict";

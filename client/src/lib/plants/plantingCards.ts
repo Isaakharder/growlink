@@ -55,12 +55,57 @@ export type PlantsGreenhouse = {
     planting_date: string | null;
     pull_out_date: string | null;
   }>;
-  products: Array<{ code: string; name: string; status: string }>;
+  products: Array<{ code: string; name: string; status: string; tracksColour?: boolean }>;
 };
 
 export type RowRef = { group_id: string; row_number: number };
 /** A planting's row; pull_out_date is the row's own (partial pull-out), if it ends before the planting. */
 export type PlantingRowRef = RowRef & { pull_out_date?: string | null };
+
+export type SelectionTotals = {
+  rows: number;
+  m2: Measure;
+  plants: Measure;
+  heads: Measure;
+  /** Selected rows Greenhouse Setup doesn't have. */
+  notInSetup: RowRef[];
+  /** Selected rows that aren't in the greenhouse yet on the date (added for a later season). */
+  notYetBuilt: RowRef[];
+};
+
+/**
+ * What a set of rows adds up to for a planting on a date: m² from the
+ * measured size in effect that day, plants from slabs × plants per slab,
+ * heads from plants × stems per plant. A row missing an input is counted as
+ * missing for that figure, never as zero. Each row counts once.
+ */
+export function selectionTotals(greenhouse: Pick<PlantsGreenhouse, "rows">, rows: RowRef[], date: string): SelectionTotals {
+  const byKey = new Map(greenhouse.rows.map((r) => [`${r.group_id}:${r.row_number}`, r]));
+  const totals: SelectionTotals = { rows: 0, m2: zero(), plants: zero(), heads: zero(), notInSetup: [], notYetBuilt: [] };
+  const seen = new Set<string>();
+  for (const ref of rows) {
+    const k = `${ref.group_id}:${ref.row_number}`;
+    if (seen.has(k)) continue;
+    seen.add(k);
+    totals.rows += 1;
+    const row = byKey.get(k);
+    if (!row) {
+      totals.notInSetup.push(ref);
+      add(totals.m2, null);
+      add(totals.plants, null);
+      add(totals.heads, null);
+      continue;
+    }
+    const { area, notYet } = rowAreaOn(row, date);
+    if (notYet) totals.notYetBuilt.push(ref);
+    const plants = row.slab_count > 0 && row.plants_per_slab > 0 ? row.slab_count * row.plants_per_slab : null;
+    const heads = plants !== null && row.stems_per_plant && row.stems_per_plant > 0 ? plants * row.stems_per_plant : null;
+    add(totals.m2, area);
+    add(totals.plants, plants);
+    add(totals.heads, heads);
+  }
+  return totals;
+}
 
 /** A row's last day in the ground: the earlier of its own pull-out date and its planting's (null = open-ended). */
 export function rowEnd(rowPullOut: string | null | undefined, plantingPullOut: string | null): string | null {

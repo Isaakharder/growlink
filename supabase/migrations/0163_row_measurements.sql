@@ -34,7 +34,7 @@
 -- reviewed step (it only inserts measurement rows; greenhouse_rows is not
 -- changed by the copy).
 --
--- Access: service role only (RLS on, no policies), like 0154-0162.
+-- Access: service role only (RLS on, no policies), like 0154, 0155 and 0162.
 
 begin;
 

@@ -1,6 +1,12 @@
 // Dated plantings (migration 0162, PREVIEW for review): a planting is one
 // variety on a set of rows from its planting date to its optional pull-out
-// date. Add planting → choose variety → set dates → Link rows → Save rows.
+// date. Add planting is one flow: choose a crop and an existing variety or
+// name a new one, set the dates, Link rows (checked, not saved), then Save
+// planting writes the new variety (if any), the planting and its rows in one
+// transaction (create_planting_with_rows), so a failed save leaves nothing.
+// Varieties keep only reusable details (name, crop, case weight, colour); the
+// dates and rows belong to the planting, so a variety can be planted again
+// next season.
 //
 // Nothing is ended or replaced silently. Saving rows that another planting
 // occupies at an overlapping time (or indefinitely, when it has no pull-out
@@ -19,6 +25,7 @@ import { supabase } from "../config/supabase";
 import { sendSafeError } from "../utils/safeError";
 import { requireAnyPermission, requirePermission } from "../middleware/requirePermission";
 import { fetchAll, isoDate, loadPlantsGreenhouse } from "./plantings";
+import { loadOrganizationProducts } from "../utils/organizationProducts";
 
 const datedPlantingsRouter = Router();
 const canView = requireAnyPermission(["greenhouse_setup:view", "greenhouse_setup:edit"]);
@@ -269,27 +276,140 @@ datedPlantingsRouter.get("/crop-planner/dated-plantings/on", canView, async (req
   }
 });
 
-// Add planting: variety, planting date, optional pull-out date. No rows yet.
+/**
+ * Rows a planting from plantingDate may use: each must be in Greenhouse Setup
+ * and already in the greenhouse on that date (rows added in Setup → Map for a
+ * later season exist only from their first measurement's date).
+ */
+async function checkRowsExist(organizationId: string, rows: RowRef[], plantingDate: string) {
+  if (rows.length === 0) return;
+  const greenhouse = await loadPlantsGreenhouse(organizationId);
+  const byKey = new Map(greenhouse.rows.map((r) => [rowKey(r), r]));
+  const notInSetup = rows.filter((r) => !byKey.has(rowKey(r)));
+  if (notInSetup.length) throw new InputError("Some rows aren't in Greenhouse Setup", 400, { rowsNotInSetup: notInSetup });
+  const notYetBuilt = rows
+    .map((r) => ({ ...r, available_from: (byKey.get(rowKey(r)) as { available_from?: string | null } | undefined)?.available_from ?? null }))
+    .filter((r) => r.available_from && r.available_from > plantingDate);
+  if (notYetBuilt.length) {
+    throw new InputError("Some rows aren't in the greenhouse yet on this planting's date", 400, { rowsNotYetBuilt: notYetBuilt });
+  }
+}
+
+const VARIETY_COLOURS = ["red", "orange", "yellow", "green"];
+type NewVariety = { name: string; product_code: string; case_kg: number; color: string | null };
+
+/**
+ * A new variety named in Add planting: a name not already used in the
+ * organization (any crop, any case), an enabled crop, a case weight of 0 or
+ * more, and a colour exactly when the crop tracks colour (Bell Peppers).
+ */
+async function parseNewVariety(organizationId: string, value: unknown): Promise<NewVariety> {
+  const v = (value ?? {}) as Record<string, unknown>;
+  const name = typeof v.name === "string" ? v.name.trim() : "";
+  if (!name) throw new InputError("Name the new variety");
+  if (name.length > 120) throw new InputError("A variety name must be 120 characters or fewer");
+  const code = typeof v.product_code === "string" ? v.product_code : "";
+  const product = (await loadOrganizationProducts(organizationId)).find((p) => p.code === code && p.status === "active");
+  if (!product) throw new InputError("Choose a crop your organization has enabled");
+  const caseKg = v.case_kg === undefined || v.case_kg === null || v.case_kg === "" ? NaN : Number(v.case_kg);
+  if (!Number.isFinite(caseKg) || caseKg < 0) throw new InputError("Case weight must be 0 kg or more");
+  const colour = typeof v.color === "string" && v.color.trim() ? v.color.trim().toLowerCase() : null;
+  if (product.tracksColour && !VARIETY_COLOURS.includes(colour ?? "")) throw new InputError(`Choose a colour for the new ${product.name} variety`);
+  if (!product.tracksColour && colour) throw new InputError(`${product.name} varieties have no colour`);
+
+  const { data, error } = await supabase.from("varieties").select("id, name, product_code").eq("organization_id", organizationId);
+  if (error) throw error;
+  const taken = ((data ?? []) as Array<{ id: string; name: string; product_code: string | null }>).find((x) => x.name.trim().toLowerCase() === name.toLowerCase());
+  if (taken) {
+    throw new InputError(`There's already a variety called ${taken.name}. Choose it from the list instead.`, 409, {
+      existingVariety: { id: taken.id, name: taken.name, product_code: taken.product_code }
+    });
+  }
+  return { name, product_code: product.code, case_kg: caseKg, color: colour };
+}
+
+// Link rows, while adding a planting: are these rows free for these dates?
+// Writes nothing. 409 lists the rows another planting holds at an overlapping
+// time, with that planting, as Save rows does for an existing planting.
+datedPlantingsRouter.post("/crop-planner/dated-plantings/check-rows", canEdit, async (req, res) => {
+  const organizationId = req.organizationId as string;
+  try {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const plantingDate = parseDate(body.planting_date, "planting_date", true) as string;
+    const pullOutDate = parseDate(body.pull_out_date, "pull_out_date", false);
+    if (pullOutDate && pullOutDate < plantingDate) throw new InputError("The pull-out date can't be before the planting date");
+    const rows = parseRows(body.rows);
+    await checkRowsExist(organizationId, rows, plantingDate);
+    const conflicts = await findConflicts(organizationId, { id: null, planting_date: plantingDate, pull_out_date: pullOutDate }, rows);
+    if (conflicts.length) throw new InputError("Some rows are already linked to another planting at that time", 409, { conflicts });
+    return res.json({ ok: true, rows });
+  } catch (error) {
+    return handleError(res, error, "Failed to check the rows.", "Dated planting row check error:");
+  }
+});
+
+// Save planting: an existing variety (variety_id) or a new one (new_variety),
+// the dates, and the rows, written together or not at all.
 datedPlantingsRouter.post("/crop-planner/dated-plantings", canEdit, async (req, res) => {
   const organizationId = req.organizationId as string;
   try {
     const body = (req.body ?? {}) as Record<string, unknown>;
-    const varietyId = typeof body.variety_id === "string" ? body.variety_id : "";
-    if (!UUID.test(varietyId)) throw new InputError("Choose a variety");
     const plantingDate = parseDate(body.planting_date, "planting_date", true) as string;
     const pullOutDate = parseDate(body.pull_out_date, "pull_out_date", false);
     if (pullOutDate && pullOutDate < plantingDate) throw new InputError("The pull-out date can't be before the planting date");
-    const { data: variety, error: varietyError } = await supabase.from("varieties").select("id").eq("id", varietyId).eq("organization_id", organizationId).maybeSingle();
-    if (varietyError) throw varietyError;
-    if (!variety) throw new InputError("Choose a variety");
     const notes = typeof body.notes === "string" && body.notes.trim() ? body.notes.trim().slice(0, 2000) : null;
-    const { data, error } = await supabase
-      .from("plantings")
-      .insert({ organization_id: organizationId, variety_id: varietyId, planting_date: plantingDate, pull_out_date: pullOutDate, notes, created_by: req.userId ?? null, updated_by: req.userId ?? null })
-      .select("id, variety_id, planting_date, pull_out_date, notes")
-      .single();
-    if (error) throw error;
-    return res.status(201).json({ ...toPlanting(data as Record<string, unknown>), rows: [] });
+    const rows = body.rows === undefined ? [] : parseRows(body.rows);
+
+    let varietyId: string | null = null;
+    let newVariety: NewVariety | null = null;
+    if (body.new_variety !== undefined && body.new_variety !== null) {
+      if (body.variety_id) throw new InputError("Choose a variety or name a new one, not both");
+      newVariety = await parseNewVariety(organizationId, body.new_variety);
+    } else {
+      varietyId = typeof body.variety_id === "string" ? body.variety_id : "";
+      if (!UUID.test(varietyId)) throw new InputError("Choose a variety");
+      const { data: variety, error: varietyError } = await supabase.from("varieties").select("id").eq("id", varietyId).eq("organization_id", organizationId).maybeSingle();
+      if (varietyError) throw varietyError;
+      if (!variety) throw new InputError("Choose a variety");
+    }
+
+    await checkRowsExist(organizationId, rows, plantingDate);
+    const planned = { id: null, planting_date: plantingDate, pull_out_date: pullOutDate };
+    const conflicts = await findConflicts(organizationId, planned, rows);
+    if (conflicts.length) throw new InputError("Some rows are already linked to another planting at that time. Nothing was saved.", 409, { conflicts });
+
+    const { data, error } = await supabase.rpc("create_planting_with_rows", {
+      p_organization_id: organizationId,
+      p_variety_id: varietyId,
+      p_new_variety: newVariety,
+      p_planting_date: plantingDate,
+      p_pull_out_date: pullOutDate,
+      p_notes: notes,
+      p_rows: rows,
+      p_user_id: req.userId ?? null
+    });
+    if (error) {
+      const code = (error as { code?: string }).code;
+      if (code === "23P01") {
+        // Someone linked these rows between our check and our save; nothing of ours was written.
+        const late = await findConflicts(organizationId, planned, rows);
+        return res.status(409).json({ message: "Some rows were just linked to another planting. Nothing was saved.", conflicts: late });
+      }
+      if (code === "23505" && newVariety) {
+        return res.status(409).json({ message: `There's already a variety called ${newVariety.name}. Nothing was saved.` });
+      }
+      throw error;
+    }
+    const saved = data as { planting_id: string; variety_id: string; variety_created: boolean; rows: number };
+    return res.status(201).json({
+      id: saved.planting_id,
+      variety_id: saved.variety_id,
+      variety_created: saved.variety_created,
+      planting_date: plantingDate,
+      pull_out_date: pullOutDate,
+      notes,
+      rows
+    });
   } catch (error) {
     return handleError(res, error, "Failed to add the planting.", "Dated planting create error:");
   }
@@ -333,18 +453,7 @@ datedPlantingsRouter.put("/crop-planner/dated-plantings/:id/rows", canEdit, asyn
     const planting = await loadPlanting(String(req.params.id), organizationId);
     const rows = parseRows((req.body ?? {}).rows);
 
-    const greenhouse = await loadPlantsGreenhouse(organizationId);
-    const setupKeys = new Set(greenhouse.rows.map(rowKey));
-    const notInSetup = rows.filter((r) => !setupKeys.has(rowKey(r)));
-    if (notInSetup.length) throw new InputError("Some rows aren't in Greenhouse Setup", 400, { rowsNotInSetup: notInSetup });
-    // Rows added in Setup → Map for a later season exist only from their first measurement's date.
-    const byKey = new Map(greenhouse.rows.map((r) => [rowKey(r), r]));
-    const notYetBuilt = rows
-      .map((r) => ({ ...r, available_from: (byKey.get(rowKey(r)) as { available_from?: string | null } | undefined)?.available_from ?? null }))
-      .filter((r) => r.available_from && r.available_from > planting.planting_date);
-    if (notYetBuilt.length) {
-      throw new InputError("Some rows aren't in the greenhouse yet on this planting's date", 400, { rowsNotYetBuilt: notYetBuilt });
-    }
+    await checkRowsExist(organizationId, rows, planting.planting_date);
 
     // Only this planting changes. Rows it keeps keep their own pull-out dates.
     const kept = new Map((await ownRows(organizationId, planting.id)).map((r) => [rowKey(r), r.pull_out_date]));

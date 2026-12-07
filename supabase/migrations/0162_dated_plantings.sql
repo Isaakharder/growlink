@@ -242,6 +242,70 @@ begin
 end;
 $$;
 
+-- Add planting in one step (Crop Planner → Plants): optionally a new variety,
+-- the planting with its dates, and its rows, all in one transaction. If any
+-- part fails (the variety name is taken, a row overlaps another planting, a
+-- date is wrong) nothing is written, so a failed save never leaves a variety
+-- or a planting behind. No other planting is changed.
+--   p_variety_id   an existing variety of the organization, or null with
+--   p_new_variety  {"name": "...", "product_code": "...", "case_kg": 5.0,
+--                   "color": "red" | null}; the server has already checked the
+--                   crop is enabled and the colour fits it (0148's trigger and
+--                   the varieties constraints check again here).
+--   p_rows         [{"group_id": "...", "row_number": 1}, ...] (may be empty)
+create or replace function public.create_planting_with_rows(
+  p_organization_id uuid,
+  p_variety_id      uuid,
+  p_new_variety     jsonb,
+  p_planting_date   date,
+  p_pull_out_date   date,
+  p_notes           text,
+  p_rows            jsonb,
+  p_user_id         uuid
+)
+returns jsonb
+language plpgsql
+set search_path = public
+as $$
+declare
+  v_variety_id uuid := p_variety_id;
+  v_created    boolean := false;
+  v_planting   uuid;
+  v_count      integer;
+begin
+  perform public.plantings_lock_organization(p_organization_id);
+
+  if v_variety_id is null then
+    if p_new_variety is null or coalesce(trim(p_new_variety ->> 'name'), '') = '' then
+      raise exception 'Choose a variety or name a new one' using errcode = 'check_violation';
+    end if;
+    insert into public.varieties (organization_id, name, product_code, case_kg, color, area_m2, status)
+    values (
+      p_organization_id,
+      trim(p_new_variety ->> 'name'),
+      p_new_variety ->> 'product_code',
+      coalesce((p_new_variety ->> 'case_kg')::numeric, 0),
+      nullif(p_new_variety ->> 'color', ''),
+      0,
+      'active'
+    )
+    returning id into v_variety_id;
+    v_created := true;
+  end if;
+
+  insert into public.plantings (organization_id, variety_id, planting_date, pull_out_date, notes, created_by, updated_by)
+  values (p_organization_id, v_variety_id, p_planting_date, p_pull_out_date, p_notes, p_user_id, p_user_id)
+  returning id into v_planting;
+
+  insert into public.planting_rows (planting_id, organization_id, group_id, row_number)
+  select distinct v_planting, p_organization_id, (x ->> 'group_id')::uuid, (x ->> 'row_number')::integer
+    from jsonb_array_elements(coalesce(p_rows, '[]'::jsonb)) x;
+  get diagnostics v_count = row_count;
+
+  return jsonb_build_object('planting_id', v_planting, 'variety_id', v_variety_id, 'variety_created', v_created, 'rows', v_count);
+end;
+$$;
+
 -- Partial pull-out for one planting: sets (or clears, with null) the own
 -- pull-out date of the listed rows of p_planting_id only. Overlaps refuse the
 -- whole change.
@@ -305,6 +369,8 @@ revoke all on function public.planting_rows_check() from anon, authenticated, pu
 revoke all on function public.set_planting_rows(uuid, uuid, jsonb, uuid) from anon, authenticated, public;
 revoke all on function public.set_planting_rows_pull_out(uuid, uuid, jsonb, date, uuid) from anon, authenticated, public;
 revoke all on function public.plantings_on(uuid, date) from anon, authenticated, public;
+revoke all on function public.create_planting_with_rows(uuid, uuid, jsonb, date, date, text, jsonb, uuid) from anon, authenticated, public;
+grant execute on function public.create_planting_with_rows(uuid, uuid, jsonb, date, date, text, jsonb, uuid) to service_role;
 grant execute on function public.set_planting_rows(uuid, uuid, jsonb, uuid) to service_role;
 grant execute on function public.set_planting_rows_pull_out(uuid, uuid, jsonb, date, uuid) to service_role;
 grant execute on function public.plantings_on(uuid, date) to service_role;
@@ -333,6 +399,7 @@ commit;
 
 -- ROLLBACK (drops every dated planting; greenhouse_variety_assignments is unaffected):
 -- begin;
+-- drop function if exists public.create_planting_with_rows(uuid, uuid, jsonb, date, date, text, jsonb, uuid);
 -- drop function if exists public.plantings_on(uuid, date);
 -- drop function if exists public.set_planting_rows_pull_out(uuid, uuid, jsonb, date, uuid);
 -- drop function if exists public.set_planting_rows(uuid, uuid, jsonb, uuid);

@@ -3,8 +3,10 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-// Crop Planner → Plants, preview of dated plantings: Add planting → choose
-// variety → dates → Link rows → Save rows (this planting only). Conflicts list
+// Crop Planner → Plants, preview of dated plantings: Add planting is one flow
+// (crop, existing or new variety, dates, Link rows checked but not saved,
+// Save planting writes it all together); a card's Link rows → Save rows
+// changes that planting only. Conflicts list
 // the exact rows and the planting they're linked to; the person leaves them
 // out or opens that planting in its own editor, where some rows can be ended
 // early (partial pull-out) without ending the planting.
@@ -26,6 +28,7 @@ type Planting = { id: string; variety_id: string; planting_date: string; pull_ou
 let plantings: Planting[];
 let writes: Array<{ path: string; method: string; body: any }>;
 let failNextRowsSave: "server" | "network" | null;
+let failNextPlantingSave: "server" | null;
 let nextId: number;
 
 const greenhouse = {
@@ -36,13 +39,19 @@ const greenhouse = {
     ...Array.from({ length: 10 }, (_, i) => ({ group_id: P1, row_number: i + 1, slab_count: 106, plants_per_slab: 3, stems_per_plant: 2, area_m2: 100 })),
     ...Array.from({ length: 4 }, (_, i) => ({ group_id: P2, row_number: i + 1, slab_count: 90, plants_per_slab: 4, stems_per_plant: 1, area_m2: 80 }))
   ],
-  varieties: [
-    { id: "cad", name: "Cadalora", color: "red", status: "active", product_code: "bell_pepper", planting_date: null, pull_out_date: null },
-    { id: "cad27", name: "Cadalora 2027", color: "red", status: "active", product_code: "bell_pepper", planting_date: null, pull_out_date: null },
-    { id: "bon", name: "Bonbon", color: null, status: "active", product_code: "cucumber", planting_date: null, pull_out_date: null }
-  ],
-  products: [{ code: "bell_pepper", name: "Bell Peppers", status: "active" }, { code: "cucumber", name: "Cucumbers", status: "active" }]
+  varieties: [] as Array<{ id: string; name: string; color: string | null; status: string; product_code: string; planting_date: null; pull_out_date: null }>,
+  products: [
+    { code: "bell_pepper", name: "Bell Peppers", status: "active", tracksColour: true },
+    { code: "cucumber", name: "Cucumbers", status: "active", tracksColour: false },
+    { code: "pencil_pepper", name: "Pencil Peppers", status: "active", tracksColour: false }
+  ]
 };
+const VARIETIES = [
+  { id: "cad", name: "Cadalora", color: "red", status: "active", product_code: "bell_pepper", planting_date: null, pull_out_date: null },
+  { id: "cad27", name: "Cadalora 2027", color: "red", status: "active", product_code: "bell_pepper", planting_date: null, pull_out_date: null },
+  { id: "bon", name: "Bonbon", color: null, status: "active", product_code: "cucumber", planting_date: null, pull_out_date: null }
+];
+const ROWS = structuredClone(greenhouse.rows) as Array<(typeof greenhouse.rows)[number] & { measurements?: Array<{ effective_from: string | null; width_m: number; length_m: number; area_m2: number }> }>;
 const rows = (from: number, to: number, group = P1): Row[] => Array.from({ length: to - from + 1 }, (_, i) => ({ group_id: group, row_number: from + i, pull_out_date: null }));
 const refs = (from: number, to: number, group = P1) => rows(from, to, group).map(({ group_id, row_number }) => ({ group_id, row_number }));
 const end = (rowEnd: string | null, pEnd: string | null) => (rowEnd && pEnd ? (rowEnd < pEnd ? rowEnd : pEnd) : rowEnd ?? pEnd);
@@ -74,10 +83,27 @@ function fakeServer(path: string, init: RequestInit = {}) {
     const live = plantings.map((p) => ({ p, n: p.rows.filter((r) => p.planting_date <= t && (end(r.pull_out_date, p.pull_out_date) ?? "9999") >= t).length })).filter((x) => x.n);
     return json(200, { date: t, today: t, rows: [], totals: live.map(({ p, n }) => ({ variety_id: p.variety_id, rows: n, m2: n * 100, plants: n * 318, heads: n * 636, rows_missing_inputs: 0 })) });
   }
+  if (path === "/api/crop-planner/dated-plantings/check-rows") {
+    const conflicts = conflictsFor({ id: "", planting_date: body.planting_date, pull_out_date: body.pull_out_date }, body.rows);
+    if (conflicts.length) return json(409, { message: "Some rows are already linked to another planting at that time", conflicts });
+    return json(200, { ok: true, rows: body.rows });
+  }
   if (path === "/api/crop-planner/dated-plantings" && method === "POST") {
-    const p: Planting = { id: `p${nextId++}`, variety_id: body.variety_id, planting_date: body.planting_date, pull_out_date: body.pull_out_date, notes: null, rows: [] };
+    // Like create_planting_with_rows: everything or nothing.
+    if (failNextPlantingSave) {
+      failNextPlantingSave = null;
+      return json(500, { message: "Failed to add the planting." });
+    }
+    const conflicts = conflictsFor({ id: "", planting_date: body.planting_date, pull_out_date: body.pull_out_date }, body.rows ?? []);
+    if (conflicts.length) return json(409, { message: "Some rows are already linked to another planting at that time. Nothing was saved.", conflicts });
+    let varietyId = body.variety_id;
+    if (body.new_variety) {
+      varietyId = `v${nextId++}`;
+      greenhouse.varieties.push({ id: varietyId, name: body.new_variety.name, color: body.new_variety.color, status: "active", product_code: body.new_variety.product_code, planting_date: null, pull_out_date: null });
+    }
+    const p: Planting = { id: `p${nextId++}`, variety_id: varietyId, planting_date: body.planting_date, pull_out_date: body.pull_out_date, notes: null, rows: (body.rows ?? []).map((r: any) => ({ ...r, pull_out_date: null })) };
     plantings.push(p);
-    return json(201, p);
+    return json(201, { ...p, variety_created: Boolean(body.new_variety) });
   }
   const pullOut = path.match(/^\/api\/crop-planner\/dated-plantings\/([^/]+)\/rows\/pull-out$/);
   if (pullOut) {
@@ -118,6 +144,9 @@ beforeEach(() => {
   canEdit = true;
   nextId = 1;
   failNextRowsSave = null;
+  failNextPlantingSave = null;
+  greenhouse.varieties = structuredClone(VARIETIES);
+  greenhouse.rows = structuredClone(ROWS);
   writes = [];
   // This year's crop: Phase 1 rows 1-8 and Phase 2 rows 1-4, no pull-out date yet.
   plantings = [{ id: "this", variety_id: "cad", planting_date: "2025-12-15", pull_out_date: null, notes: null, rows: [...rows(1, 8), ...rows(1, 4, P2)] }];
@@ -145,7 +174,7 @@ async function addNextYear(user: ReturnType<typeof userEvent.setup>) {
   await user.click(await screen.findByRole("button", { name: "+ Add planting" }));
   await user.selectOptions(screen.getByLabelText("Variety"), "cad27");
   await user.type(screen.getByLabelText("Planting date"), "2026-12-08");
-  await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Add planting" }));
+  await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Save planting" }));
   return screen.findByRole("article", { name: "Cadalora 2027" });
 }
 async function linkPhase1(user: ReturnType<typeof userEvent.setup>, next: HTMLElement) {
@@ -168,13 +197,14 @@ describe("Plants (dated plantings preview)", () => {
     const user = renderPage();
     await user.click(await screen.findByRole("button", { name: "+ Add planting" }));
     await user.selectOptions(screen.getByLabelText("Crop"), "cucumber");
-    expect(within(screen.getByLabelText("Variety")).getAllByRole("option").map((o) => o.textContent)).toEqual(["Choose a variety…", "Bonbon"]);
+    expect(within(screen.getByLabelText("Variety")).getAllByRole("option").map((o) => o.textContent)).toEqual(["Choose a variety…", "Bonbon", "+ New variety…"]);
     await user.selectOptions(screen.getByLabelText("Crop"), "bell_pepper");
     await user.selectOptions(screen.getByLabelText("Variety"), "cad27");
+    expect(within(screen.getByRole("dialog")).getByRole("button", { name: "Link rows" })).toBeDisabled();
     await user.type(screen.getByLabelText("Planting date"), "2026-12-08");
-    await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Add planting" }));
+    await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Save planting" }));
     const next = await screen.findByRole("article", { name: "Cadalora 2027" });
-    expect(writes[0]).toEqual({ path: "/api/crop-planner/dated-plantings", method: "POST", body: { variety_id: "cad27", planting_date: "2026-12-08", pull_out_date: null } });
+    expect(writes[0]).toEqual({ path: "/api/crop-planner/dated-plantings", method: "POST", body: { variety_id: "cad27", planting_date: "2026-12-08", pull_out_date: null, rows: [] } });
     expect(within(screen.getByRole("region", { name: "Upcoming plantings" })).getByRole("article")).toBe(next);
     expect(within(next).getByRole("list", { name: "Needs attention" })).toHaveTextContent("No rows linked yet.");
     expect(screen.queryByRole("dialog")).toBeNull();
@@ -333,5 +363,200 @@ describe("Plants (dated plantings preview)", () => {
     expect(screen.queryByRole("button", { name: "+ Add planting" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Link rows" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Edit planting" })).toBeNull();
+  });
+});
+
+describe("Add planting in one flow (Pencil Peppers → Pietro)", () => {
+  const addDialog = () => screen.getByRole("dialog", { name: "Add planting" });
+  const figures = (el: HTMLElement) =>
+    Object.fromEntries(Array.from(within(el).getByLabelText("Selected rows add up to").querySelectorAll("div")).map((d) => [d.querySelector("dt")!.textContent, d.querySelector("dd")!.textContent]));
+
+  async function startPietro(user: ReturnType<typeof userEvent.setup>, plantingDate = "2027-03-01") {
+    await user.click(await screen.findByRole("button", { name: "+ Add planting" }));
+    await user.selectOptions(within(addDialog()).getByLabelText("Crop"), "pencil_pepper");
+    await user.selectOptions(within(addDialog()).getByLabelText("Variety"), "__new__");
+    await user.type(within(addDialog()).getByLabelText("Variety name"), "Pietro");
+    await user.type(within(addDialog()).getByLabelText("Case weight (kg)"), "4.5");
+    await user.type(within(addDialog()).getByLabelText("Planting date"), plantingDate);
+  }
+  async function linkRows(user: ReturnType<typeof userEvent.setup>, phase: string, from: number, to: number) {
+    await user.click(within(addDialog()).getByRole("button", { name: /^(Link rows|Change rows)$/ }));
+    expect(linkDialog()).toHaveTextContent("Link rows · Pietro");
+    await user.click(tile(phase, from));
+    await user.keyboard("{Shift>}");
+    await user.click(tile(phase, to));
+    await user.keyboard("{/Shift}");
+    await user.click(within(linkDialog()).getByRole("button", { name: "Save rows" }));
+  }
+
+  it("new variety, dates, rows from the map with a preview, then Save planting writes it all at once; it's Upcoming and today's counts don't move", async () => {
+    // Setup → Map: Phase 1 row 9 is lengthened from 2027-01-01; row 10 has no slabs set.
+    greenhouse.rows = greenhouse.rows.map((r) =>
+      r.group_id === P1 && r.row_number === 9
+        ? { ...r, measurements: [{ effective_from: null, width_m: 1.6, length_m: 62.5, area_m2: 100 }, { effective_from: "2027-01-01", width_m: 1.6, length_m: 70, area_m2: 112 }] }
+        : r.group_id === P1 && r.row_number === 10
+          ? { ...r, slab_count: 0 }
+          : r
+    );
+    const user = renderPage();
+    await screen.findByRole("article", { name: "Cadalora" });
+    const before = todayStrip();
+    await startPietro(user);
+    // Pencil Peppers have no colour.
+    expect(within(addDialog()).queryByLabelText("Colour")).toBeNull();
+    await linkRows(user, "Phase 1", 9, 10);
+
+    // Back on the form, with the rows and what they add up to on the planting date.
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: /^Link rows/ })).toBeNull());
+    const rowsSection = within(addDialog()).getByRole("region", { name: "Rows of this planting" });
+    expect(rowsSection).toHaveTextContent("2 rows · Phase 1 rows 9–10");
+    expect(figures(rowsSection)).toEqual({ Area: "212 m²", Plants: "318 + 1 row missing", Heads: "636 + 1 row missing" });
+    expect(writes.map((w) => `${w.method} ${w.path}`)).toEqual(["POST /api/crop-planner/dated-plantings/check-rows"]);
+
+    await user.click(within(addDialog()).getByRole("button", { name: "Save planting" }));
+    const pietro = await screen.findByRole("article", { name: "Pietro" });
+    expect(writes.at(-1)).toEqual({
+      path: "/api/crop-planner/dated-plantings",
+      method: "POST",
+      body: { new_variety: { name: "Pietro", product_code: "pencil_pepper", case_kg: 4.5, color: null }, planting_date: "2027-03-01", pull_out_date: null, rows: refs(9, 10) }
+    });
+    expect(writes.filter((w) => w.path === "/api/crop-planner/dated-plantings")).toHaveLength(1);
+    expect(within(screen.getByRole("region", { name: "Upcoming plantings" })).getByRole("article")).toBe(pietro);
+    expect(pietro).toHaveTextContent("Pencil Peppers");
+    expect(todayStrip()).toEqual(before);
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("Pietro can be planted again next season from the list; the area follows that planting's date", async () => {
+    greenhouse.varieties.push({ id: "pietro", name: "Pietro", color: null, status: "active", product_code: "pencil_pepper", planting_date: null, pull_out_date: null });
+    greenhouse.rows = greenhouse.rows.map((r) =>
+      r.group_id === P1 && r.row_number === 9
+        ? { ...r, measurements: [{ effective_from: null, width_m: 1.6, length_m: 62.5, area_m2: 100 }, { effective_from: "2027-01-01", width_m: 1.6, length_m: 70, area_m2: 112 }] }
+        : r
+    );
+    const user = renderPage();
+    await user.click(await screen.findByRole("button", { name: "+ Add planting" }));
+    await user.selectOptions(within(addDialog()).getByLabelText("Crop"), "pencil_pepper");
+    expect(within(within(addDialog()).getByLabelText("Variety")).getAllByRole("option").map((o) => o.textContent)).toEqual(["Choose a variety…", "Pietro", "+ New variety…"]);
+    await user.selectOptions(within(addDialog()).getByLabelText("Variety"), "pietro");
+    await user.type(within(addDialog()).getByLabelText("Planting date"), "2026-12-20");
+    await user.click(within(addDialog()).getByRole("button", { name: "Link rows" }));
+    await user.click(tile("Phase 1", 9));
+    await user.click(within(linkDialog()).getByRole("button", { name: "Save rows" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: /^Link rows/ })).toBeNull());
+    // Before the resize the row is 100 m²; the same row from 2027 would be 112 m².
+    expect(figures(within(addDialog()).getByRole("region", { name: "Rows of this planting" })).Area).toBe("100 m²");
+    await user.clear(within(addDialog()).getByLabelText("Planting date"));
+    await user.type(within(addDialog()).getByLabelText("Planting date"), "2027-02-01");
+    expect(figures(within(addDialog()).getByRole("region", { name: "Rows of this planting" })).Area).toBe("112 m²");
+    expect(within(addDialog()).getByRole("note")).toHaveTextContent("The dates changed: the rows are checked again when you save.");
+    await user.click(within(addDialog()).getByRole("button", { name: "Save planting" }));
+    await screen.findByRole("article", { name: "Pietro" });
+    expect(writes.at(-1)!.body).toEqual({ variety_id: "pietro", planting_date: "2027-02-01", pull_out_date: null, rows: refs(9, 9) });
+    expect(greenhouse.varieties.filter((v) => v.name === "Pietro")).toHaveLength(1);
+  });
+
+  it("Cancel after linking rows saves nothing: no planting and no Pietro in Varieties", async () => {
+    const user = renderPage();
+    await screen.findByRole("article", { name: "Cadalora" });
+    await startPietro(user);
+    await linkRows(user, "Phase 1", 9, 10);
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: /^Link rows/ })).toBeNull());
+    await user.click(within(addDialog()).getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(writes.filter((w) => w.path === "/api/crop-planner/dated-plantings")).toEqual([]);
+    expect(greenhouse.varieties.map((v) => v.name)).not.toContain("Pietro");
+    expect(plantings).toHaveLength(1);
+  });
+
+  it("conflicting rows: Link rows lists them with Cadalora; leave them out; the existing planting is never changed", async () => {
+    const user = renderPage();
+    await screen.findByRole("article", { name: "Cadalora" });
+    await startPietro(user, "2026-12-20");
+    await linkRows(user, "Phase 1", 7, 10);
+    const attention = await within(linkDialog()).findByLabelText("Rows that need attention");
+    expect(within(attention).getByRole("region", { name: "Linked to Cadalora" })).toHaveTextContent("Phase 1: rows 7–8");
+    await user.click(within(attention).getByRole("button", { name: "Leave these 2 rows out" }));
+    await user.click(within(linkDialog()).getByRole("button", { name: "Save rows" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: /^Link rows/ })).toBeNull());
+    expect(within(addDialog()).getByRole("region", { name: "Rows of this planting" })).toHaveTextContent("2 rows · Phase 1 rows 9–10");
+    await user.click(within(addDialog()).getByRole("button", { name: "Save planting" }));
+    await screen.findByRole("article", { name: "Pietro" });
+    expect(plantings[0].rows).toHaveLength(12);
+    expect(plantings[0].pull_out_date).toBeNull();
+    expect(writes.every((w) => !w.path.includes("/this"))).toBe(true);
+  });
+
+  it("resolving a conflict in the other planting's own editor: end Cadalora's rows early, come back, and the form keeps Pietro", async () => {
+    const user = renderPage();
+    await screen.findByRole("article", { name: "Cadalora" });
+    await startPietro(user, "2026-12-20");
+    await linkRows(user, "Phase 1", 7, 10);
+    const attention = await within(linkDialog()).findByLabelText("Rows that need attention");
+    await user.click(within(attention).getByRole("button", { name: "Open Cadalora (planted Dec 15, 2025) in its own editor" }));
+    const editor = editorDialog();
+    expect(editor).toHaveTextContent("Opened from Link rows for Pietro. Changes here apply to Cadalora only.");
+    expect(within(editor).getByLabelText("End on")).toHaveValue("2026-12-19");
+    await user.click(within(editor).getByRole("button", { name: "End 2 rows on Dec 19, 2026" }));
+    await within(editor).findByRole("status");
+    await user.click(within(editorDialog()).getByRole("button", { name: "Back to Link rows" }));
+    expect(within(linkDialog()).getByRole("status")).toHaveTextContent("2 rows are no longer in conflict.");
+    await user.click(within(linkDialog()).getByRole("button", { name: "Save rows" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: /^Link rows/ })).toBeNull());
+    expect(within(addDialog()).getByLabelText("Variety name")).toHaveValue("Pietro");
+    expect(within(addDialog()).getByRole("region", { name: "Rows of this planting" })).toHaveTextContent("4 rows · Phase 1 rows 7–10");
+    await user.click(within(addDialog()).getByRole("button", { name: "Save planting" }));
+    await screen.findByRole("article", { name: "Pietro" });
+    // Cadalora changed only by its own editor: rows 7-8 end early, the planting carries on.
+    expect(plantings[0].pull_out_date).toBeNull();
+    expect(plantings[0].rows.filter((r) => r.pull_out_date === "2026-12-19").map((r) => r.row_number)).toEqual([7, 8]);
+  });
+
+  it("a failed save keeps the form, writes no variety, and conflicts found at save can be left out or opened", async () => {
+    const user = renderPage();
+    await screen.findByRole("article", { name: "Cadalora" });
+    await startPietro(user, "2026-12-20");
+    await linkRows(user, "Phase 1", 9, 10);
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: /^Link rows/ })).toBeNull());
+
+    failNextPlantingSave = "server";
+    await user.click(within(addDialog()).getByRole("button", { name: "Save planting" }));
+    expect(await within(addDialog()).findByRole("alert")).toHaveTextContent("Failed to add the planting.");
+    expect(greenhouse.varieties.map((v) => v.name)).not.toContain("Pietro");
+    expect(within(addDialog()).getByLabelText("Variety name")).toHaveValue("Pietro");
+
+    // Someone links rows 9-10 to another planting before we save again.
+    plantings.push({ id: "late", variety_id: "cad27", planting_date: "2026-12-01", pull_out_date: null, notes: null, rows: rows(9, 9) });
+    await user.click(within(addDialog()).getByRole("button", { name: "Save planting" }));
+    const attention = await within(addDialog()).findByLabelText("Rows that need attention");
+    expect(within(attention).getByRole("region", { name: "Linked to Cadalora 2027" })).toHaveTextContent("Phase 1 row 9: already linked to Cadalora 2027, planted Dec 1, 2026, no pull-out date.");
+    expect(greenhouse.varieties.map((v) => v.name)).not.toContain("Pietro");
+    expect(within(attention).getByRole("button", { name: "Open Cadalora 2027" })).toBeInTheDocument();
+    await user.click(within(attention).getByRole("button", { name: "Leave this row out" }));
+    expect(within(addDialog()).getByRole("region", { name: "Rows of this planting" })).toHaveTextContent("1 row · Phase 1 row 10");
+    await user.click(within(addDialog()).getByRole("button", { name: "Save planting" }));
+    await screen.findByRole("article", { name: "Pietro" });
+    expect(plantings.find((p) => p.id === "late")!.rows).toHaveLength(1);
+    expect(greenhouse.varieties.filter((v) => v.name === "Pietro")).toHaveLength(1);
+  });
+
+  it("a new name that's already in Varieties points to it; Bell Peppers ask for a colour", async () => {
+    const user = renderPage();
+    await user.click(await screen.findByRole("button", { name: "+ Add planting" }));
+    await user.selectOptions(within(addDialog()).getByLabelText("Variety"), "__new__");
+    expect(within(addDialog()).getByLabelText("Colour")).toBeInTheDocument();
+    await user.type(within(addDialog()).getByLabelText("Variety name"), "cadalora");
+    await user.click(within(addDialog()).getByRole("button", { name: "Use Cadalora" }));
+    expect(within(addDialog()).getByLabelText("Variety")).toHaveValue("cad");
+    expect(within(addDialog()).queryByLabelText("Variety name")).toBeNull();
+
+    // In another crop the name is still taken (names are unique per organization).
+    await user.selectOptions(within(addDialog()).getByLabelText("Crop"), "pencil_pepper");
+    await user.selectOptions(within(addDialog()).getByLabelText("Variety"), "__new__");
+    await user.type(within(addDialog()).getByLabelText("Variety name"), "Bonbon");
+    expect(within(addDialog()).getByRole("alert")).toHaveTextContent("There's already a variety called Bonbon (Cucumbers). Choose another name.");
+    await user.type(within(addDialog()).getByLabelText("Case weight (kg)"), "4");
+    await user.type(within(addDialog()).getByLabelText("Planting date"), "2027-03-01");
+    expect(within(addDialog()).getByRole("button", { name: "Save planting" })).toBeDisabled();
   });
 });
