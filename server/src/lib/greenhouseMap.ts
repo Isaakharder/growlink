@@ -26,6 +26,8 @@ export type MapRow = {
   length_ft: number;
   orientation: Orientation;
 };
+/** A landmark post (0166): a point in its phase, relative to the phase's north-west corner. Drawing only. */
+export type MapPost = { x_ft: number; y_ft: number; label: string | null };
 export type MapPhase = {
   group_id: string;
   x_feet_from_west: number;
@@ -34,6 +36,7 @@ export type MapPhase = {
   north_south_feet: number;
   sort_order: number | null;
   rows: MapRow[];
+  posts?: MapPost[];
 };
 export type GreenhouseMapInput = {
   name: string;
@@ -45,6 +48,8 @@ export type GreenhouseMapInput = {
 
 export const MAX_MAP_PHASES = 200;
 export const MAX_MAP_ROWS = 10000;
+export const MAX_MAP_POSTS = 2000;
+export const MAX_POST_LABEL = 40;
 const EPSILON = 0.001;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -86,6 +91,8 @@ export function parseMap(raw: unknown, setup: Setup): GreenhouseMapInput {
   if (rawPhases.length > MAX_MAP_PHASES) problems.push(`A map can hold at most ${MAX_MAP_PHASES} phases.`);
   const totalRows = rawPhases.reduce((n: number, p) => n + (Array.isArray((p as { rows?: unknown })?.rows) ? ((p as { rows: unknown[] }).rows.length) : 0), 0);
   if (totalRows > MAX_MAP_ROWS) problems.push(`A map can hold at most ${MAX_MAP_ROWS} rows.`);
+  const totalPosts = rawPhases.reduce((n: number, p) => n + (Array.isArray((p as { posts?: unknown })?.posts) ? ((p as { posts: unknown[] }).posts.length) : 0), 0);
+  if (totalPosts > MAX_MAP_POSTS) problems.push(`A map can hold at most ${MAX_MAP_POSTS} posts.`);
   if (problems.length) throw new MapInputError("The map can't be saved.", problems);
 
   const seenGroups = new Set<string>();
@@ -110,7 +117,8 @@ export function parseMap(raw: unknown, setup: Setup): GreenhouseMapInput {
       east_west_feet: finite(p.east_west_feet),
       north_south_feet: finite(p.north_south_feet),
       sort_order: Number.isInteger(p.sort_order) ? (p.sort_order as number) : null,
-      rows: []
+      rows: [],
+      posts: []
     };
     if (![phase.x_feet_from_west, phase.y_feet_from_north].every((v) => v >= 0) || !(phase.east_west_feet > 0 && phase.north_south_feet > 0)) {
       problems.push(`${group.name} needs a position of 0 ft or more and a size greater than 0 ft.`);
@@ -158,6 +166,33 @@ export function parseMap(raw: unknown, setup: Setup): GreenhouseMapInput {
       phase.rows.push(row);
     }
     if (outside) problems.push(`${outside} row${outside === 1 ? "" : "s"} in ${group.name} ${outside === 1 ? "falls" : "fall"} outside the phase.`);
+
+    // Posts: landmarks inside the phase, relative to its north-west corner. Never rows.
+    let postsOutside = 0;
+    for (const rawPost of Array.isArray(p.posts) ? p.posts : []) {
+      const t = (rawPost ?? {}) as Record<string, unknown>;
+      const x = finite(t.x_ft);
+      const y = finite(t.y_ft);
+      if (!(x >= 0 && y >= 0)) {
+        problems.push(`A post in ${group.name} needs a position of 0 ft or more.`);
+        continue;
+      }
+      if (x > phase.east_west_feet + EPSILON || y > phase.north_south_feet + EPSILON) {
+        postsOutside++;
+        continue;
+      }
+      if (t.label !== undefined && t.label !== null && typeof t.label !== "string") {
+        problems.push(`A post label in ${group.name} must be text.`);
+        continue;
+      }
+      const label = typeof t.label === "string" && t.label.trim() ? t.label.trim() : null;
+      if (label && label.length > MAX_POST_LABEL) {
+        problems.push(`Post label "${label.slice(0, 20)}…" in ${group.name} is longer than ${MAX_POST_LABEL} characters.`);
+        continue;
+      }
+      phase.posts!.push({ x_ft: x, y_ft: y, label });
+    }
+    if (postsOutside) problems.push(`${postsOutside} post${postsOutside === 1 ? "" : "s"} in ${group.name} ${postsOutside === 1 ? "falls" : "fall"} outside the phase.`);
     const overlap = firstOverlap(phase.rows);
     if (overlap) problems.push(`${group.name} row ${overlap[0]} overlaps row ${overlap[1]}.`);
     phase.rows.sort((a, b) => a.row_number - b.row_number);

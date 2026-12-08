@@ -60,6 +60,37 @@ async function loadSetup(organizationId: string): Promise<Setup> {
 
 type StoredMap = { id: string; name: string; east_west_feet: number; north_south_feet: number; source: string; updated_at: string };
 
+const MISSING_TABLE = new Set(["42P01", "PGRST205"]);
+
+/** Posts by phase, or null before migration 0166 (no table yet). */
+async function loadPosts(organizationId: string, mapId: string) {
+  try {
+    return await fetchAll<Record<string, unknown>>((from, to) =>
+      supabase
+        .from("greenhouse_map_posts")
+        .select("id, group_id, x_ft, y_ft, label")
+        .eq("organization_id", organizationId)
+        .eq("map_id", mapId)
+        // A stable order (north to south, then west to east) so the list never shuffles between loads.
+        .order("y_ft", { ascending: true })
+        .order("x_ft", { ascending: true })
+        .order("id", { ascending: true })
+        .range(from, to)
+    );
+  } catch (error) {
+    if (MISSING_TABLE.has(String((error as { code?: string } | null)?.code))) return null;
+    throw error;
+  }
+}
+
+/** Whether the database has posts (0166). */
+async function postsAvailable(organizationId: string) {
+  const { error } = await supabase.from("greenhouse_map_posts").select("id").eq("organization_id", organizationId).limit(1);
+  if (!error) return true;
+  if (MISSING_TABLE.has(String((error as { code?: string }).code))) return false;
+  throw error;
+}
+
 async function loadMap(organizationId: string) {
   const { data: map, error } = await supabase
     .from("greenhouse_maps")
@@ -69,7 +100,7 @@ async function loadMap(organizationId: string) {
   if (error) throw error;
   if (!map) return null;
   const m = map as StoredMap;
-  const [phases, rows] = await Promise.all([
+  const [phases, rows, posts] = await Promise.all([
     fetchAll<Record<string, unknown>>((from, to) =>
       supabase
         .from("greenhouse_map_phases")
@@ -88,7 +119,8 @@ async function loadMap(organizationId: string) {
         .order("group_id", { ascending: true })
         .order("row_number", { ascending: true })
         .range(from, to)
-    )
+    ),
+    loadPosts(organizationId, m.id)
   ]);
   return {
     id: m.id,
@@ -113,7 +145,10 @@ async function loadMap(organizationId: string) {
           width_ft: Number(r.width_ft),
           length_ft: Number(r.length_ft),
           orientation: r.orientation as "horizontal" | "vertical"
-        }))
+        })),
+      posts: (posts ?? [])
+        .filter((t) => t.group_id === p.group_id)
+        .map((t) => ({ id: String(t.id), x_ft: Number(t.x_ft), y_ft: Number(t.y_ft), label: (t.label as string | null) ?? null }))
     }))
   };
 }
@@ -166,8 +201,8 @@ function parseResolutions(body: Record<string, unknown>): ImportResolutions {
 greenhouseMapRouter.get("/greenhouse-map", canView, async (req, res) => {
   const organizationId = req.organizationId as string;
   try {
-    const [map, setup] = await Promise.all([loadMap(organizationId), loadSetup(organizationId)]);
-    return res.json({ map, setup });
+    const [map, setup, posts] = await Promise.all([loadMap(organizationId), loadSetup(organizationId), postsAvailable(organizationId)]);
+    return res.json({ map, setup, posts_available: posts });
   } catch (error) {
     return handleError(res, error, "Failed to load the greenhouse map.", "Greenhouse map fetch error:");
   }
@@ -182,6 +217,10 @@ greenhouseMapRouter.put("/greenhouse-map", canEdit, async (req, res) => {
     const expected = expectedUpdatedAt(body.expected_updated_at);
     const setup = await loadSetup(organizationId);
     const map = parseMap({ ...(body.map as object), source: "builder" }, setup);
+    // Before 0166 the save function would drop posts without a word: refuse instead.
+    if (map.phases.some((p) => p.posts?.length) && !(await postsAvailable(organizationId))) {
+      return res.status(409).json({ message: "Nothing was saved. Posts need database migration 0166, which isn't applied yet. Remove the posts to save the rest of the map." });
+    }
     await save(organizationId, req.userId, map, expected);
     return res.json({ map: await loadMap(organizationId) });
   } catch (error) {

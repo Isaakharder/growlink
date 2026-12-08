@@ -11,7 +11,7 @@ import {
   worldRectToView,
   zoomAtPoint
 } from "../../lib/greenhouseMap/canvasTransform";
-import { GreenhouseMap, MapRow, rowExtent } from "../../lib/greenhouseMap/types";
+import { GreenhouseMap, MapRow, rowExtent, snapInPhase } from "../../lib/greenhouseMap/types";
 
 // The greenhouse map, adapted from LabourLink's GreenhouseLiveCanvas (row
 // selection mode) and LandCanvas (phase dragging): world-feet SVG, one
@@ -19,6 +19,10 @@ import { GreenhouseMap, MapRow, rowExtent } from "../../lib/greenhouseMap/types"
 // Clicking a row selects it, Shift-click a range, clicking a phase's name
 // selects the phase. What a row looks like (colour, tooltip) is up to the
 // caller, so the Crop Planner and the map builder share one canvas.
+//
+// Posts (0166) are drawn on top of the rows as small high-contrast squares.
+// They are landmarks only: outside the builder they ignore the pointer, so
+// clicking through one still selects the row under it.
 
 export type RowAppearance = { fill?: string; className?: string; title: string };
 
@@ -41,7 +45,17 @@ type Props = {
   // viewer's preference, kept in this browser under this key; it never changes
   // the saved layout.
   rotationStorageKey?: string;
+  // Builder only: placing posts. While set, a click inside the land calls it with the point in land feet.
+  onPlace?: (xFt: number, yFt: number) => void;
+  // Builder only: posts can be selected and dragged (positions phase-relative, snapped to snapFeet).
+  selectedPost?: { groupId: string; index: number } | null;
+  onPostSelect?: (groupId: string, index: number) => void;
+  onPostMove?: (groupId: string, index: number, xFt: number, yFt: number) => void;
 };
+
+/** A post's side on screen: about 9 px however far the map is zoomed out, never under 1.5 ft. */
+const POST_MIN_FT = 1.5;
+const POST_SCREEN_PX = 9;
 
 function readRotation(key: string | undefined): MapRotation {
   if (!key) return 0;
@@ -78,7 +92,11 @@ export function GreenhouseMapCanvas({
   preview,
   ariaLabel,
   toolbar,
-  rotationStorageKey
+  rotationStorageKey,
+  onPlace,
+  selectedPost,
+  onPostSelect,
+  onPostMove
 }: Props) {
   const viewportRef = useRef<HTMLDivElement>(null);
   const gRef = useRef<SVGGElement>(null);
@@ -89,6 +107,8 @@ export function GreenhouseMapCanvas({
   const fittedFor = useRef<string | null>(null);
   const panRef = useRef<{ pointerId: number; startX: number; startY: number; startPan: { x: number; y: number }; captured: boolean } | null>(null);
   const dragRef = useRef<{ groupId: string; dx: number; dy: number } | null>(null);
+  const postDragRef = useRef<{ groupId: string; index: number; startX: number; startY: number; moving: boolean } | null>(null);
+  const pannedRef = useRef(false);
   const [rotation, setRotationState] = useState<MapRotation>(() => readRotation(rotationStorageKey));
   useEffect(() => setRotationState(readRotation(rotationStorageKey)), [rotationStorageKey]);
   const setRotation = (next: MapRotation) => {
@@ -161,6 +181,7 @@ export function GreenhouseMapCanvas({
   // ── Pan (empty canvas) ─────────────────────────────────────────────────────
   function onViewportPointerDown(e: ReactPointerEvent<HTMLDivElement>) {
     if (e.button !== 0 && e.button !== 1) return;
+    pannedRef.current = false;
     panRef.current = { pointerId: e.pointerId, startX: e.clientX, startY: e.clientY, startPan: transform.pan, captured: false };
     if (e.button === 1) {
       e.currentTarget.setPointerCapture?.(e.pointerId);
@@ -170,6 +191,17 @@ export function GreenhouseMapCanvas({
     }
   }
   function onViewportPointerMove(e: ReactPointerEvent<HTMLDivElement>) {
+    const postDrag = postDragRef.current;
+    if (postDrag && onPostMove) {
+      if (!postDrag.moving && Math.hypot(e.clientX - postDrag.startX, e.clientY - postDrag.startY) < PAN_DRAG_THRESHOLD_PX) return;
+      postDrag.moving = true;
+      const pt = toFeet(e.clientX, e.clientY);
+      const phase = map.phases.find((p) => p.group_id === postDrag.groupId);
+      if (!pt || !phase) return;
+      const at = snapInPhase(phase, pt.x - phase.x_feet_from_west, pt.y - phase.y_feet_from_north, snapFeet);
+      onPostMove(postDrag.groupId, postDrag.index, at.x_ft, at.y_ft);
+      return;
+    }
     const drag = dragRef.current;
     if (drag && onPhaseMove) {
       const pt = toFeet(e.clientX, e.clientY);
@@ -192,6 +224,7 @@ export function GreenhouseMapCanvas({
       if (Math.hypot(e.clientX - pan.startX, e.clientY - pan.startY) < PAN_DRAG_THRESHOLD_PX) return;
       e.currentTarget.setPointerCapture?.(e.pointerId);
       pan.captured = true;
+      pannedRef.current = true;
       setIsPanning(true);
     }
     const next = { x: pan.startPan.x + e.clientX - pan.startX, y: pan.startPan.y + e.clientY - pan.startY };
@@ -200,6 +233,7 @@ export function GreenhouseMapCanvas({
   function onViewportPointerUp(e: ReactPointerEvent<HTMLDivElement>) {
     if (panRef.current?.pointerId === e.pointerId) panRef.current = null;
     dragRef.current = null;
+    postDragRef.current = null;
     setIsPanning(false);
   }
 
@@ -213,6 +247,23 @@ export function GreenhouseMapCanvas({
     onPhaseClick?.(groupId);
     viewportRef.current?.setPointerCapture?.(e.pointerId);
     dragRef.current = { groupId, dx: pt.x - phase.x_feet_from_west, dy: pt.y - phase.y_feet_from_north };
+  }
+
+  // ── Posts (builder) ────────────────────────────────────────────────────────
+  function onPostPointerDown(e: ReactPointerEvent<SVGRectElement>, groupId: string, index: number) {
+    if (!onPostSelect || e.button !== 0) return;
+    e.stopPropagation();
+    onPostSelect(groupId, index);
+    if (onPostMove) {
+      viewportRef.current?.setPointerCapture?.(e.pointerId);
+      postDragRef.current = { groupId, index, startX: e.clientX, startY: e.clientY, moving: false };
+    }
+  }
+  function placeClick(e: ReactMouseEvent) {
+    if (!onPlace || pannedRef.current) return;
+    e.stopPropagation();
+    const pt = toFeet(e.clientX, e.clientY);
+    if (pt) onPlace(pt.x, pt.y);
   }
 
   function rowClick(e: ReactMouseEvent, groupId: string, rowNumber: number) {
@@ -344,6 +395,52 @@ export function GreenhouseMapCanvas({
                 </g>
               );
             })}
+            {map.phases.map((phase) =>
+              (phase.posts ?? []).map((post, index) => {
+                const side = Math.max(POST_MIN_FT, POST_SCREEN_PX / transform.scale);
+                const c = toView({ x: phase.x_feet_from_west + post.x_ft, y: phase.y_feet_from_north + post.y_ft, width: 0, height: 0 });
+                const selected = selectedPost?.groupId === phase.group_id && selectedPost.index === index;
+                const interactive = Boolean(onPostSelect) && !onPlace;
+                const name = `Post${post.label ? ` ${post.label}` : ""} in ${groupName(phase.group_id)}`;
+                return (
+                  <g key={`post-${phase.group_id}-${post.id ?? index}`} className="gh-map-post-group">
+                    <rect
+                      x={c.x - side / 2}
+                      y={c.y - side / 2}
+                      width={side}
+                      height={side}
+                      className={`gh-map-post${selected ? " selected" : ""}${interactive ? " movable" : ""}`}
+                      vectorEffect="non-scaling-stroke"
+                      role={interactive ? "button" : undefined}
+                      aria-label={interactive ? name : undefined}
+                      aria-pressed={interactive ? selected : undefined}
+                      data-post={`${phase.group_id}:${index}`}
+                      pointerEvents={interactive ? undefined : "none"}
+                      onPointerDown={interactive ? (e) => onPostPointerDown(e, phase.group_id, index) : undefined}
+                      onClick={interactive ? (e) => e.stopPropagation() : undefined}
+                    >
+                      <title>{name}</title>
+                    </rect>
+                    {post.label && (showLabels || selected) ? (
+                      <text x={c.x + side * 0.75} y={c.y} dominantBaseline="middle" fontSize={11 / transform.scale} strokeWidth={3 / transform.scale} className="gh-map-post-label" pointerEvents="none">
+                        {post.label}
+                      </text>
+                    ) : null}
+                  </g>
+                );
+              })
+            )}
+            {onPlace ? (
+              <rect
+                x={0}
+                y={0}
+                width={viewLand.east_west_feet}
+                height={viewLand.north_south_feet}
+                className="gh-map-place-layer"
+                data-testid="post-place-layer"
+                onClick={placeClick}
+              />
+            ) : null}
           </g>
         </svg>
         <div className="gh-map-compass" aria-hidden="true" data-rotation={rotation}>
