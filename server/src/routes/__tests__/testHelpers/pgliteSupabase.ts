@@ -7,13 +7,28 @@
 // select(cols, { count: "exact" }) / maybeSingle / single / upsert
 // (onConflict, ignoreDuplicates) / insert / update / delete / rpc.
 // Identifiers come from the code under test, never from request input.
+//
+// Pass { role: "service_role" } to run every query as that role, as PostgREST
+// does with the server's service-role key, so missing grants fail here as they
+// would in production (0162's helper functions did: see migration 0164).
+// Without it, queries run as the PGlite superuser and grants aren't checked.
 import type { PGlite } from "@electric-sql/pglite";
 
 type Result = { data: unknown; error: { message: string; code?: string } | null; count?: number | null };
 
 const toParam = (v: unknown) => (v !== null && typeof v === "object" ? JSON.stringify(v) : v);
 
-export function createPgliteSupabase(db: PGlite) {
+export function createPgliteSupabase(db: PGlite, options: { role?: "service_role" } = {}) {
+  // One query, as options.role when given (set local role lasts only for its own transaction).
+  async function query<T>(text: string, params: unknown[]): Promise<{ rows: T[] }> {
+    if (!options.role) return db.query<T>(text, params);
+    const role = options.role;
+    return db.transaction(async (tx) => {
+      await tx.query(`set local role ${role}`);
+      return tx.query<T>(text, params);
+    });
+  }
+
   function from(table: string) {
     const where: string[] = [];
     const params: unknown[] = [];
@@ -93,10 +108,10 @@ export function createPgliteSupabase(db: PGlite) {
     async function run(): Promise<Result> {
       try {
         const text = sql();
-        const res = await db.query<Record<string, unknown>>(text, params);
+        const res = await query<Record<string, unknown>>(text, params);
         if (countExact && !mutation) {
           const w = where.length ? ` where ${where.join(" and ")}` : "";
-          const counted = await db.query<{ n: number }>(`select count(*)::int n from public.${table}${w}`, params);
+          const counted = await query<{ n: number }>(`select count(*)::int n from public.${table}${w}`, params);
           return { data: res.rows, error: null, count: counted.rows[0]?.n ?? 0 };
         }
         return { data: mutation && !returning ? null : res.rows, error: null };
@@ -169,7 +184,7 @@ export function createPgliteSupabase(db: PGlite) {
   async function rpc(fn: string, args: Record<string, unknown>): Promise<Result> {
     const keys = Object.keys(args);
     try {
-      const res = await db.query<{ r: unknown }>(`select public.${fn}(${keys.map((k, i) => `${k} => $${i + 1}`).join(", ")}) r`, keys.map((k) => toParam(args[k])));
+      const res = await query<{ r: unknown }>(`select public.${fn}(${keys.map((k, i) => `${k} => $${i + 1}`).join(", ")}) r`, keys.map((k) => toParam(args[k])));
       return { data: res.rows[0]?.r ?? null, error: null };
     } catch (e) {
       const err = e as { message: string; code?: string };

@@ -82,11 +82,16 @@ async function resetDatabase() {
   `);
   for (const name of ["0148_product_catalog.sql", "0149_cucumber_product.sql", "0150_varieties_product_required.sql"]) await db.exec(migration(name));
   await db.exec(M0156);
+  // As in production: 0163, then 0164, then the table access the server's role has in Supabase;
+  // queries below run as service_role.
+  await db.exec(migration("0163_row_measurements.sql"));
+  await db.exec(migration("0164_planting_helpers_service_role.sql"));
+  await db.exec(`grant select, insert, update, delete on all tables in schema public to service_role;`);
 }
 
 before(async () => {
   await resetDatabase();
-  const client = new Proxy({}, { get: (_t, prop) => (createPgliteSupabase(db) as unknown as Record<string | symbol, unknown>)[prop] });
+  const client = new Proxy({}, { get: (_t, prop) => (createPgliteSupabase(db, { role: "service_role" }) as unknown as Record<string | symbol, unknown>)[prop] });
   const id = require.resolve("../../config/supabase");
   require.cache[id] = { id, filename: id, loaded: true, exports: { supabase: client } } as unknown as NodeJS.Module;
   /* eslint-disable @typescript-eslint/no-var-requires */

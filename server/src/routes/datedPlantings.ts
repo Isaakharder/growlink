@@ -222,6 +222,17 @@ function handleError(res: Response, error: unknown, message: string, context: st
   if (code === "42P01" || code === "PGRST205" || code === "42883" || code === "PGRST202") {
     return res.status(409).json({ message: "Dated plantings aren't set up yet (migration 0162).", notSetUp: true });
   }
+  // The server's database role lacks a grant (0162 without 0164): a setup fault, not the person's input.
+  // Logged in full; the form keeps what was entered so the same save can be retried once it's fixed.
+  if (code === "42501") {
+    return sendSafeError(
+      res,
+      500,
+      "Nothing was saved: the database isn't allowing the server to save plantings yet (migration 0164 is missing). Your choices are kept, so you can save again once it's applied.",
+      context,
+      error
+    );
+  }
   return sendSafeError(res, 500, message, context, error);
 }
 
