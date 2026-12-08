@@ -321,8 +321,8 @@ export function LinkRowsDialog({ planting, greenhouse, others, map, onSave, onOp
           </p>
           <dl className="plants-link-summary">
             <div><dt>Area</dt><dd><AreaFigure measure={summary.m2} rows={summary.rows} noRows="No rows selected" /></dd></div>
-            <div><dt>Plants</dt><dd>{fmt(summary.plants.value)}{summary.plants.missingRows ? <span className="plants-missing"> + {plural(summary.plants.missingRows, "row")} missing</span> : null}</dd></div>
-            <div><dt>Heads</dt><dd>{fmt(summary.heads.value)}{summary.heads.missingRows ? <span className="plants-missing"> + {plural(summary.heads.missingRows, "row")} missing</span> : null}</dd></div>
+            <div><dt>Plants</dt><dd>{fmt(summary.plants.value)}{summary.plants.missingRows ? <span className="plants-missing"> · {plural(summary.plants.missingRows, "selected row")} not counted</span> : null}</dd></div>
+            <div><dt>Heads</dt><dd>{fmt(summary.heads.value)}{summary.heads.missingRows ? <span className="plants-missing"> · {plural(summary.heads.missingRows, "selected row")} not counted</span> : null}</dd></div>
           </dl>
           {summary.notYetBuilt.length ? (
             <p className="plants-missing" role="note">Not in the greenhouse yet on {formatDate(planting.planting_date)}: {describe(summary.notYetBuilt)}.</p>

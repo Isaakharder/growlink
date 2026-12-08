@@ -67,7 +67,7 @@ function Figure({ measure, unit, digits = 0 }: { measure: Measure; unit?: string
     <>
       {fmt(measure.value, digits)}
       {unit ? ` ${unit}` : ""}
-      {measure.missingRows ? <span className="plants-missing"> + {plural(measure.missingRows, "row")} missing</span> : null}
+      {measure.missingRows ? <span className="plants-missing"> · {plural(measure.missingRows, "linked row")} not counted</span> : null}
     </>
   );
 }

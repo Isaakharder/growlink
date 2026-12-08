@@ -235,6 +235,18 @@ describe("Plants (dated plantings preview)", () => {
     expect(within(linkDialog()).getByText("19 rows selected")).toBeInTheDocument();
   });
 
+  it("a card with rows missing slab inputs says how many linked rows aren't counted, and the details name the rows and the field", async () => {
+    greenhouse.rows = greenhouse.rows.map((r) => (r.group_id === P1 && (r.row_number === 7 || r.row_number === 8) ? { ...r, slab_count: 0 } : r));
+    const user = renderPage();
+    const c = await screen.findByRole("article", { name: "Cadalora" });
+    const tile = (name: string) => Array.from(c.querySelectorAll(".plants-totals div")).find((d) => d.querySelector("dt")!.textContent === name)!.querySelector("dd")!.textContent;
+    expect(tile("Plants")).toMatch(/ 2 linked rows not counted$/);
+    expect(tile("Heads")).toMatch(/ 2 linked rows not counted$/);
+    expect(c).not.toHaveTextContent(/\+ \d+ rows? missing/);
+    await user.click(within(c).getByRole("button", { name: "Incomplete · 2 rows missing inputs" }));
+    expect(screen.getByRole("region", { name: "Details for Cadalora" })).toHaveTextContent("Phase 1 rows 7–8: slab count 0. Not counted in plants or heads.");
+  });
+
   it("Add planting → variety → dates creates an Upcoming card; the Link rows window opens only when asked", async () => {
     const user = renderPage();
     await user.click(await screen.findByRole("button", { name: "+ Add planting" }));
@@ -500,7 +512,7 @@ describe("Add planting in one flow (Pencil Peppers → Pietro)", () => {
     await waitFor(() => expect(screen.queryByRole("dialog", { name: /^Link rows/ })).toBeNull());
     const rowsSection = within(addDialog()).getByRole("region", { name: "Rows of this planting" });
     expect(rowsSection).toHaveTextContent("2 rows · Phase 1 rows 9–10");
-    expect(figures(rowsSection)).toEqual({ Area: "212 m²", Plants: "318 + 1 row missing", Heads: "636 + 1 row missing" });
+    expect(figures(rowsSection)).toEqual({ Area: "212 m²", Plants: "318 · 1 linked row not counted", Heads: "636 · 1 linked row not counted" });
     expect(writes.map((w) => `${w.method} ${w.path}`)).toEqual(["POST /api/crop-planner/dated-plantings/check-rows"]);
 
     await user.click(within(addDialog()).getByRole("button", { name: "Save planting" }));

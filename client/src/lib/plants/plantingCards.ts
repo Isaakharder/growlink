@@ -211,6 +211,12 @@ export type PlantingCard = {
   plants: Measure;
   heads: Measure;
   issues: string[];
+  /**
+   * Linked rows in Greenhouse Setup with an input missing or zero, grouped by
+   * phase and by what is missing: "Phase 1 rows 79, 81: slab count 0".
+   * Display only; the totals already leave these rows out.
+   */
+  inputGaps: InputGap[];
   /** Linked rows missing any input on the planting date (size, slabs, plants per slab, stems; or not in Setup / not built yet). Display only. */
   missingInputRows: number;
   /** Rows pulled out before the planting's own pull-out date, by date: "Phase 1 rows 1–4". */
@@ -218,6 +224,47 @@ export type PlantingCard = {
 };
 
 export type PlantingBoard = Record<PlantingStatus, PlantingCard[]>;
+
+export type InputGap = {
+  groupId: string;
+  groupName: string;
+  rowNumbers: number[];
+  /** What is missing or zero on these rows, with the stored value: "slab count 0", "no plants per slab". */
+  fields: string[];
+  /** The totals that leave these rows out. */
+  notCountedIn: Array<"m²" | "plants" | "heads">;
+};
+
+const fieldValue = (label: string, value: number | null | undefined) => (value === null || value === undefined ? `no ${label}` : `${label} ${value}`);
+
+/** What a Setup row is missing for a planting on a date, and which totals that leaves it out of. */
+function rowGaps(
+  row: { slab_count: number; plants_per_slab: number; stems_per_plant: number | null },
+  area: number | null,
+  notYet: boolean
+): { fields: string[]; notCountedIn: InputGap["notCountedIn"] } {
+  const fields: string[] = [];
+  const notCountedIn = new Set<InputGap["notCountedIn"][number]>();
+  if (area === null && !notYet) {
+    fields.push("no width or length");
+    notCountedIn.add("m²");
+  }
+  const slabsOk = row.slab_count > 0;
+  const ppsOk = row.plants_per_slab > 0;
+  if (!slabsOk) fields.push(fieldValue("slab count", row.slab_count));
+  if (!ppsOk) fields.push(fieldValue("plants per slab", row.plants_per_slab));
+  if (!slabsOk || !ppsOk) {
+    notCountedIn.add("plants");
+    notCountedIn.add("heads");
+  } else if (!(row.stems_per_plant && row.stems_per_plant > 0)) {
+    fields.push(fieldValue("stems per plant", row.stems_per_plant));
+    notCountedIn.add("heads");
+  }
+  const order: InputGap["notCountedIn"] = ["m²", "plants", "heads"];
+  return { fields, notCountedIn: order.filter((k) => notCountedIn.has(k)) };
+}
+
+const joinAnd = (items: string[]) => (items.length <= 1 ? items.join("") : `${items.slice(0, -1).join(", ")} or ${items[items.length - 1]}`);
 
 export function statusOn(today: string, plantingDate: string | null, pullOutDate: string | null): PlantingStatus {
   // ISO dates compare correctly as strings. A planting is still Active on its
@@ -326,10 +373,12 @@ export function buildBoard(data: PlantsGreenhouse, plantings: PlantingInput[]): 
       plants: zero(),
       heads: zero(),
       issues: [],
+      inputGaps: [],
       missingInputRows: 0,
       endedEarly: []
     };
 
+    const gapsByKey = new Map<string, InputGap>();
     const orderedGroups = [...groups.entries()].sort(
       ([a], [b]) => (groupOrder.get(a) ?? Number.MAX_SAFE_INTEGER) - (groupOrder.get(b) ?? Number.MAX_SAFE_INTEGER)
     );
@@ -365,6 +414,13 @@ export function buildBoard(data: PlantsGreenhouse, plantings: PlantingInput[]): 
         add(line.plants, plants);
         add(line.heads, heads);
         if (area === null || plants === null || heads === null) card.missingInputRows += 1;
+        const gaps = rowGaps(row, area, notYet);
+        if (gaps.fields.length) {
+          const key = `${groupId}|${gaps.fields.join(",")}|${gaps.notCountedIn.join(",")}`;
+          const gap = gapsByKey.get(key) ?? { groupId, groupName: line.groupName, rowNumbers: [], fields: gaps.fields, notCountedIn: gaps.notCountedIn };
+          gapsByKey.set(key, gap);
+          gap.rowNumbers.push(n);
+        }
       }
       card.phases.push(line);
       card.rowCount += rowNumbers.length;
@@ -404,14 +460,13 @@ export function buildBoard(data: PlantsGreenhouse, plantings: PlantingInput[]): 
         card.issues.push(`${line.groupName}: ${plural(line.rowsNotYetBuilt.length, "row")} not in the greenhouse yet on the planting date (${compressRows(line.rowsNotYetBuilt)}).`);
       }
     }
-    const notInSetup = card.phases.reduce((n, l) => n + l.rowsNotInSetup.length, 0);
-    const notYetBuilt = card.phases.reduce((n, l) => n + l.rowsNotYetBuilt.length, 0);
-    const missingArea = card.m2.missingRows - notInSetup - notYetBuilt;
-    const missingPlants = card.plants.missingRows - notInSetup;
-    const missingHeads = card.heads.missingRows - card.plants.missingRows;
-    if (missingArea > 0) card.issues.push(`${plural(missingArea, "row")} without a width or length: m² is incomplete.`);
-    if (missingPlants > 0) card.issues.push(`${plural(missingPlants, "row")} without slabs or plants per slab: plants and heads are incomplete.`);
-    if (missingHeads > 0) card.issues.push(`${plural(missingHeads, "row")} without stems per plant: heads are incomplete.`);
+    // Each group of rows with the same gap, by row number and field: "Phase 1 rows 79, 81: slab count 0. Not counted in plants or heads."
+    card.inputGaps = [...gapsByKey.values()];
+    for (const gap of card.inputGaps) {
+      card.issues.push(
+        `${gap.groupName} row${gap.rowNumbers.length === 1 ? "" : "s"} ${compressRows(gap.rowNumbers)}: ${gap.fields.join(", ")}. Not counted in ${joinAnd(gap.notCountedIn)}.`
+      );
+    }
     cards.push(card);
   }
 
