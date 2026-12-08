@@ -253,7 +253,7 @@ export function PlantsPage() {
       const res = await apiFetch(`${PLANTINGS_URL}/${id}/rows`, { method: "PUT", body: JSON.stringify({ rows }) });
       const body = await readJson(res);
       if (!res.ok) {
-        return { ok: false, message: body?.message ?? "Saving the rows failed. Nothing was changed.", conflicts: body?.conflicts, rowsNotInSetup: body?.rowsNotInSetup };
+        return { ok: false, message: body?.message ?? "Saving the rows failed. Nothing was changed.", conflicts: body?.conflicts, rowsNotInSetup: body?.rowsNotInSetup, rowsNotYetBuilt: body?.rowsNotYetBuilt, rowsNonGrowing: body?.rowsNonGrowing };
       }
       // Refresh first, so the card already shows the new area and phases when the map closes.
       await load();
@@ -271,7 +271,7 @@ export function PlantsPage() {
       const res = await apiFetch(`${PLANTINGS_URL}/check-rows`, { method: "POST", body: JSON.stringify(body) });
       const json = await readJson(res);
       if (!res.ok) {
-        return { ok: false, message: json?.message ?? "The rows couldn't be checked.", conflicts: json?.conflicts, rowsNotInSetup: json?.rowsNotInSetup, rowsNotYetBuilt: json?.rowsNotYetBuilt };
+        return { ok: false, message: json?.message ?? "The rows couldn't be checked.", conflicts: json?.conflicts, rowsNotInSetup: json?.rowsNotInSetup, rowsNotYetBuilt: json?.rowsNotYetBuilt, rowsNonGrowing: json?.rowsNonGrowing };
       }
       return { ok: true };
     } catch {
@@ -290,6 +290,7 @@ export function PlantsPage() {
           conflicts: json?.conflicts,
           rowsNotInSetup: json?.rowsNotInSetup,
           rowsNotYetBuilt: json?.rowsNotYetBuilt,
+          rowsNonGrowing: json?.rowsNonGrowing,
           existingVariety: json?.existingVariety
         };
       }

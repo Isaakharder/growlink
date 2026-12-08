@@ -6,6 +6,7 @@ import { DEFAULT_ORG_TIMEZONE } from "../config/orgTimezone";
 import { sendSafeError } from "../utils/safeError";
 import { fetchCsvSizeSettings } from "../utils/csvSizeSettings";
 import { requirePermission, requireAnyPermission } from "../middleware/requirePermission";
+import { isMissingNonGrowingColumn } from "../utils/nonGrowingRows";
 
 type GroupType = "phase" | "zone" | "color";
 type StatusType = "active" | "inactive";
@@ -38,6 +39,8 @@ type GreenhouseRowPayload = {
   stems_per_plant: number;
   width_meters: number | null;
   length_meters: number | null;
+  /** Walkway / non-growing (0165); only changed when the request names it. */
+  non_growing?: boolean;
 };
 
 type GreenhouseVarietyAssignmentPayload = {
@@ -212,8 +215,15 @@ function validateRowPayload(input: unknown): GreenhouseRowPayload {
     plants_per_slab: parseInteger(body.plants_per_slab, "plants_per_slab", 0),
     stems_per_plant: parseInteger(body.stems_per_plant, "stems_per_plant", 0, true),
     width_meters: parseOptionalPositiveNumber(body.width_meters, "width_meters"),
-    length_meters: parseOptionalPositiveNumber(body.length_meters, "length_meters")
+    length_meters: parseOptionalPositiveNumber(body.length_meters, "length_meters"),
+    ...parseNonGrowing(body.non_growing)
   };
+}
+
+function parseNonGrowing(value: unknown): { non_growing?: boolean } {
+  if (value === undefined) return {};
+  if (typeof value !== "boolean") throw new Error("non_growing must be true or false");
+  return { non_growing: value };
 }
 
 function validateVarietyAssignmentPayload(
@@ -793,6 +803,9 @@ greenhouseSetupRouter.put("/greenhouse-rows/:id", canEdit, async (req, res) => {
     .single();
 
   if (error) {
+    if (update.non_growing !== undefined && isMissingNonGrowingColumn(error)) {
+      return res.status(409).json({ message: "Nothing was saved. Marking a row as a walkway needs database migration 0165, which isn't applied yet." });
+    }
     return sendSafeError(res, 500, "Failed to update greenhouse row.", "Greenhouse row update error:", error);
   }
 

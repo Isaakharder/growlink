@@ -187,7 +187,7 @@ test("one row carries this year's crop and next year's crop; today's counts see 
 
   // Today (Nov 13, 2026): only this year's crop. 8 rows, 800 m², 2,544 plants, 5,088 heads.
   const today = await on("2026-11-13");
-  assert.deepEqual(today.body.totals, [{ variety_id: CAD, rows: 8, m2: 800, plants: 2544, heads: 5088, rows_missing_inputs: 0 }]);
+  assert.deepEqual(today.body.totals, [{ variety_id: CAD, rows: 8, m2: 800, plants: 2544, heads: 5088, rows_missing_inputs: 0, non_growing_rows: 0 }]);
   assert.ok(today.body.rows.every((r: any) => r.planting_id === thisYear));
   // Last day of this year's crop, first day of next year's.
   assert.deepEqual((await on("2026-11-27")).body.totals.map((t: any) => t.variety_id), [CAD]);

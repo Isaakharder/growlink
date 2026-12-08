@@ -1,6 +1,7 @@
 // Loads the inputs for resolveVarietyFootprints() — the physical growing area
 // behind Yield Analytics' farm-wide kg/m² and CropLink v2's physicalAreaM2 —
-// in one place, so the two reports can't drift apart.
+// in one place, so the two reports can't drift apart. Walkway / non-growing
+// rows (migration 0165) are never growing area and are left out here.
 //
 // Row sizes: where Setup → Map measurements exist (migration 0163) each row
 // carries its dated sizes, and a report for a packing week uses the size in
@@ -12,6 +13,7 @@ import { supabase } from "../config/supabase";
 import { DEFAULT_ORG_TIMEZONE } from "../config/orgTimezone";
 import { todayInOrgTimezone } from "../routes/foodSafety/services/checklistPeriod";
 import { loadRowMeasurements } from "./rowMeasurements";
+import { loadNonGrowingRowIds } from "./nonGrowingRows";
 import { resolveVarietyFootprints, type FootprintRowInput, type VarietyFootprints } from "./varietyAreaFootprints";
 
 const PAGE = 1000;
@@ -60,9 +62,12 @@ export type LoadedFootprints = VarietyFootprints & {
 };
 
 export async function loadVarietyFootprints(organizationId: string): Promise<LoadedFootprints> {
-  const [groups, rows, sections, assignments, links] = await Promise.all([
+  const [groups, allRows, nonGrowing, sections, assignments, links] = await Promise.all([
     supabase.from("greenhouse_groups").select("id, name").eq("organization_id", organizationId),
     fetchAllRows(organizationId),
+    loadNonGrowingRowIds(organizationId).catch((error) => {
+      throw new FootprintLoadError("rows", error);
+    }),
     supabase.from("greenhouse_row_sections").select("id, width_meters, length_meters").eq("organization_id", organizationId),
     supabase.from("greenhouse_variety_assignments").select("group_id, variety_id, start_row, end_row, assignment_pattern").eq("organization_id", organizationId),
     supabase.from("variety_area_links").select("variety_id, successor_variety_id, greenhouse_group_id").eq("organization_id", organizationId)
@@ -70,6 +75,9 @@ export async function loadVarietyFootprints(organizationId: string): Promise<Loa
   for (const [part, r] of [["groups", groups], ["sections", sections], ["assignments", assignments]] as const) {
     if (r.error) throw new FootprintLoadError(part, r.error);
   }
+  // Walkway / non-growing rows (0165) are not growing area: an assignment or
+  // phase link that spans them still leaves them out of the footprint.
+  const rows = nonGrowing.size ? allRows.filter((r) => !r.id || !nonGrowing.has(r.id)) : allRows;
   const linksAvailable = !links.error;
   if (links.error && !MISSING_TABLE.has(String((links.error as { code?: string }).code))) throw new FootprintLoadError("links", links.error);
 

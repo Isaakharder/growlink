@@ -402,6 +402,35 @@ describe("Plants (dated plantings preview)", () => {
     expect(plantings[0].rows).toHaveLength(12);
   });
 
+  it("walkway rows (Greenhouse Setup): a linked walkway isn't counted and is noted; Link rows can't pick one and leaves it out on request", async () => {
+    // Phase 1 row 7 (linked to Cadalora) and row 9 (free) are walkways: no slabs, but a size.
+    for (const r of greenhouse.rows) if (r.group_id === P1 && (r.row_number === 7 || r.row_number === 9)) Object.assign(r, { slab_count: 0, non_growing: true });
+    const user = renderPage();
+    const c = await screen.findByRole("article", { name: "Cadalora" });
+    expect(c.querySelector(".plants-totals dd")!.textContent).toBe("11");
+    expect(within(c).getByRole("list", { name: "Cadalora phases" })).toHaveTextContent("Phase 1 · 7 linked rows");
+    expect(within(c).queryByText(/missing inputs/)).toBeNull();
+    await user.click(within(c).getByRole("button", { name: /^Needs attention · 1 note/ }));
+    expect(within(c).getByRole("list", { name: "Needs attention" })).toHaveTextContent(
+      "Phase 1 row 7: a walkway in Greenhouse Setup, still linked. Not counted; leave it out in Link rows."
+    );
+
+    await user.click(within(c).getByRole("button", { name: "Link rows" }));
+    // The walkways are gaps: no tile to click, and a phase or range selection skips them.
+    expect(within(linkDialog()).queryByRole("button", { name: /^Phase 1 row 9(:|,|$)/ })).toBeNull();
+    expect(within(linkDialog()).queryByRole("button", { name: /^Phase 1 row 7(:|,|$)/ })).toBeNull();
+    await user.click(within(linkDialog()).getByRole("button", { name: /^Select Phase 1/ }));
+    expect(within(linkDialog()).getByText("12 rows selected")).toBeInTheDocument();
+    const note = within(linkDialog()).getByRole("note", { name: "Walkways in the selection" });
+    expect(note).toHaveTextContent("Walkways in Greenhouse Setup, not counted: Phase 1 row 7.");
+    await user.click(within(note).getByRole("button", { name: "Leave it out" }));
+    expect(within(linkDialog()).queryByRole("note", { name: "Walkways in the selection" })).toBeNull();
+    await user.click(within(linkDialog()).getByRole("button", { name: "Save rows" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    const saved = writesTo(/\/this\/rows$/)[0].body.rows.filter((r: any) => r.group_id === P1).map((r: any) => r.row_number);
+    expect(saved).toEqual([1, 2, 3, 4, 5, 6, 8, 10]);
+  });
+
   it("viewers see the cards without Add planting, Link rows or Edit planting", async () => {
     canEdit = false;
     renderPage();

@@ -45,6 +45,8 @@ export type PlantsGreenhouse = {
     measurements?: Array<{ effective_from: string | null; width_m: number | null; length_m: number | null; area_m2: number | null }>;
     /** The first day the row is in the greenhouse (null = always). */
     available_from?: string | null;
+    /** Walkway / non-growing (Greenhouse Setup, 0165): never newly linked, never counted. */
+    non_growing?: boolean;
   }>;
   varieties: Array<{
     id: string;
@@ -71,6 +73,8 @@ export type SelectionTotals = {
   notInSetup: RowRef[];
   /** Selected rows that aren't in the greenhouse yet on the date (added for a later season). */
   notYetBuilt: RowRef[];
+  /** Selected walkway / non-growing rows: listed, never counted. */
+  nonGrowing: RowRef[];
 };
 
 /**
@@ -81,14 +85,18 @@ export type SelectionTotals = {
  */
 export function selectionTotals(greenhouse: Pick<PlantsGreenhouse, "rows">, rows: RowRef[], date: string): SelectionTotals {
   const byKey = new Map(greenhouse.rows.map((r) => [`${r.group_id}:${r.row_number}`, r]));
-  const totals: SelectionTotals = { rows: 0, m2: zero(), plants: zero(), heads: zero(), notInSetup: [], notYetBuilt: [] };
+  const totals: SelectionTotals = { rows: 0, m2: zero(), plants: zero(), heads: zero(), notInSetup: [], notYetBuilt: [], nonGrowing: [] };
   const seen = new Set<string>();
   for (const ref of rows) {
     const k = `${ref.group_id}:${ref.row_number}`;
     if (seen.has(k)) continue;
     seen.add(k);
-    totals.rows += 1;
     const row = byKey.get(k);
+    if (row?.non_growing) {
+      totals.nonGrowing.push(ref);
+      continue;
+    }
+    totals.rows += 1;
     if (!row) {
       totals.notInSetup.push(ref);
       add(totals.m2, null);
@@ -194,6 +202,8 @@ export type PhaseLine = {
   rowsNotInSetup: number[];
   /** Rows added for a later season that aren't in the greenhouse yet on the planting date. */
   rowsNotYetBuilt: number[];
+  /** Walkway / non-growing rows still linked: not in rowNumbers and not counted. */
+  rowsNonGrowing: number[];
 };
 
 export type PlantingCard = {
@@ -330,11 +340,14 @@ export function buildBoard(data: PlantsGreenhouse, plantings: PlantingInput[]): 
       endedEarly: []
     };
 
+    const walkways: PhaseLine[] = [];
     const orderedGroups = [...groups.entries()].sort(
       ([a], [b]) => (groupOrder.get(a) ?? Number.MAX_SAFE_INTEGER) - (groupOrder.get(b) ?? Number.MAX_SAFE_INTEGER)
     );
-    for (const [groupId, rowSet] of orderedGroups) {
-      const rowNumbers = [...rowSet].sort((a, b) => a - b);
+    for (const [groupId, linked] of orderedGroups) {
+      // Walkways still linked are listed on their own and count towards nothing.
+      const rowsNonGrowing = [...linked].filter((n) => rowsByKey.get(`${groupId}:${n}`)?.non_growing).sort((a, b) => a - b);
+      const rowNumbers = [...linked].filter((n) => !rowsNonGrowing.includes(n)).sort((a, b) => a - b);
       const line: PhaseLine = {
         groupId,
         groupName: groupsById.get(groupId)?.name ?? "Unknown phase",
@@ -344,7 +357,8 @@ export function buildBoard(data: PlantsGreenhouse, plantings: PlantingInput[]): 
         plants: zero(),
         heads: zero(),
         rowsNotInSetup: [],
-        rowsNotYetBuilt: []
+        rowsNotYetBuilt: [],
+        rowsNonGrowing
       };
       for (const n of rowNumbers) {
         const row = rowsByKey.get(`${groupId}:${n}`);
@@ -366,7 +380,8 @@ export function buildBoard(data: PlantsGreenhouse, plantings: PlantingInput[]): 
         add(line.heads, heads);
         if (area === null || plants === null || heads === null) card.missingInputRows += 1;
       }
-      card.phases.push(line);
+      if (rowNumbers.length) card.phases.push(line);
+      if (rowsNonGrowing.length) walkways.push(line);
       card.rowCount += rowNumbers.length;
       for (const key of ["m2", "plants", "heads"] as const) {
         card[key].value += line[key].value;
@@ -403,6 +418,12 @@ export function buildBoard(data: PlantsGreenhouse, plantings: PlantingInput[]): 
       if (line.rowsNotYetBuilt.length) {
         card.issues.push(`${line.groupName}: ${plural(line.rowsNotYetBuilt.length, "row")} not in the greenhouse yet on the planting date (${compressRows(line.rowsNotYetBuilt)}).`);
       }
+    }
+    for (const line of walkways) {
+      const n = line.rowsNonGrowing.length;
+      card.issues.push(
+        `${line.groupName} row${n === 1 ? "" : "s"} ${compressRows(line.rowsNonGrowing)}: ${n === 1 ? "a walkway" : "walkways"} in Greenhouse Setup, still linked. Not counted; leave ${n === 1 ? "it" : "them"} out in Link rows.`
+      );
     }
     const notInSetup = card.phases.reduce((n, l) => n + l.rowsNotInSetup.length, 0);
     const notYetBuilt = card.phases.reduce((n, l) => n + l.rowsNotYetBuilt.length, 0);

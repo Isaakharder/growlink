@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { areaSummary, areaText, assignmentRows, buildBoard, phaseSummaryText, buildPlantingBoard, compressRows, statusOn, type PlantingsData } from "../plantingCards";
+import { areaSummary, areaText, assignmentRows, buildBoard, phaseSummaryText, buildPlantingBoard, compressRows, selectionTotals, statusOn, type PlantingsData } from "../plantingCards";
+const range = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => from + i);
 
 const P1 = "g1";
 const P2 = "g2";
@@ -270,5 +271,62 @@ describe("card phase lines and the Incomplete count (display only)", () => {
     expect(c.missingInputRows).toBe(4); // rows 2, 3, 4 and row 9 (not in Setup)
     expect(c.m2).toEqual({ value: 200, missingRows: 3 });
     expect(c.plants).toEqual({ value: 636, missingRows: 3 });
+  });
+});
+
+describe("walkway / non-growing rows (Greenhouse Setup)", () => {
+  // First Light Phase 1: rows 79 and 81 are walkways (no slabs, 94.22 m² measured), row 83 a real half-row.
+  const firstLight = (walkways: boolean) =>
+    data({
+      rows: [
+        ...[77, 78, 80, 82, 84].map((n) => row(P1, n, { area_m2: 94.22 })),
+        row(P1, 79, { slab_count: 0, area_m2: 94.22, ...(walkways ? { non_growing: true } : {}) }),
+        row(P1, 81, { slab_count: 0, area_m2: 94.22, ...(walkways ? { non_growing: true } : {}) }),
+        row(P1, 83, { slab_count: 53, area_m2: 47.11 })
+      ],
+      varieties: [variety("mat", "Mathieu", null), variety("lev", "Levente", null)]
+    });
+  const linked = range(77, 84).map((n) => ({ group_id: P1, row_number: n }));
+  const plantings = [
+    { id: "m", variety_id: "mat", planting_date: "2026-01-26", pull_out_date: "2026-12-15", rows: linked },
+    { id: "l", variety_id: "lev", planting_date: "2027-01-25", pull_out_date: null, rows: linked }
+  ];
+  const cardsOf = (d: PlantingsData) => [...Object.values(buildBoard(d, plantings)).flat()];
+
+  it("before marking: the walkways add their m² and are flagged as missing slabs on both plantings", () => {
+    for (const card of cardsOf(firstLight(false))) {
+      expect(card.rowCount).toBe(8);
+      expect(card.m2.value).toBeCloseTo(7 * 94.22 + 47.11, 2);
+      expect(card.plants.value).toBe(5 * 318 + 159);
+      expect(card.missingInputRows).toBe(2);
+    }
+  });
+
+  it("marked as walkways: still linked but left out of rows, m², plants, heads and warnings; the half-row counts", () => {
+    for (const card of cardsOf(firstLight(true))) {
+      expect(card.rowCount).toBe(6);
+      expect(card.phases[0].rowNumbers).toEqual([77, 78, 80, 82, 83, 84]);
+      expect(card.phases[0].rowsNonGrowing).toEqual([79, 81]);
+      expect(card.m2).toEqual({ value: expect.closeTo(5 * 94.22 + 47.11, 2), missingRows: 0 });
+      expect(card.plants).toEqual({ value: 5 * 318 + 159, missingRows: 0 });
+      expect(card.heads).toEqual({ value: 2 * (5 * 318 + 159), missingRows: 0 });
+      expect(card.missingInputRows).toBe(0);
+      expect(card.issues).toEqual(["Phase 1 rows 79, 81: walkways in Greenhouse Setup, still linked. Not counted; leave them out in Link rows."]);
+    }
+  });
+
+  it("a zero-slab row that isn't marked still warns: nothing is inferred from the slab count", () => {
+    const d = firstLight(true);
+    d.rows.push(row(P1, 85, { slab_count: 0 }));
+    const [card] = Object.values(buildBoard(d, [{ ...plantings[0], rows: [...linked, { group_id: P1, row_number: 85 }] }])).flat();
+    expect(card.missingInputRows).toBe(1);
+    expect(card.plants.missingRows).toBe(1);
+  });
+
+  it("selectionTotals lists selected walkways apart and counts only growing rows", () => {
+    const t = selectionTotals(firstLight(true), linked, "2027-01-25");
+    expect(t.rows).toBe(6);
+    expect(t.nonGrowing).toEqual([{ group_id: P1, row_number: 79 }, { group_id: P1, row_number: 81 }]);
+    expect(t.plants).toEqual({ value: 5 * 318 + 159, missingRows: 0 });
   });
 });
