@@ -110,8 +110,8 @@ describe("buildPlantingBoard", () => {
     expect(card.issues).toEqual([
       "No planting date. Set one on this planting.",
       "Phase 1: 2 rows not in Greenhouse Setup (11–12).",
-      "1 row without a width or length: m² is incomplete.",
-      "1 row without slabs or plants per slab: plants and heads are incomplete."
+      "Phase 1 row 2: no width or length. Not counted in m².",
+      "Phase 1 row 3: slab count 0. Not counted in plants or heads."
     ]);
   });
 
@@ -270,5 +270,54 @@ describe("card phase lines and the Incomplete count (display only)", () => {
     expect(c.missingInputRows).toBe(4); // rows 2, 3, 4 and row 9 (not in Setup)
     expect(c.m2).toEqual({ value: 200, missingRows: 3 });
     expect(c.plants).toEqual({ value: 636, missingRows: 3 });
+  });
+});
+
+describe("missing-input warnings name the rows and the field", () => {
+  // First Light, Phase 1 (read-only check, Dec 8 2026): rows 79 and 81 have slab count 0 (plants per slab 3);
+  // row 83 has 53 slabs, so it is counted. Mathieu 2026 and Levente 2027 both link rows 1-120.
+  const phase1 = data({
+    rows: Array.from({ length: 120 }, (_, i) => {
+      const n = i + 1;
+      return row(P1, n, n === 79 || n === 81 ? { slab_count: 0 } : n === 83 ? { slab_count: 53 } : {});
+    }),
+    varieties: [variety("mat", "Mathieu", null), variety("lev", "Levente", null)]
+  });
+  const linked = Array.from({ length: 120 }, (_, i) => ({ group_id: P1, row_number: i + 1 }));
+  const board = buildBoard(phase1, [
+    { id: "mathieu-2026", variety_id: "mat", planting_date: "2026-01-26", pull_out_date: "2026-12-12", rows: linked },
+    { id: "levente-2027", variety_id: "lev", planting_date: "2027-01-25", pull_out_date: "2027-12-18", rows: linked }
+  ]);
+  const all = [...board.active, ...board.upcoming, ...board.past];
+  const mathieu = all.find((c) => c.plantingId === "mathieu-2026")!;
+  const levente = all.find((c) => c.plantingId === "levente-2027")!;
+
+  it("Mathieu 2026 and Levente 2027 flag the same rows, 79 and 81, for slab count 0; row 83 (53 slabs) is counted", () => {
+    const expected = [{ groupId: P1, groupName: "Phase 1", rowNumbers: [79, 81], fields: ["slab count 0"], notCountedIn: ["plants", "heads"] }];
+    expect(mathieu.inputGaps).toEqual(expected);
+    expect(levente.inputGaps).toEqual(expected);
+    expect(mathieu.issues).toContain("Phase 1 rows 79, 81: slab count 0. Not counted in plants or heads.");
+    expect(levente.issues).toContain("Phase 1 rows 79, 81: slab count 0. Not counted in plants or heads.");
+    expect(mathieu.plants).toEqual({ value: 117 * 318 + 53 * 3, missingRows: 2 });
+    expect(mathieu.missingInputRows).toBe(2);
+  });
+
+  it("groups rows by what is missing, and names each field with its stored value", () => {
+    const mixed = data({
+      rows: [
+        row(P1, 1),
+        row(P1, 2, { plants_per_slab: 0 }),
+        row(P1, 3, { stems_per_plant: null }),
+        row(P1, 4, { stems_per_plant: null }),
+        row(P1, 5, { area_m2: null, slab_count: 0, plants_per_slab: 0 })
+      ],
+      varieties: [variety("cad", "Cadalora", null)]
+    });
+    const [c] = buildBoard(mixed, [{ id: "p", variety_id: "cad", planting_date: "2026-01-05", pull_out_date: null, rows: [1, 2, 3, 4, 5].map((n) => ({ group_id: P1, row_number: n })) }]).active;
+    expect(c.issues).toEqual([
+      "Phase 1 row 2: plants per slab 0. Not counted in plants or heads.",
+      "Phase 1 rows 3–4: no stems per plant. Not counted in heads.",
+      "Phase 1 row 5: no width or length, slab count 0, plants per slab 0. Not counted in m², plants or heads."
+    ]);
   });
 });

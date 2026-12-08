@@ -42,8 +42,8 @@ function MeasureValue({ measure, unit, digits = 0 }: { measure: Measure; unit?: 
     <>
       <span className="plants-num">{fmt(measure.value, digits)}{unit ? ` ${unit}` : ""}</span>
       {measure.missingRows ? (
-        <span className="plants-missing" title="Rows missing an input are not counted">
-          {" "}+ {measure.missingRows} row{measure.missingRows === 1 ? "" : "s"} missing
+        <span className="plants-missing" title="Linked rows missing an input aren't counted in this total">
+          {" "}{measure.missingRows} linked row{measure.missingRows === 1 ? "" : "s"} not counted
         </span>
       ) : null}
     </>
