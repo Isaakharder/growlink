@@ -82,6 +82,9 @@ async function resetDatabase() {
     await db.exec(migration(name));
   }
   await db.exec(M0157);
+  // 0164, then the table access the server's role has in Supabase; queries below run as service_role.
+  await db.exec(migration("0164_planting_helpers_service_role.sql"));
+  await db.exec(`grant select, insert, update, delete on all tables in schema public to service_role;`);
   // The imported drawing: Phase 1 drawn at LabourLink's 5.28 ft x 192 ft (row 4 drawn too wide), Phase 2 at 5.25 x 300, row 5 not on the map.
   await db.exec(`
     insert into greenhouse_maps (id, organization_id, name, east_west_feet, north_south_feet, source) values ('f0000000-0000-4000-8000-000000000001', '${ORG}', 'Imported', 1000, 1000, 'labourlink_import');
@@ -98,7 +101,7 @@ before(async () => {
   // The future-season tests run with future-dated sizes on; one test turns them off.
   process.env.ROW_SIZES_FUTURE_DATES = "on";
   await resetDatabase();
-  const client = new Proxy({}, { get: (_t, prop) => (createPgliteSupabase(db) as unknown as Record<string | symbol, unknown>)[prop] });
+  const client = new Proxy({}, { get: (_t, prop) => (createPgliteSupabase(db, { role: "service_role" }) as unknown as Record<string | symbol, unknown>)[prop] });
   const id = require.resolve("../../config/supabase");
   require.cache[id] = { id, filename: id, loaded: true, exports: { supabase: client } } as unknown as NodeJS.Module;
   /* eslint-disable @typescript-eslint/no-var-requires */

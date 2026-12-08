@@ -6,7 +6,8 @@
 // rows are listed and no other planting is changed; the variety can be
 // planted again next season; a future planting doesn't change what's in the
 // ground today; areas use the measured size in effect on the planting date.
-// The real routers run on PGlite with 0148-0155, 0161, 0162 and 0163 applied verbatim.
+// The real routers run on PGlite with 0148-0155 and 0161-0164 applied verbatim,
+// every query as service_role (as PostgREST runs the server's), so grants count.
 // Run: node --require tsx/cjs --test src/routes/__tests__/addPlanting.http.test.ts
 import { test, before, after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
@@ -44,7 +45,8 @@ const MIGRATIONS = [
   "0155_greenhouse_maps.sql",
   "0161_pencil_pepper_product.sql",
   "0162_dated_plantings.sql",
-  "0163_row_measurements.sql"
+  "0163_row_measurements.sql",
+  "0164_planting_helpers_service_role.sql"
 ].map(migration);
 
 let db: PGlite;
@@ -103,6 +105,9 @@ async function resetDatabase() {
       values ('${ORG}', '${P1}', '${CAD}', 1, 10, 'all');
   `);
   for (const sql of MIGRATIONS) await db.exec(sql);
+  // As in Supabase, the server's role can read and write every public table;
+  // functions get only the grants the migrations give them.
+  await db.exec(`grant select, insert, update, delete on all tables in schema public to service_role;`);
   await db.exec(`
     insert into organization_products (organization_id, product_code, default_unit_code) values ('${ORG}', 'pencil_pepper', 'kg');
     -- Setup → Map sizes: rows 1-10 since the beginning; rows 1-2 lengthened to 70 m from ${RESIZE};
@@ -118,7 +123,7 @@ async function resetDatabase() {
 
 before(async () => {
   await resetDatabase();
-  const client = new Proxy({}, { get: (_t, prop) => (createPgliteSupabase(db) as unknown as Record<string | symbol, unknown>)[prop] });
+  const client = new Proxy({}, { get: (_t, prop) => (createPgliteSupabase(db, { role: "service_role" }) as unknown as Record<string | symbol, unknown>)[prop] });
   const id = require.resolve("../../config/supabase");
   require.cache[id] = { id, filename: id, loaded: true, exports: { supabase: client } } as unknown as NodeJS.Module;
   /* eslint-disable @typescript-eslint/no-var-requires */
@@ -191,6 +196,37 @@ test("Pietro: a new Pencil Pepper variety, its dates and rows are saved together
   assert.equal(await count(`planting_rows where planting_id = '${saved.body.id}'`), 4);
   // Greenhouse Setup's live assignments are untouched.
   assert.equal(await count("greenhouse_variety_assignments"), 1);
+});
+
+test("An existing variety on future dates (First Light, Dec 7): without 0164's grants the save says why and writes nothing; with them it saves", async () => {
+  const PIE = "b0000000-0000-4000-8000-0000000000aa";
+  await db.exec(`insert into varieties (id, name, product_code, case_kg, color, organization_id) values ('${PIE}', 'Pietro', 'pencil_pepper', 4.5, null, '${ORG}')`);
+  const body = { variety_id: PIE, planting_date: "2030-01-25", pull_out_date: "2030-12-18", rows: rows(3, 4, 5, 6, 7, 8, 9, 10) };
+  const check = await call("/dated-plantings/check-rows", { body: { planting_date: body.planting_date, pull_out_date: body.pull_out_date, rows: body.rows } });
+  assert.equal(check.status, 200, JSON.stringify(check.body));
+
+  // Production between 0162 and 0164: the server's role can't run the helper functions.
+  await db.exec(`
+    revoke execute on function public.plantings_lock_organization(uuid) from service_role;
+    revoke execute on function public.planting_row_end(date, date) from service_role;
+    revoke execute on function public.planting_first_clash(uuid, date, date) from service_role;`);
+  const before = await snapshot();
+  const refused = await call("/dated-plantings", { body });
+  assert.equal(refused.status, 500);
+  assert.match(refused.body.message, /^Nothing was saved: the database isn't allowing the server to save plantings yet \(migration 0164 is missing\)\. Your choices are kept/);
+  assert.equal(await snapshot(), before, "nothing written: no planting, no rows, no variety");
+  const onRefused = await call("/dated-plantings/on");
+  assert.equal(onRefused.status, 500);
+
+  // 0164 applied: the same request saves, as Upcoming, with the existing variety.
+  await db.exec(readFileSync(path.resolve(__dirname, "../../../../supabase/migrations/0164_planting_helpers_service_role.sql"), "utf8"));
+  const saved = await call("/dated-plantings", { body });
+  assert.equal(saved.status, 201, JSON.stringify(saved.body));
+  assert.equal(saved.body.variety_id, PIE);
+  assert.equal(saved.body.variety_created, false);
+  assert.equal(await count(`planting_rows where planting_id = '${saved.body.id}'`), 8);
+  assert.equal(await count("varieties where name = 'Pietro'"), 1);
+  assert.equal((await call("/dated-plantings/on")).status, 200);
 });
 
 test("A future planting is Upcoming: today's counts don't change; on its date the measured sizes in effect then are used and missing inputs flagged", async () => {

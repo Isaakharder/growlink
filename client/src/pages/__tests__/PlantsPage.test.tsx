@@ -28,7 +28,7 @@ type Planting = { id: string; variety_id: string; planting_date: string; pull_ou
 let plantings: Planting[];
 let writes: Array<{ path: string; method: string; body: any }>;
 let failNextRowsSave: "server" | "network" | null;
-let failNextPlantingSave: "server" | null;
+let failNextPlantingSave: "server" | "grant" | null;
 let nextId: number;
 
 const greenhouse = {
@@ -91,8 +91,12 @@ function fakeServer(path: string, init: RequestInit = {}) {
   if (path === "/api/crop-planner/dated-plantings" && method === "POST") {
     // Like create_planting_with_rows: everything or nothing.
     if (failNextPlantingSave) {
+      const kind = failNextPlantingSave;
       failNextPlantingSave = null;
-      return json(500, { message: "Failed to add the planting." });
+      // "grant": the server's database role can't run 0162's helpers (production before 0164).
+      return kind === "grant"
+        ? json(500, { message: "Nothing was saved: the database isn't allowing the server to save plantings yet (migration 0164 is missing). Your choices are kept, so you can save again once it's applied." })
+        : json(500, { message: "Failed to add the planting." });
     }
     const conflicts = conflictsFor({ id: "", planting_date: body.planting_date, pull_out_date: body.pull_out_date }, body.rows ?? []);
     if (conflicts.length) return json(409, { message: "Some rows are already linked to another planting at that time. Nothing was saved.", conflicts });
@@ -537,6 +541,39 @@ describe("Add planting in one flow (Pencil Peppers → Pietro)", () => {
     await user.click(within(addDialog()).getByRole("button", { name: "Save planting" }));
     await screen.findByRole("article", { name: "Pietro" });
     expect(plantings.find((p) => p.id === "late")!.rows).toHaveLength(1);
+    expect(greenhouse.varieties.filter((v) => v.name === "Pietro")).toHaveLength(1);
+  });
+
+  it("an existing variety on future dates: a save the database refuses says why, keeps crop, variety, dates and rows, and saves on retry", async () => {
+    // First Light, 2026-12-07: Pietro (Pencil Peppers) already in Varieties; Jan 25 to Dec 18, 2027.
+    greenhouse.varieties.push({ id: "pie", name: "Pietro", color: null, status: "active", product_code: "pencil_pepper", planting_date: null, pull_out_date: null });
+    const user = renderPage();
+    await user.click(await screen.findByRole("button", { name: "+ Add planting" }));
+    await user.selectOptions(within(addDialog()).getByLabelText("Crop"), "pencil_pepper");
+    await user.selectOptions(within(addDialog()).getByLabelText("Variety"), "pie");
+    await user.type(within(addDialog()).getByLabelText("Planting date"), "2027-01-25");
+    await user.type(within(addDialog()).getByLabelText("Pull-out date (optional)"), "2027-12-18");
+    await linkRows(user, "Phase 1", 9, 10);
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: /^Link rows/ })).toBeNull());
+    const selected = within(addDialog()).getByRole("region", { name: "Rows of this planting" }).textContent;
+
+    failNextPlantingSave = "grant";
+    await user.click(within(addDialog()).getByRole("button", { name: "Save planting" }));
+    expect(await within(addDialog()).findByRole("alert")).toHaveTextContent(
+      "Nothing was saved: the database isn't allowing the server to save plantings yet (migration 0164 is missing). Your choices are kept, so you can save again once it's applied."
+    );
+    expect(within(addDialog()).getByLabelText("Crop")).toHaveValue("pencil_pepper");
+    expect(within(addDialog()).getByLabelText("Variety")).toHaveValue("pie");
+    expect(within(addDialog()).getByLabelText("Planting date")).toHaveValue("2027-01-25");
+    expect(within(addDialog()).getByLabelText("Pull-out date (optional)")).toHaveValue("2027-12-18");
+    expect(within(addDialog()).getByRole("region", { name: "Rows of this planting" }).textContent).toBe(selected);
+    expect(plantings.some((p) => p.variety_id === "pie")).toBe(false);
+
+    await user.click(within(addDialog()).getByRole("button", { name: "Save planting" }));
+    await screen.findByRole("article", { name: "Pietro" });
+    const saved = writes.filter((w) => w.path === "/api/crop-planner/dated-plantings" && w.method === "POST").map((w) => w.body);
+    expect(saved).toHaveLength(2);
+    expect(saved[1]).toEqual({ variety_id: "pie", planting_date: "2027-01-25", pull_out_date: "2027-12-18", rows: refs(9, 10) });
     expect(greenhouse.varieties.filter((v) => v.name === "Pietro")).toHaveLength(1);
   });
 
