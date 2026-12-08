@@ -15,6 +15,7 @@ import { DEFAULT_ORG_TIMEZONE } from "../config/orgTimezone";
 import { todayInOrgTimezone } from "./foodSafety/services/checklistPeriod";
 import { rowAreaM2, type FootprintSectionInput } from "../utils/varietyAreaFootprints";
 import { loadRowMeasurements, measuredArea, measurementOn, rowAvailableFrom } from "../utils/rowMeasurements";
+import { loadNonGrowingRowIds } from "../utils/nonGrowingRows";
 
 const plantingsRouter = Router();
 const canView = requireAnyPermission(["greenhouse_setup:view", "greenhouse_setup:edit"]);
@@ -48,10 +49,11 @@ const numOrNull = (value: unknown) => (value === null || value === undefined || 
  * baseline not copied yet) area_m2 is today's Greenhouse Setup value (row
  * width × length, else its section's, as yield analytics works it out).
  * Plants and heads always come from the row's slabs, plants per slab and
- * stems, never from its size.
+ * stems, never from its size. A walkway / non-growing row (0165) carries
+ * non_growing: true and counts towards none of them.
  */
 export async function loadPlantsGreenhouse(organizationId: string) {
-  const [groups, rows, sections, varieties, products, measurements] = await Promise.all([
+  const [groups, rows, sections, varieties, products, measurements, nonGrowing] = await Promise.all([
     fetchAll<Record<string, unknown>>((from, to) =>
       supabase.from("greenhouse_groups").select("id, type, name, status").eq("organization_id", organizationId).order("created_at", { ascending: true }).range(from, to)
     ),
@@ -76,7 +78,8 @@ export async function loadPlantsGreenhouse(organizationId: string) {
         .range(from, to)
     ),
     loadOrganizationProducts(organizationId),
-    loadRowMeasurements(organizationId)
+    loadRowMeasurements(organizationId),
+    loadNonGrowingRowIds(organizationId)
   ]);
   const today = todayInOrgTimezone(DEFAULT_ORG_TIMEZONE);
 
@@ -109,6 +112,8 @@ export async function loadPlantsGreenhouse(organizationId: string) {
         plants_per_slab: Number(row.plants_per_slab ?? 0),
         stems_per_plant: numOrNull(row.stems_per_plant),
         area_m2: versions?.length ? measuredArea(measurementOn(versions, today)) : legacy,
+        // Walkway / non-growing (0165): never newly linked, never counted in a planting's totals.
+        ...(nonGrowing.has(String(row.id)) ? { non_growing: true as const } : {}),
         ...(versions?.length
           ? {
               available_from: rowAvailableFrom(versions),

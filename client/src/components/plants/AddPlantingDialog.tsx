@@ -40,6 +40,7 @@ export type AddPlantingResult =
       conflicts?: RowConflict[];
       rowsNotInSetup?: RowRef[];
       rowsNotYetBuilt?: RowRef[];
+      rowsNonGrowing?: RowRef[];
       existingVariety?: { id: string; name: string; product_code: string | null };
     };
 
@@ -150,7 +151,7 @@ export function AddPlantingDialog({ data, others, map, onNeedMap, checkRows, sav
     if (result.ok) return; // the page closes the form and shows the new card
     setError(result.message);
     setConflicts(result.conflicts ?? []);
-    setBadRows([...(result.rowsNotInSetup ?? []), ...(result.rowsNotYetBuilt ?? [])]);
+    setBadRows([...(result.rowsNotInSetup ?? []), ...(result.rowsNotYetBuilt ?? []), ...(result.rowsNonGrowing ?? [])]);
   }
 
   function leaveOut(refs: RowRef[]) {

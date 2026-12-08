@@ -266,12 +266,17 @@ datedPlantingsRouter.get("/crop-planner/dated-plantings/on", canView, async (req
       row_number: Number(r.row_number)
     }));
     const setup = new Map(greenhouse.rows.map((r) => [rowKey(r), r]));
-    const byVariety = new Map<string, { variety_id: string; rows: number; m2: number; plants: number; heads: number; rows_missing_inputs: number }>();
+    const byVariety = new Map<string, { variety_id: string; rows: number; m2: number; plants: number; heads: number; rows_missing_inputs: number; non_growing_rows: number }>();
     for (const r of rows) {
-      const t = byVariety.get(r.variety_id) ?? { variety_id: r.variety_id, rows: 0, m2: 0, plants: 0, heads: 0, rows_missing_inputs: 0 };
+      const t = byVariety.get(r.variety_id) ?? { variety_id: r.variety_id, rows: 0, m2: 0, plants: 0, heads: 0, rows_missing_inputs: 0, non_growing_rows: 0 };
       byVariety.set(r.variety_id, t);
-      t.rows += 1;
       const s = setup.get(rowKey(r));
+      // A walkway still linked to a planting is listed but counts towards nothing.
+      if (s && "non_growing" in s && s.non_growing) {
+        t.non_growing_rows += 1;
+        continue;
+      }
+      t.rows += 1;
       const plants = s && s.slab_count > 0 && s.plants_per_slab > 0 ? s.slab_count * s.plants_per_slab : null;
       const area = s ? areaOn(s, date) : null;
       if (!s || area === null || plants === null || !s.stems_per_plant) t.rows_missing_inputs += 1;
@@ -290,14 +295,23 @@ datedPlantingsRouter.get("/crop-planner/dated-plantings/on", canView, async (req
 /**
  * Rows a planting from plantingDate may use: each must be in Greenhouse Setup
  * and already in the greenhouse on that date (rows added in Setup → Map for a
- * later season exist only from their first measurement's date).
+ * later season exist only from their first measurement's date), and must not
+ * be a walkway / non-growing row unless the planting already has it (an
+ * existing link is kept until someone leaves it out).
  */
-async function checkRowsExist(organizationId: string, rows: RowRef[], plantingDate: string) {
+async function checkRowsExist(organizationId: string, rows: RowRef[], plantingDate: string, alreadyLinked: Set<string> = new Set()) {
   if (rows.length === 0) return;
   const greenhouse = await loadPlantsGreenhouse(organizationId);
   const byKey = new Map(greenhouse.rows.map((r) => [rowKey(r), r]));
   const notInSetup = rows.filter((r) => !byKey.has(rowKey(r)));
   if (notInSetup.length) throw new InputError("Some rows aren't in Greenhouse Setup", 400, { rowsNotInSetup: notInSetup });
+  const nonGrowing = rows.filter((r) => {
+    const s = byKey.get(rowKey(r));
+    return s && "non_growing" in s && s.non_growing && !alreadyLinked.has(rowKey(r));
+  });
+  if (nonGrowing.length) {
+    throw new InputError("Some rows are walkways (non-growing) in Greenhouse Setup and can't be linked to a planting. Nothing was saved.", 400, { rowsNonGrowing: nonGrowing });
+  }
   const notYetBuilt = rows
     .map((r) => ({ ...r, available_from: (byKey.get(rowKey(r)) as { available_from?: string | null } | undefined)?.available_from ?? null }))
     .filter((r) => r.available_from && r.available_from > plantingDate);
@@ -464,10 +478,10 @@ datedPlantingsRouter.put("/crop-planner/dated-plantings/:id/rows", canEdit, asyn
     const planting = await loadPlanting(String(req.params.id), organizationId);
     const rows = parseRows((req.body ?? {}).rows);
 
-    await checkRowsExist(organizationId, rows, planting.planting_date);
-
     // Only this planting changes. Rows it keeps keep their own pull-out dates.
     const kept = new Map((await ownRows(organizationId, planting.id)).map((r) => [rowKey(r), r.pull_out_date]));
+    await checkRowsExist(organizationId, rows, planting.planting_date, new Set(kept.keys()));
+
     const asked = rows.map((r) => ({ ...r, pull_out_date: kept.get(rowKey(r)) ?? null }));
     const conflicts = await findConflicts(organizationId, planting, asked);
     if (conflicts.length) throw new InputError("Some rows are already linked to another planting at that time", 409, { conflicts });

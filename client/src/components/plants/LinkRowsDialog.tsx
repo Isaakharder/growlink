@@ -41,7 +41,7 @@ export type RowConflict = RowRef & {
 
 export type SaveRowsResult =
   | { ok: true }
-  | { ok: false; message: string; conflicts?: RowConflict[]; rowsNotInSetup?: RowRef[]; rowsNotYetBuilt?: RowRef[] };
+  | { ok: false; message: string; conflicts?: RowConflict[]; rowsNotInSetup?: RowRef[]; rowsNotYetBuilt?: RowRef[]; rowsNonGrowing?: RowRef[] };
 
 type Props = {
   planting: { id: string | null; varietyName: string; planting_date: string; pull_out_date: string | null; rows: RowRef[] };
@@ -86,13 +86,16 @@ export function LinkRowsDialog({ planting, greenhouse, others, map, onSave, onOp
   const [notice, setNotice] = useState<string | null>(null);
 
   const groupName = useMemo(() => new Map(greenhouse.groups.map((g) => [g.id, g.name])), [greenhouse.groups]);
-  const setupRows = useMemo(() => new Map(greenhouse.rows.map((r) => [key(r), r])), [greenhouse.rows]);
+  // Walkway / non-growing rows (Greenhouse Setup) can't be picked: they stay a gap on the map and
+  // are left out of ranges, phases and the list. One already linked is listed under the summary.
+  const growingRows = useMemo(() => greenhouse.rows.filter((r) => !r.non_growing), [greenhouse.rows]);
+  const setupRows = useMemo(() => new Map(growingRows.map((r) => [key(r), r])), [growingRows]);
   const rowsByGroup = useMemo(() => {
     const m = new Map<string, RowRef[]>();
-    for (const r of greenhouse.rows) m.set(r.group_id, [...(m.get(r.group_id) ?? []), { group_id: r.group_id, row_number: r.row_number }]);
+    for (const r of growingRows) m.set(r.group_id, [...(m.get(r.group_id) ?? []), { group_id: r.group_id, row_number: r.row_number }]);
     for (const list of m.values()) list.sort((a, b) => a.row_number - b.row_number);
     return m;
-  }, [greenhouse.rows]);
+  }, [growingRows]);
 
   // Rows another planting occupies at a time that overlaps this planting's dates.
   const occupiedBy = useMemo(() => {
@@ -189,7 +192,7 @@ export function LinkRowsDialog({ planting, greenhouse, others, map, onSave, onOp
     if (result.ok) return; // the page closes the window and returns to the card
     setError(result.message);
     setConflicts(result.conflicts ?? []);
-    setNotInSetup([...(result.rowsNotInSetup ?? []), ...(result.rowsNotYetBuilt ?? [])]);
+    setNotInSetup([...(result.rowsNotInSetup ?? []), ...(result.rowsNotYetBuilt ?? []), ...(result.rowsNonGrowing ?? [])]);
   }
 
   // Conflicts grouped by the planting that holds the rows.
@@ -326,6 +329,12 @@ export function LinkRowsDialog({ planting, greenhouse, others, map, onSave, onOp
           </dl>
           {summary.notYetBuilt.length ? (
             <p className="plants-missing" role="note">Not in the greenhouse yet on {formatDate(planting.planting_date)}: {describe(summary.notYetBuilt)}.</p>
+          ) : null}
+          {summary.nonGrowing.length ? (
+            <p className="plants-missing" role="note" aria-label="Walkways in the selection">
+              Walkways in Greenhouse Setup, not counted: {describe(summary.nonGrowing)}.{" "}
+              <button type="button" className="greenhouse-link-button" onClick={() => removeRows(summary.nonGrowing)}>Leave {summary.nonGrowing.length === 1 ? "it" : "them"} out</button>
+            </p>
           ) : null}
           {selectedRows.length ? <p className="plants-link-rows">{describe(selectedRows)}</p> : null}
           {selectedRows.length ? <button type="button" className="secondary" onClick={() => setSelection(new Set())}>Clear selection</button> : null}

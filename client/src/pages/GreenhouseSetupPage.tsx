@@ -42,6 +42,8 @@ type GreenhouseRow = {
   stems_per_plant: number;
   width_meters: number | null;
   length_meters: number | null;
+  /** Walkway / non-growing (migration 0165); absent until 0165 is applied. */
+  non_growing?: boolean;
   created_at: string;
   updated_at: string;
 };
@@ -119,6 +121,7 @@ type RowDraft = {
   stems_per_plant: string;
   width_meters: string;
   length_meters: string;
+  non_growing?: boolean;
 };
 
 type VarietyAreaSummary = {
@@ -421,6 +424,7 @@ export function GreenhouseSetupPage() {
     let totalPlants = 0;
     let totalSlabs = 0;
     for (const row of selectedGroupRows) {
+      if (row.non_growing) continue; // walkways aren't growing area
       totalM2 += rowAreaM2(row);
       totalSlabs += row.slab_count;
       totalPlants += row.slab_count * row.plants_per_slab;
@@ -439,6 +443,7 @@ export function GreenhouseSetupPage() {
     let totalPlants = 0;
     let totalSlabs = 0;
     for (const row of rows) {
+      if (row.non_growing) continue; // walkways aren't growing area
       totalM2 += rowAreaM2(row);
       totalSlabs += row.slab_count;
       totalPlants += row.slab_count * row.plants_per_slab;
@@ -468,7 +473,7 @@ export function GreenhouseSetupPage() {
         let rowCount = 0;
         for (let r = assignment.start_row; r <= assignment.end_row; r += step) {
           const row = groupRows[r];
-          if (row) {
+          if (row && !row.non_growing) {
             totalM2 += rowAreaM2(row);
             totalSlabs += row.slab_count;
             totalPlants += row.slab_count * row.plants_per_slab;
@@ -615,6 +620,9 @@ export function GreenhouseSetupPage() {
     return selectedGroupRows.slice(0, ROW_PREVIEW_LIMIT);
   }, [isRowsExpanded, selectedGroupRows]);
 
+  // The Walkway column appears once migration 0165 is applied (rows then carry non_growing).
+  const walkwaySupported = useMemo(() => rows.some((row) => "non_growing" in row), [rows]);
+
   const changedRows = useMemo(() => {
     return selectedGroupRows.filter((row) => {
       const draft = rowDrafts[row.id];
@@ -627,7 +635,8 @@ export function GreenhouseSetupPage() {
         Number(draft.plants_per_slab) !== row.plants_per_slab ||
         Number(draft.stems_per_plant) !== row.stems_per_plant ||
         parseNullableNumber(draft.width_meters) !== row.width_meters ||
-        parseNullableNumber(draft.length_meters) !== row.length_meters
+        parseNullableNumber(draft.length_meters) !== row.length_meters ||
+        (draft.non_growing !== undefined && draft.non_growing !== Boolean(row.non_growing))
       );
     });
   }, [selectedGroupRows, rowDrafts]);
@@ -663,7 +672,8 @@ export function GreenhouseSetupPage() {
             plants_per_slab: String(row.plants_per_slab),
             stems_per_plant: String(row.stems_per_plant),
             width_meters: row.width_meters !== null ? String(row.width_meters) : "",
-            length_meters: row.length_meters !== null ? String(row.length_meters) : ""
+            length_meters: row.length_meters !== null ? String(row.length_meters) : "",
+            ...("non_growing" in row ? { non_growing: Boolean(row.non_growing) } : {})
           };
         }
         return draft;
@@ -1069,7 +1079,9 @@ export function GreenhouseSetupPage() {
       plants_per_slab: Number(draft.plants_per_slab),
       stems_per_plant: Number(draft.stems_per_plant),
       width_meters: parseNullableNumber(draft.width_meters),
-      length_meters: parseNullableNumber(draft.length_meters)
+      length_meters: parseNullableNumber(draft.length_meters),
+      // Sent only when it changed, so saving a row never needs migration 0165 otherwise.
+      ...(draft.non_growing !== undefined && draft.non_growing !== Boolean(row.non_growing) ? { non_growing: draft.non_growing } : {})
     };
 
     if (!Number.isInteger(payload.slab_count) || payload.slab_count < 0) {
@@ -1093,7 +1105,8 @@ export function GreenhouseSetupPage() {
     });
 
     if (!response.ok) {
-      throw new Error(`Failed to save row ${row.row_number}`);
+      const body = (await response.json().catch(() => null)) as { message?: string } | null;
+      throw new Error(body?.message ? `Row ${row.row_number}: ${body.message}` : `Failed to save row ${row.row_number}`);
     }
   }
 
@@ -1725,6 +1738,7 @@ export function GreenhouseSetupPage() {
                       <th>m²</th>
                       <th>Total plants</th>
                       <th>Total stems</th>
+                      {walkwaySupported ? <th title="Walkway or other non-growing row: not selectable for plantings and not counted in planted area, plants or kg/m².">Walkway</th> : null}
                     </tr>
                   </thead>
                   <tbody>
@@ -1734,7 +1748,8 @@ export function GreenhouseSetupPage() {
                         plants_per_slab: String(row.plants_per_slab),
                         stems_per_plant: String(row.stems_per_plant),
                         width_meters: row.width_meters !== null ? String(row.width_meters) : "",
-                        length_meters: row.length_meters !== null ? String(row.length_meters) : ""
+                        length_meters: row.length_meters !== null ? String(row.length_meters) : "",
+                        ...("non_growing" in row ? { non_growing: Boolean(row.non_growing) } : {})
                       };
 
                       const slabCount = parseNumber(draft.slab_count);
@@ -1847,6 +1862,29 @@ export function GreenhouseSetupPage() {
                           <td>{areaM2 > 0 ? areaM2 : "-"}</td>
                           <td>{totalPlants.toLocaleString()}</td>
                           <td>{totalStems.toLocaleString()}</td>
+                          {walkwaySupported ? (
+                            <td>
+                              {editRowsMode ? (
+                                <label className="greenhouse-walkway-toggle">
+                                  <input
+                                    type="checkbox"
+                                    checked={Boolean(draft.non_growing)}
+                                    aria-label={`Row ${row.row_number} is a walkway (non-growing)`}
+                                    onChange={(event) =>
+                                      setRowDrafts((current) => ({
+                                        ...current,
+                                        [row.id]: { ...draft, non_growing: event.target.checked }
+                                      }))
+                                    }
+                                  />
+                                </label>
+                              ) : row.non_growing ? (
+                                "Walkway"
+                              ) : (
+                                ""
+                              )}
+                            </td>
+                          ) : null}
                         </tr>
                       );
                     })}
