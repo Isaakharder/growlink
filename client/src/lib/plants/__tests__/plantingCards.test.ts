@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { areaSummary, areaText, assignmentRows, buildBoard, buildPlantingBoard, compressRows, statusOn, type PlantingsData } from "../plantingCards";
+import { areaSummary, areaText, assignmentRows, buildBoard, phaseSummaryText, buildPlantingBoard, compressRows, statusOn, type PlantingsData } from "../plantingCards";
 
 const P1 = "g1";
 const P2 = "g2";
@@ -245,5 +245,30 @@ describe("planting area: shown only as far as it's known, from the sizes in effe
     const board = buildBoard(later, [{ id: "p", variety_id: "pie", planting_date: "2027-01-25", pull_out_date: null, rows: [{ group_id: P1, row_number: 1 }, { group_id: P1, row_number: 2 }] }]);
     const c = board.upcoming[0] ?? board.active[0];
     expect(areaText(areaSummary(c.m2, c.rowCount))).toEqual({ figure: "100 m² measured", note: "1 of 2 linked rows missing measurements" });
+  });
+});
+
+describe("card phase lines and the Incomplete count (display only)", () => {
+  it("counts the linked rows and shows the lowest and highest row; never works the count out from the span", () => {
+    expect(phaseSummaryText({ groupName: "Phase 1", rowNumbers: [218, 220, 222, 224, 226, 228, 230] })).toBe("Phase 1 · 7 linked rows · spanning 218–230");
+    expect(phaseSummaryText({ groupName: "Phase 3", rowNumbers: [772, 701, 735] })).toBe("Phase 3 · 3 linked rows · spanning 701–772");
+    expect(phaseSummaryText({ groupName: "Phase 4", rowNumbers: [853] })).toBe("Phase 4 · 1 linked row · row 853");
+  });
+
+  it("missingInputRows counts each linked row missing any input once; the totals are unchanged", () => {
+    const greenhouse = data({
+      rows: [
+        row(P1, 1),
+        row(P1, 2, { area_m2: null }), // no size
+        row(P1, 3, { slab_count: 0 }), // no slabs
+        row(P1, 4, { area_m2: null, slab_count: 0 }) // both: still one row
+      ],
+      varieties: [variety("lev", "Levente", null)]
+    });
+    const board = buildBoard(greenhouse, [{ id: "p", variety_id: "lev", planting_date: "2025-01-10", pull_out_date: "2025-11-30", rows: [1, 2, 3, 4, 9].map((n) => ({ group_id: P1, row_number: n })) }]);
+    const c = board.past[0];
+    expect(c.missingInputRows).toBe(4); // rows 2, 3, 4 and row 9 (not in Setup)
+    expect(c.m2).toEqual({ value: 200, missingRows: 3 });
+    expect(c.plants).toEqual({ value: 636, missingRows: 3 });
   });
 });

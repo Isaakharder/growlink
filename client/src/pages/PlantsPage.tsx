@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { apiFetch } from "../lib/api";
 import { usePermissions } from "../hooks/usePermissions";
@@ -7,7 +7,7 @@ import { PlantingEditor, type EditorResult } from "../components/plants/Planting
 import { AreaFigure } from "../components/plants/AreaFigure";
 import { AddPlantingDialog, type AddPlantingPayload, type AddPlantingResult } from "../components/plants/AddPlantingDialog";
 import type { GreenhouseMapResponse } from "../lib/greenhouseMap/types";
-import { buildBoard, compressRows, type DatedPlantingsData, type Measure, type PlantingCard, type PlantingStatus, type RowRef } from "../lib/plants/plantingCards";
+import { areaSummary, areaText, buildBoard, compressRows, phaseSummaryText, type DatedPlantingsData, type Measure, type PlantingCard, type PlantingStatus, type RowRef } from "../lib/plants/plantingCards";
 
 // Crop Planner → Plants (PREVIEW of the dated planting model, 0162): cards in
 // Active, Upcoming and Past, each a variety on its own rows from its planting
@@ -40,8 +40,7 @@ async function readJson(res: Response) {
 function MeasureValue({ measure, unit, digits = 0 }: { measure: Measure; unit?: string; digits?: number }) {
   return (
     <>
-      {fmt(measure.value, digits)}
-      {unit ? ` ${unit}` : ""}
+      <span className="plants-num">{fmt(measure.value, digits)}{unit ? ` ${unit}` : ""}</span>
       {measure.missingRows ? (
         <span className="plants-missing" title="Rows missing an input are not counted">
           {" "}+ {measure.missingRows} row{measure.missingRows === 1 ? "" : "s"} missing
@@ -51,60 +50,135 @@ function MeasureValue({ measure, unit, digits = 0 }: { measure: Measure; unit?: 
   );
 }
 
+const PHASES_ON_CARD = 2;
+
+/** "Phase 1 · 7 linked rows · spanning 218–230", with each part kept whole so a narrow card wraps between parts. */
+function PhaseParts({ text }: { text: string }) {
+  const parts = text.split(" · ");
+  return (
+    <>
+      {parts.map((part, i) => (
+        <Fragment key={i}>
+          {i ? " · " : ""}
+          <span className="plants-num">{part}</span>
+        </Fragment>
+      ))}
+    </>
+  );
+}
+
+/**
+ * A small panel that opens over the card (so the grid never stretches) and
+ * closes on Escape, a click outside, or its button. The button says whether
+ * it's open and which panel it controls.
+ */
+function CardPopover({ label, buttonClass, panelLabel, children }: { label: string; buttonClass: string; panelLabel: string; children: ReactNode }) {
+  const [open, setOpen] = useState(false);
+  const id = useId();
+  const wrap = useRef<HTMLDivElement | null>(null);
+  const button = useRef<HTMLButtonElement | null>(null);
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setOpen(false);
+        button.current?.focus();
+      }
+    };
+    const onClick = (e: MouseEvent) => {
+      if (wrap.current && !wrap.current.contains(e.target as Node)) setOpen(false);
+    };
+    document.addEventListener("keydown", onKey);
+    document.addEventListener("mousedown", onClick);
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      document.removeEventListener("mousedown", onClick);
+    };
+  }, [open]);
+  return (
+    <div className="plants-popover-wrap" ref={wrap}>
+      <button ref={button} type="button" className={buttonClass} aria-expanded={open} aria-controls={id} onClick={() => setOpen((o) => !o)}>
+        {label}
+      </button>
+      <div id={id} className="plants-popover" role="region" aria-label={panelLabel} hidden={!open}>
+        {children}
+      </div>
+    </div>
+  );
+}
+
+/** What the card's status line says: missing inputs first, then other notes, then early pull-outs. */
+function cardStatus(card: PlantingCard): string | null {
+  // "No rows linked" already shows in Area; it needs no second warning.
+  const notes = card.issues.filter((i) => i !== "No rows linked yet.");
+  if (card.missingInputRows > 0) return `Incomplete · ${card.missingInputRows} row${card.missingInputRows === 1 ? "" : "s"} missing inputs`;
+  if (notes.length) return `Needs attention · ${notes.length} note${notes.length === 1 ? "" : "s"}`;
+  if (card.endedEarly.length) return "Some rows pulled out early";
+  return null;
+}
+
 function PlantingCardView({ card, canEdit, highlighted, onLink, onEdit }: { card: PlantingCard; canEdit: boolean; highlighted: boolean; onLink: () => void; onEdit: () => void }) {
-  const multiPhase = card.phases.length > 1;
+  const shown = card.phases.slice(0, PHASES_ON_CARD);
+  const more = card.phases.slice(PHASES_ON_CARD);
+  const status = cardStatus(card);
+  const area = areaText(areaSummary(card.m2, card.rowCount));
+  // The area's missing-measurement count leads the list; the tile shows only the figure.
+  const notes = [...(area.note ? [`Area: ${area.figure} · ${area.note}.`] : []), ...card.issues.filter((i) => i !== "No rows linked yet.")];
   return (
     <article className={`plants-card${highlighted ? " plants-card--updated" : ""}`} aria-label={card.varietyName} data-planting-id={card.plantingId}>
       <header className="plants-card-head">
-        <h3 tabIndex={-1}>
+        <h3 tabIndex={-1} title={card.varietyName}>
           {card.color && COLOR_SWATCH[card.color] ? <span className="plants-swatch" style={{ background: COLOR_SWATCH[card.color] }} aria-hidden="true" /> : null}
-          {card.varietyName}
+          <span className="plants-card-name">{card.varietyName}</span>
         </h3>
         {card.cropName ? <span className="plants-crop">{card.cropName}</span> : null}
       </header>
       <p className="plants-dates">
-        <span>Planted {card.plantingDate ? formatDate(card.plantingDate) : <span className="plants-missing">no date</span>}</span>
-        <span>Pull-out {card.pullOutDate ? formatDate(card.pullOutDate) : <span className="plants-muted">not set</span>}</span>
+        <span>Planted <span className="plants-num">{card.plantingDate ? formatDate(card.plantingDate) : <span className="plants-missing">no date</span>}</span></span>
+        <span>Pull-out <span className="plants-num">{card.pullOutDate ? formatDate(card.pullOutDate) : <span className="plants-muted">not set</span>}</span></span>
       </p>
-      {card.phases.length === 1 ? (
-        <p className="plants-rows">
-          {card.phases[0].groupName} · row{card.phases[0].rowNumbers.length === 1 ? "" : "s"} {card.phases[0].rowsLabel}
-        </p>
-      ) : null}
+      <div className="plants-phases">
+        {card.phases.length === 0 ? (
+          <p className="plants-phase-line plants-muted">No rows linked</p>
+        ) : (
+          <ul aria-label={`${card.varietyName} phases`}>
+            {shown.map((line) => (
+              <li key={line.groupId} className="plants-phase-line" title={phaseSummaryText(line)}>
+                <PhaseParts text={phaseSummaryText(line)} />
+              </li>
+            ))}
+          </ul>
+        )}
+        {more.length ? (
+          <CardPopover label={`+ ${more.length} more phase${more.length === 1 ? "" : "s"}`} buttonClass="plants-more" panelLabel={`More phases of ${card.varietyName}`}>
+            <ul>
+              {more.map((line) => <li key={line.groupId}>{phaseSummaryText(line)}</li>)}
+            </ul>
+          </CardPopover>
+        ) : null}
+      </div>
       <dl className="plants-totals">
-        <div><dt>Rows</dt><dd>{fmt(card.rowCount)}</dd></div>
-        <div><dt>Area</dt><dd><AreaFigure measure={card.m2} rows={card.rowCount} /></dd></div>
+        <div><dt>Rows</dt><dd><span className="plants-num">{fmt(card.rowCount)}</span></dd></div>
+        <div><dt>Area</dt><dd><AreaFigure measure={card.m2} rows={card.rowCount} showNote={false} /></dd></div>
         <div><dt>Plants</dt><dd><MeasureValue measure={card.plants} /></dd></div>
         <div><dt>Heads</dt><dd><MeasureValue measure={card.heads} /></dd></div>
       </dl>
-      {multiPhase ? (
-        <table className="plants-phase-table" aria-label={`${card.varietyName} by phase`}>
-          <thead>
-            <tr><th scope="col">Phase</th><th scope="col">Rows</th><th scope="col">m²</th><th scope="col">Plants</th><th scope="col">Heads</th></tr>
-          </thead>
-          <tbody>
-            {card.phases.map((line) => (
-              <tr key={line.groupId}>
-                <th scope="row">{line.groupName}</th>
-                <td>{line.rowsLabel}</td>
-                <td><AreaFigure measure={line.m2} rows={line.rowNumbers.length} /></td>
-                <td><MeasureValue measure={line.plants} /></td>
-                <td><MeasureValue measure={line.heads} /></td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      ) : null}
-      {card.endedEarly.length ? (
-        <ul className="plants-ended" aria-label="Rows pulled out early">
-          {card.endedEarly.map((e) => <li key={e.date}>{e.rows} pulled out {formatDate(e.date)}</li>)}
-        </ul>
-      ) : null}
-      {card.issues.length ? (
-        <ul className="plants-issues" aria-label="Needs attention">
-          {card.issues.map((issue) => <li key={issue}>{issue}</li>)}
-        </ul>
-      ) : null}
+      <div className="plants-card-status">
+        {status ? (
+          <CardPopover label={status} buttonClass={card.missingInputRows > 0 || notes.length ? "plants-incomplete" : "plants-note"} panelLabel={`Details for ${card.varietyName}`}>
+            {notes.length ? (
+              <ul aria-label="Needs attention">
+                {notes.map((issue) => <li key={issue}>{issue}</li>)}
+              </ul>
+            ) : null}
+            {card.endedEarly.length ? (
+              <ul aria-label="Rows pulled out early">
+                {card.endedEarly.map((e) => <li key={e.date}>{e.rows} pulled out {formatDate(e.date)}</li>)}
+              </ul>
+            ) : null}
+          </CardPopover>
+        ) : null}
+      </div>
       {canEdit ? (
         <div className="plants-card-actions">
           <button type="button" onClick={onLink}>Link rows</button>

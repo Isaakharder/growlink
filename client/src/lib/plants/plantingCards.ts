@@ -211,6 +211,8 @@ export type PlantingCard = {
   plants: Measure;
   heads: Measure;
   issues: string[];
+  /** Linked rows missing any input on the planting date (size, slabs, plants per slab, stems; or not in Setup / not built yet). Display only. */
+  missingInputRows: number;
   /** Rows pulled out before the planting's own pull-out date, by date: "Phase 1 rows 1–4". */
   endedEarly: Array<{ date: string; rows: string }>;
 };
@@ -254,6 +256,20 @@ const zero = (): Measure => ({ value: 0, missingRows: 0 });
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
 /** Stage 1: one planting per variety, from its live assignments and the variety's dates. */
+/**
+ * One short line per phase for a card: "Phase 1 · 7 linked rows · spanning 218–230".
+ * The count is the rows actually linked (alternating rows count once each),
+ * never worked out from the span; the span is the lowest and highest row.
+ */
+export function phaseSummaryText(line: Pick<PhaseLine, "groupName" | "rowNumbers">): string {
+  const n = line.rowNumbers.length;
+  if (n === 0) return `${line.groupName} · no linked rows`;
+  const lo = Math.min(...line.rowNumbers);
+  const hi = Math.max(...line.rowNumbers);
+  const span = lo === hi ? `row ${lo}` : `spanning ${lo}–${hi}`;
+  return `${line.groupName} · ${plural(n, "linked row")} · ${span}`;
+}
+
 export function buildPlantingBoard(data: PlantingsData): PlantingBoard {
   const byVariety = new Map<string, RowRef[]>();
   for (const a of data.assignments) {
@@ -310,6 +326,7 @@ export function buildBoard(data: PlantsGreenhouse, plantings: PlantingInput[]): 
       plants: zero(),
       heads: zero(),
       issues: [],
+      missingInputRows: 0,
       endedEarly: []
     };
 
@@ -336,6 +353,7 @@ export function buildBoard(data: PlantsGreenhouse, plantings: PlantingInput[]): 
           add(line.m2, null);
           add(line.plants, null);
           add(line.heads, null);
+          card.missingInputRows += 1;
           continue;
         }
         // m² comes from the size that applied on the planting date; plants and heads from the row's inputs.
@@ -346,6 +364,7 @@ export function buildBoard(data: PlantsGreenhouse, plantings: PlantingInput[]): 
         add(line.m2, area);
         add(line.plants, plants);
         add(line.heads, heads);
+        if (area === null || plants === null || heads === null) card.missingInputRows += 1;
       }
       card.phases.push(line);
       card.rowCount += rowNumbers.length;
