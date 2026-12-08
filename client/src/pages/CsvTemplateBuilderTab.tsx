@@ -1,5 +1,4 @@
 import { ChangeEvent, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type MouseEvent as ReactMouseEvent } from "react";
-import { Link } from "react-router-dom";
 import { ModalOverlay } from "../components/ModalOverlay";
 import { apiFetch } from "../lib/api";
 import {
@@ -3261,9 +3260,9 @@ function WeeklyCardView({
               {card.kgPerM2 !== null ? (
                 `${card.kgPerM2.toFixed(3)} kg/m²`
               ) : (
-                <Link to="/crop-planner/varieties" className="csv-weekly-area-not-set-link">
+                <span className="csv-weekly-area-not-set-link" title="This kg/m² uses the variety's stored area, which Varieties no longer edits. It isn't set for this variety.">
                   Area not set
-                </Link>
+                </span>
               )}
             </div>
           </div>
@@ -3425,9 +3424,9 @@ function ImportConfirmModal({
             {card.kgPerM2 !== null ? (
               `${card.kgPerM2.toFixed(3)} kg/m²`
             ) : (
-              <Link to="/crop-planner/varieties" className="csv-weekly-area-not-set-link">
+              <span className="csv-weekly-area-not-set-link" title="This kg/m² uses the variety's stored area, which Varieties no longer edits. It isn't set for this variety.">
                 Area not set
-              </Link>
+              </span>
             )}
           </dd>
         </div>

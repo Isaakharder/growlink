@@ -188,13 +188,51 @@ async function linkPhase1(user: ReturnType<typeof userEvent.setup>, next: HTMLEl
   return within(linkDialog()).findByLabelText("Rows that need attention");
 }
 
+const figures = (el: HTMLElement) =>
+  Object.fromEntries(Array.from(within(el).getByLabelText("Selected rows add up to").querySelectorAll("div")).map((d) => [d.querySelector("dt")!.textContent, d.querySelector("dd")!.textContent]));
+
 describe("Plants (dated plantings preview)", () => {
   it("shows today's planting, its phases, and what today's reports would count", async () => {
     renderPage();
     const c = await screen.findByRole("article", { name: "Cadalora" });
     expect(within(screen.getByRole("region", { name: "Active plantings" })).getByRole("article")).toBe(c);
-    expect(within(c).getByRole("table", { name: "Cadalora by phase" })).toBeInTheDocument();
+    // One short line per phase: the linked-row count and the lowest and highest row, not the full list.
+    expect(within(within(c).getByRole("list", { name: "Cadalora phases" })).getAllByRole("listitem").map((li) => li.textContent)).toEqual([
+      "Phase 1 · 8 linked rows · spanning 1–8",
+      "Phase 2 · 4 linked rows · spanning 1–4"
+    ]);
+    expect(within(c).queryByRole("table")).toBeNull();
+    expect(within(c).queryByRole("button", { name: /more phase/ })).toBeNull();
     expect(todayStrip()).toMatchObject({ Varieties: "1", Rows: "12" });
+  });
+
+  it("phase lines count the linked rows (alternating rows too); past two phases, + N more opens the rest over the card", async () => {
+    greenhouse.groups = [...greenhouse.groups, { id: "g3", type: "phase", name: "Phase 3", status: "active" }];
+    greenhouse.rows = [...greenhouse.rows, ...Array.from({ length: 20 }, (_, i) => ({ group_id: "g3", row_number: 211 + i, slab_count: 90, plants_per_slab: 4, stems_per_plant: 1, area_m2: 80 }))];
+    // E20B.0759-style: every other row from 218 to 230 = 7 rows, not 13.
+    const alternate = [218, 220, 222, 224, 226, 228, 230].map((row_number) => ({ group_id: "g3", row_number, pull_out_date: null }));
+    plantings = [{ id: "this", variety_id: "cad", planting_date: "2025-12-15", pull_out_date: null, notes: null, rows: [...rows(1, 8), ...rows(1, 4, P2), ...alternate] }];
+    const user = renderPage();
+    const c = await screen.findByRole("article", { name: "Cadalora" });
+    expect(within(within(c).getByRole("list", { name: "Cadalora phases" })).getAllByRole("listitem").map((li) => li.textContent)).toEqual([
+      "Phase 1 · 8 linked rows · spanning 1–8",
+      "Phase 2 · 4 linked rows · spanning 1–4"
+    ]);
+    const more = within(c).getByRole("button", { name: "+ 1 more phase" });
+    expect(more).toHaveAttribute("aria-expanded", "false");
+    const panel = document.getElementById(more.getAttribute("aria-controls")!)!;
+    expect(panel).not.toBeVisible();
+    await user.click(more);
+    expect(more).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("region", { name: "More phases of Cadalora" })).toHaveTextContent("Phase 3 · 7 linked rows · spanning 218–230");
+    await user.keyboard("{Escape}");
+    expect(more).toHaveAttribute("aria-expanded", "false");
+    expect(more).toHaveFocus();
+    // Rows, Area, Plants, Heads, in that order; numbers stay whole.
+    expect(Array.from(c.querySelectorAll(".plants-totals dt")).map((d) => d.textContent)).toEqual(["Rows", "Area", "Plants", "Heads"]);
+    // The exact rows are still in Link rows.
+    await user.click(within(c).getByRole("button", { name: "Link rows" }));
+    expect(within(linkDialog()).getByText("19 rows selected")).toBeInTheDocument();
   });
 
   it("Add planting → variety → dates creates an Upcoming card; the Link rows window opens only when asked", async () => {
@@ -210,7 +248,9 @@ describe("Plants (dated plantings preview)", () => {
     const next = await screen.findByRole("article", { name: "Cadalora 2027" });
     expect(writes[0]).toEqual({ path: "/api/crop-planner/dated-plantings", method: "POST", body: { variety_id: "cad27", planting_date: "2026-12-08", pull_out_date: null, rows: [] } });
     expect(within(screen.getByRole("region", { name: "Upcoming plantings" })).getByRole("article")).toBe(next);
-    expect(within(next).getByRole("list", { name: "Needs attention" })).toHaveTextContent("No rows linked yet.");
+    // No rows: Area says so; there's no separate warning for it.
+    expect(within(next).getByText("No rows linked", { selector: "dd span" })).toBeInTheDocument();
+    expect(within(next).queryByRole("button", { name: /^(Incomplete|Needs attention)/ })).toBeNull();
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
@@ -313,7 +353,9 @@ describe("Plants (dated plantings preview)", () => {
     await user.click(within(linkDialog()).getByRole("button", { name: "Save rows" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(card("Cadalora 2027").querySelector(".plants-totals dd")!.textContent).toBe("10");
-    expect(within(card("Cadalora")).getByRole("list", { name: "Rows pulled out early" })).toHaveTextContent("Phase 1 rows 1–8 pulled out Dec 7, 2026");
+    const details = within(card("Cadalora")).getByRole("button", { name: /pulled out early|^Needs attention|^Incomplete/ });
+    await user.click(details);
+    expect(within(screen.getByRole("region", { name: "Details for Cadalora" })).getByRole("list", { name: "Rows pulled out early" })).toHaveTextContent("Phase 1 rows 1–8 pulled out Dec 7, 2026");
     expect(card("Cadalora")).toHaveTextContent("Pull-out not set");
     expect(todayStrip()).toEqual(before);
   });
@@ -372,8 +414,6 @@ describe("Plants (dated plantings preview)", () => {
 
 describe("Add planting in one flow (Pencil Peppers → Pietro)", () => {
   const addDialog = () => screen.getByRole("dialog", { name: "Add planting" });
-  const figures = (el: HTMLElement) =>
-    Object.fromEntries(Array.from(within(el).getByLabelText("Selected rows add up to").querySelectorAll("div")).map((d) => [d.querySelector("dt")!.textContent, d.querySelector("dd")!.textContent]));
 
   async function startPietro(user: ReturnType<typeof userEvent.setup>, plantingDate = "2027-03-01") {
     await user.click(await screen.findByRole("button", { name: "+ Add planting" }));
@@ -392,6 +432,52 @@ describe("Add planting in one flow (Pencil Peppers → Pietro)", () => {
     await user.keyboard("{/Shift}");
     await user.click(within(linkDialog()).getByRole("button", { name: "Save rows" }));
   }
+
+  it("planting area is shown only as far as it's known: measured subtotal, No rows linked, Area unavailable; the Add planting preview too", async () => {
+    // Phase 1 rows 9-10 and Phase 2 rows 3-4 have no size.
+    const unsized = new Set([`${P1}:9`, `${P1}:10`, `${P2}:3`, `${P2}:4`]);
+    greenhouse.rows = greenhouse.rows.map((r) => (unsized.has(`${r.group_id}:${r.row_number}`) ? { ...r, area_m2: null as unknown as number } : r));
+    plantings = [
+      { id: "this", variety_id: "cad", planting_date: "2025-12-15", pull_out_date: null, notes: null, rows: [...rows(1, 8), ...rows(1, 4, P2)] },
+      { id: "none", variety_id: "cad27", planting_date: "2027-03-01", pull_out_date: null, notes: null, rows: [] },
+      { id: "unk", variety_id: "bon", planting_date: "2026-12-01", pull_out_date: "2027-01-31", notes: null, rows: rows(9, 10) }
+    ];
+    const user = renderPage();
+    const area = (card: HTMLElement) => {
+      const dl = card.querySelector("dl.plants-totals")!;
+      return Array.from(dl.querySelectorAll("div")).find((d) => d.querySelector("dt")!.textContent === "Area")!.querySelector("dd")!.textContent;
+    };
+
+    const cad = await screen.findByRole("article", { name: "Cadalora" });
+    // The card shows which of the three it is; how many rows lack a measurement is under Incomplete.
+    expect(area(cad)).toBe("960 m² measured");
+    await user.click(within(cad).getByRole("button", { name: "Incomplete · 2 rows missing inputs" }));
+    expect(screen.getByRole("region", { name: "Details for Cadalora" })).toHaveTextContent("Area: 960 m² measured · 2 of 12 linked rows missing measurements.");
+    await user.keyboard("{Escape}");
+    expect(area(screen.getByRole("article", { name: "Cadalora 2027" }))).toBe("No rows linked");
+    const bon = screen.getByRole("article", { name: "Bonbon" });
+    expect(area(bon)).toBe("Area unavailable");
+    await user.click(within(bon).getByRole("button", { name: "Incomplete · 2 rows missing inputs" }));
+    expect(screen.getByRole("region", { name: "Details for Bonbon" })).toHaveTextContent("Area: Area unavailable · 2 rows missing measurements.");
+    await user.keyboard("{Escape}");
+    expect(screen.queryByText(/^0 m²/)).toBeNull();
+
+    // Add planting: the preview follows the same rule.
+    await user.click(screen.getByRole("button", { name: "+ Add planting" }));
+    await user.selectOptions(within(addDialog()).getByLabelText("Variety"), "cad27");
+    await user.type(within(addDialog()).getByLabelText("Planting date"), "2027-03-01");
+    expect(within(addDialog()).getByRole("region", { name: "Rows of this planting" })).toHaveTextContent("No rows linked yet.");
+    await user.click(within(addDialog()).getByRole("button", { name: "Link rows" }));
+    expect(within(linkDialog()).getByLabelText("Selection")).toHaveTextContent("No rows selected");
+    await user.click(tile("Phase 1", 9));
+    await user.keyboard("{Shift>}");
+    await user.click(tile("Phase 1", 10));
+    await user.keyboard("{/Shift}");
+    expect(within(linkDialog()).getByLabelText("Selection")).toHaveTextContent("Area unavailable · 2 rows missing measurements");
+    await user.click(within(linkDialog()).getByRole("button", { name: "Save rows" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: /^Link rows/ })).toBeNull());
+    expect(figures(within(addDialog()).getByRole("region", { name: "Rows of this planting" })).Area).toBe("Area unavailable · 2 rows missing measurements");
+  });
 
   it("new variety, dates, rows from the map with a preview, then Save planting writes it all at once; it's Upcoming and today's counts don't move", async () => {
     // Setup → Map: Phase 1 row 9 is lengthened from 2027-01-01; row 10 has no slabs set.

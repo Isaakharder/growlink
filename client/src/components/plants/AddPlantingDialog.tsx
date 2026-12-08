@@ -1,5 +1,6 @@
 import { FormEvent, useEffect, useMemo, useState } from "react";
 import { ModalOverlay } from "../ModalOverlay";
+import { AreaFigure } from "./AreaFigure";
 import { LinkRowsDialog, formatDate, type OtherPlanting, type RowConflict, type SaveRowsResult } from "./LinkRowsDialog";
 import type { GreenhouseMapResponse } from "../../lib/greenhouseMap/types";
 import { compressRows, rowEnd, selectionTotals, type DatedPlantingsData, type Measure, type RowRef } from "../../lib/plants/plantingCards";
@@ -277,11 +278,11 @@ export function AddPlantingDialog({ data, others, map, onNeedMap, checkRows, sav
             <>
               <p className="plants-link-rows"><strong>{plural(totals.rows, "row")}</strong> · {describe(rows)}</p>
               <dl className="plants-totals" aria-label="Selected rows add up to">
-                <div><dt>Area</dt><dd><Figure measure={totals.m2} unit="m²" digits={1} /></dd></div>
+                <div><dt>Area</dt><dd><AreaFigure measure={totals.m2} rows={totals.rows} /></dd></div>
                 <div><dt>Plants</dt><dd><Figure measure={totals.plants} /></dd></div>
                 <div><dt>Heads</dt><dd><Figure measure={totals.heads} /></dd></div>
               </dl>
-              <p className="form-hint">Area uses the row sizes in effect on {dates.planting ? formatDate(dates.planting) : "the planting date"}. Rows missing an input aren't counted.</p>
+              <p className="form-hint">Area uses the row sizes in effect on {dates.planting ? formatDate(dates.planting) : "the planting date"}. Rows missing a measurement aren't counted.</p>
               {totals.notYetBuilt.length ? <p className="plants-missing" role="note">Not in the greenhouse yet on that date: {describe(totals.notYetBuilt)}.</p> : null}
               {checkedFor && checkedFor !== datesKey ? <p className="form-hint" role="note">The dates changed: the rows are checked again when you save.</p> : null}
             </>

@@ -9,10 +9,7 @@ type YieldSizeStatus = "active" | "inactive";
 type Variety = {
   id: string;
   name: string;
-  area_m2: number;
   case_kg: number;
-  planting_date: string | null;
-  pull_out_date: string | null;
   status: VarietyStatus;
   /** Null for a product that doesn't track colour (Cucumbers). */
   color: VarietyColor | null;
@@ -29,12 +26,12 @@ type ProductOption = {
   status: "active" | "inactive";
 };
 
+// Only reusable details: dates belong to each planting (Crop Planner → Plants)
+// and area to the rows it's linked to. The legacy area and dates stored on a
+// variety are never sent, so the server keeps them for the reports that read them.
 type VarietyFormState = {
   name: string;
-  area_m2: string;
   case_kg: string;
-  planting_date: string;
-  pull_out_date: string;
   status: VarietyStatus;
   color: VarietyColor;
   product_code: string;
@@ -63,10 +60,7 @@ const PRODUCTS_API_BASE = apiUrl("/api/products");
 
 const INITIAL_FORM: VarietyFormState = {
   name: "",
-  area_m2: "0",
   case_kg: "0",
-  planting_date: "",
-  pull_out_date: "",
   status: "active",
   color: "red",
   product_code: ""
@@ -81,10 +75,7 @@ const INITIAL_SIZE_FORM: YieldSizeFormState = {
 function toFormState(variety: Variety): VarietyFormState {
   return {
     name: variety.name,
-    area_m2: String(variety.area_m2),
     case_kg: String(variety.case_kg),
-    planting_date: variety.planting_date ?? "",
-    pull_out_date: variety.pull_out_date ?? "",
     status: variety.status,
     // A colourless variety moved to Bell Peppers starts from the usual default.
     color: variety.color ?? "red",
@@ -96,10 +87,7 @@ function toFormState(variety: Variety): VarietyFormState {
 function toPayload(form: VarietyFormState, product: ProductOption | undefined) {
   return {
     name: form.name.trim(),
-    area_m2: Number(form.area_m2),
     case_kg: Number(form.case_kg),
-    planting_date: form.planting_date || null,
-    pull_out_date: form.pull_out_date || null,
     status: form.status,
     product_code: form.product_code,
     color: product?.tracksColour === false ? null : form.color
@@ -273,8 +261,8 @@ export function VarietiesSetupPage() {
       return;
     }
 
-    if (payload.area_m2 < 0 || payload.case_kg < 0) {
-      setError("Area and Case kg must be 0 or greater.");
+    if (!Number.isFinite(payload.case_kg) || payload.case_kg < 0) {
+      setError("Case kg must be 0 or greater.");
       return;
     }
 
@@ -481,7 +469,7 @@ export function VarietiesSetupPage() {
     <section className="page-shell">
       <header>
         <h1>Varieties</h1>
-        <p>Manage crop varieties and baseline growing attributes.</p>
+        <p>Each variety's crop, name, case weight and colour. Planting and pull-out dates and rows belong to each planting in Crop Planner → Plants, so one variety can be planted again in later seasons.</p>
       </header>
 
       <div className="varieties-toolbar varieties-crop-toolbar">
@@ -518,10 +506,7 @@ export function VarietiesSetupPage() {
                 <tr>
                   <th>Name</th>
                   {showColour ? <th>Color</th> : null}
-                  <th>Area m²</th>
                   <th>Case kg</th>
-                  <th>Planting date</th>
-                  <th>Pull-out date</th>
                   <th>Status</th>
                   <th>Actions</th>
                 </tr>
@@ -544,10 +529,7 @@ export function VarietiesSetupPage() {
                             )}
                           </td>
                           ) : null}
-                          <td>{variety.area_m2}</td>
                           <td>{variety.case_kg}</td>
-                          <td>{variety.planting_date ?? "-"}</td>
-                          <td>{variety.pull_out_date ?? "-"}</td>
                           <td>
                             <span
                               className={
@@ -700,20 +682,6 @@ export function VarietiesSetupPage() {
               )}
 
               <label>
-                Area in m²
-                <input
-                  type="number"
-                  min="0"
-                  step="0.01"
-                  value={form.area_m2}
-                  onChange={(event) =>
-                    setForm((current) => ({ ...current, area_m2: event.target.value }))
-                  }
-                  required
-                />
-              </label>
-
-              <label>
                 Case kg
                 <input
                   type="number"
@@ -724,34 +692,6 @@ export function VarietiesSetupPage() {
                     setForm((current) => ({ ...current, case_kg: event.target.value }))
                   }
                   required
-                />
-              </label>
-
-              <label>
-                Planting date
-                <input
-                  type="date"
-                  value={form.planting_date}
-                  onChange={(event) =>
-                    setForm((current) => ({
-                      ...current,
-                      planting_date: event.target.value
-                    }))
-                  }
-                />
-              </label>
-
-              <label>
-                Pull-out date
-                <input
-                  type="date"
-                  value={form.pull_out_date}
-                  onChange={(event) =>
-                    setForm((current) => ({
-                      ...current,
-                      pull_out_date: event.target.value
-                    }))
-                  }
                 />
               </label>
 

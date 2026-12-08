@@ -626,8 +626,8 @@ export function CropPlannerPage() {
   return (
     <section className="page-shell crop-planner-page">
       <header>
-        <h1>Crop Planner</h1>
-        <p>Plan a season's planting and slabs, and work out what to order. Plans are drafts: they never change what is growing today.</p>
+        <h1>Draft Plans</h1>
+        <p>Drafts are for trying layouts and calculating seed and slab orders. A draft never changes Plants or what is growing today: record actual plantings, with their dates and rows, in Crop Planner → Plants.</p>
       </header>
 
       {error ? <p className="form-error" role="alert">{error}</p> : null}

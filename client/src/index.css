@@ -10543,6 +10543,14 @@ textarea.cleaning-checklist-response-input {
   text-decoration: underline;
 }
 
+/* Varieties no longer edits area, so "Area not set" is a note, not a link. */
+span.csv-weekly-area-not-set-link {
+  cursor: help;
+}
+span.csv-weekly-area-not-set-link:hover {
+  text-decoration: none;
+}
+
 .csv-weekly-recon-details {
   display: flex;
   flex-direction: column;
@@ -14848,8 +14856,11 @@ details.pack-week-manual > :not(summary) {
 .plants-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+  /* Every card in a section is as tall as the tallest, and each card's parts
+     sit in fixed slots, so cards line up at any one screen width. */
+  grid-auto-rows: 1fr;
   gap: 1rem;
-  align-items: start;
+  align-items: stretch;
   margin-top: 0.75rem;
 }
 
@@ -14863,13 +14874,15 @@ details.pack-week-manual > :not(summary) {
   flex-direction: column;
   gap: 0.6rem;
   min-width: 0;
+  container: plantcard / inline-size;
 }
 
 .plants-card-head {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
   gap: 0.5rem;
+  min-width: 0;
 }
 
 .plants-card-head h3 {
@@ -14878,6 +14891,138 @@ details.pack-week-manual > :not(summary) {
   display: flex;
   align-items: center;
   gap: 0.45rem;
+  min-width: 0;
+}
+
+.plants-card-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* A number and its unit (150,990 · 44,573.3 m² · Jan 25, 2027) never break apart. */
+.plants-num {
+  white-space: nowrap;
+}
+
+.plants-qualifier {
+  font-weight: 500;
+  font-size: 0.85em;
+  color: var(--text-muted);
+}
+
+.plants-note-line {
+  display: block;
+  font-size: 0.75rem;
+  line-height: 1.3;
+}
+
+/* Up to two one-line phase summaries; more open in a panel over the card. */
+.plants-phases {
+  font-size: 0.88rem;
+  color: var(--text-muted);
+  /* two phase lines + the "+ N more phases" button, shown or not */
+  min-height: calc(2 * 1.4em + 0.15rem + 32px);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.15rem;
+  min-width: 0;
+}
+
+.plants-phases ul,
+.plants-popover ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.plants-phases > ul {
+  width: 100%;
+}
+
+.plants-phase-line {
+  margin: 0;
+  line-height: 1.4;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.plants-popover-wrap {
+  position: relative;
+}
+
+.plants-more,
+.plants-incomplete,
+.plants-note {
+  min-height: 32px;
+  padding: 0.2rem 0.6rem;
+  border-radius: 999px;
+  font-size: 0.8rem;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.plants-more {
+  background: transparent;
+  border: 1px solid var(--border);
+  color: var(--brand);
+}
+
+.plants-incomplete {
+  background: #fff8e6;
+  border: 1px solid #e6c27a;
+  color: #8a5300;
+}
+
+.plants-note {
+  background: var(--surface-soft);
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+}
+
+.plants-more:focus-visible,
+.plants-incomplete:focus-visible,
+.plants-note:focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: 2px;
+}
+
+.plants-popover {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  z-index: 20;
+  min-width: 16rem;
+  max-width: min(24rem, calc(100vw - 32px));
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.14);
+  padding: 0.6rem 0.75rem;
+  font-size: 0.85rem;
+  color: var(--text);
+}
+
+.plants-popover[hidden] {
+  display: none;
+}
+
+.plants-popover ul + ul {
+  margin-top: 0.5rem;
+  padding-top: 0.5rem;
+  border-top: 1px solid var(--border);
+}
+
+.plants-popover li + li {
+  margin-top: 0.3rem;
+}
+
+/* The status line keeps its slot even when there's nothing to say. */
+.plants-card-status {
+  min-height: 32px;
 }
 
 .plants-swatch {
@@ -14931,7 +15076,60 @@ details.pack-week-manual > :not(summary) {
 .plants-totals dd {
   margin: 0.1rem 0 0;
   font-weight: 600;
-  overflow-wrap: break-word;
+  overflow-wrap: normal;
+}
+
+/* Card metrics: 2 x 2 unless the card is wide enough for four columns. Each
+   Plants and Heads tile keeps room for "+ 6 rows missing", so a card with
+   notes is the same size as one without. Area's missing-measurement count is
+   listed under the card's Incomplete indicator instead. */
+.plants-card .plants-totals {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.plants-card .plants-totals dd {
+  line-height: 1.3;
+}
+
+.plants-card .plants-totals .plants-missing {
+  display: block;
+  font-size: 0.75rem;
+  line-height: 1.3;
+}
+
+.plants-card .plants-totals div:nth-child(n + 3) dd {
+  min-height: calc(1.3em + 0.75rem * 1.3);
+}
+
+/* Narrow cards (phones): "1,029.7 m² measured" can take two lines; a phase
+   line can take two (it wraps between its parts, never inside "spanning
+   181–190"); the dates two. Every narrow card keeps that room. */
+@container plantcard (max-width: 339px) {
+  .plants-card .plants-totals div:nth-child(-n + 2) dd {
+    min-height: calc(2 * 1.3em);
+  }
+
+  .plants-phase-line {
+    white-space: normal;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+  }
+
+  .plants-phases {
+    min-height: calc(4 * 1.4em + 0.15rem + 32px);
+  }
+
+  .plants-dates {
+    min-height: calc(2 * 1.5em);
+    align-content: flex-start;
+  }
+}
+
+@container plantcard (min-width: 560px) {
+  .plants-card .plants-totals {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
 }
 
 .plants-totals .plants-missing {
@@ -15030,6 +15228,11 @@ details.pack-week-manual > :not(summary) {
   display: flex;
   flex-wrap: wrap;
   gap: 0.5rem;
+}
+
+/* On a card, the actions sit at the bottom, level across the row. */
+.plants-card > .plants-card-actions {
+  margin-top: auto;
 }
 
 .plants-card-actions button {
@@ -15697,7 +15900,7 @@ label.pest-leftover-unknown input {
   justify-self: start;
 }
 
-/* Crop Planner → Plans: Total Farm Plan */
+/* Crop Planner → Draft Plans: Total Farm Plan */
 .crop-plan-farm {
   margin: 1rem 0;
 }

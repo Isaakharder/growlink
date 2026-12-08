@@ -2,7 +2,7 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-// Crop Planner → Varieties with Pencil Peppers (migration 0161): the crop
+// Setup → Varieties with Pencil Peppers (migration 0161): the crop
 // appears in the Crop dropdown only once enabled, its varieties have no
 // colour, and it starts with no sizes of its own (Bell Pepper sizes are not
 // copied); Add Variety and Add Size join it.
