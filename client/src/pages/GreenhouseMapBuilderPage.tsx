@@ -16,7 +16,7 @@ import {
   type RowRect,
   type Side
 } from "../lib/greenhouseMap/rowLayout";
-import type { GreenhouseMap, GreenhouseMapResponse, ImportReport, MapPhase, MapRow, SetupGroup, SetupRow } from "../lib/greenhouseMap/types";
+import { placePostAt, type GreenhouseMap, type GreenhouseMapResponse, type ImportReport, type MapPhase, type MapRow, type SetupGroup, type SetupRow } from "../lib/greenhouseMap/types";
 
 // Setup → Map: build and edit the organization's own map
 // from its Greenhouse Setup groups and rows, or import a LabourLink layout
@@ -27,11 +27,16 @@ import type { GreenhouseMap, GreenhouseMapResponse, ImportReport, MapPhase, MapR
 // The map is drawing only. It never adds, changes or removes a Greenhouse
 // Setup row, a live variety assignment or a plan; a row can only be placed if
 // Greenhouse Setup already has it.
+//
+// Posts (0166) are landmarks: Add post, then click inside a phase (between
+// rows) to drop one; it is stored relative to its phase. They are not rows or
+// walkways and never change row numbers, assignments, area or reports.
 
 const MAP_URL = "/api/greenhouse-map";
 const fmt = (n: number) => n.toLocaleString("en-US");
 const SIDES: Side[] = ["north", "south", "east", "west"];
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+const plural = (n: number, word: string) => `${fmt(n)} ${word}${n === 1 ? "" : "s"}`;
 
 type RowForm = {
   startSide: Side;
@@ -89,6 +94,8 @@ export function GreenhouseMapBuilderPage() {
     numberingMode: "all", from: "", to: "", continueAfter: false
   });
   const [imp, setImp] = useState<ImportState | null>(null);
+  const [placing, setPlacing] = useState(false);
+  const [selectedPost, setSelectedPost] = useState<{ groupId: string; index: number } | null>(null);
 
   async function load() {
     const response = await apiFetch(MAP_URL);
@@ -98,6 +105,8 @@ export function GreenhouseMapBuilderPage() {
     setDraft(body.map ? structuredClone(body.map) : null);
     setDirty(false);
     setSelectedRows(new Set());
+    setSelectedPost(null);
+    setPlacing(false);
   }
   useEffect(() => {
     load().catch((e) => setError({ message: e instanceof Error ? e.message : "Failed to load the greenhouse map", problems: [] }));
@@ -113,6 +122,16 @@ export function GreenhouseMapBuilderPage() {
     window.addEventListener("beforeunload", onBeforeUnload);
     return () => window.removeEventListener("beforeunload", onBeforeUnload);
   }, [dirty]);
+
+  // Esc (or Done) ends placing posts.
+  useEffect(() => {
+    if (!placing) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setPlacing(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [placing]);
 
   const setup = loaded?.setup ?? { groups: [], rows: [] };
   const groupById = useMemo(() => new Map(setup.groups.map((g) => [g.id, g])), [setup.groups]);
@@ -206,6 +225,7 @@ export function GreenhouseMapBuilderPage() {
 
   // ── Selection on the canvas ─────────────────────────────────────────────────
   function clickRow(groupId: string, rowNumber: number, shiftKey: boolean) {
+    setSelectedPost(null);
     setSelectedPhase(groupId);
     setSelectedRows((current) => {
       const next = new Set(current);
@@ -226,6 +246,52 @@ export function GreenhouseMapBuilderPage() {
     });
     setNotice(`${keys.size} row${keys.size === 1 ? "" : "s"} taken off the map (Greenhouse Setup is unchanged). Save the map to keep this.`);
     setSelectedRows(new Set());
+  }
+
+  // ── Posts ───────────────────────────────────────────────────────────────────
+  const postsAvailable = loaded?.posts_available !== false;
+  const post = selectedPost ? draft?.phases.find((p) => p.group_id === selectedPost.groupId)?.posts?.[selectedPost.index] ?? null : null;
+  const postPhase = selectedPost ? draft?.phases.find((p) => p.group_id === selectedPost.groupId) ?? null : null;
+  function placePost(xFt: number, yFt: number) {
+    if (!draft) return;
+    const at = placePostAt(draft.phases, xFt, yFt, snap);
+    if (!at) {
+      setNotice("Click inside a phase to place a post.");
+      return;
+    }
+    const index = draft.phases.find((p) => p.group_id === at.groupId)?.posts?.length ?? 0;
+    edit((m) => {
+      const p = m.phases.find((x) => x.group_id === at.groupId)!;
+      p.posts = [...(p.posts ?? []), { x_ft: at.x_ft, y_ft: at.y_ft, label: null }];
+    });
+    setSelectedRows(new Set());
+    setSelectedPost({ groupId: at.groupId, index });
+    setNotice(`Post placed in ${groupName(at.groupId)}. Click to place another, or press Done or Esc to finish. Save the map to keep posts.`);
+  }
+  function editPost(change: (t: { x_ft: number; y_ft: number; label: string | null }) => void) {
+    if (!selectedPost) return;
+    edit((m) => {
+      const t = m.phases.find((x) => x.group_id === selectedPost.groupId)?.posts?.[selectedPost.index];
+      if (t) change(t);
+    });
+  }
+  function movePostTo(field: "x_ft" | "y_ft", value: string) {
+    const v = Number(value);
+    if (!postPhase || value.trim() === "" || !Number.isFinite(v)) return;
+    const max = field === "x_ft" ? postPhase.east_west_feet : postPhase.north_south_feet;
+    editPost((t) => {
+      t[field] = Math.round(Math.max(0, Math.min(v, max)) * 100) / 100;
+    });
+  }
+  function removePost() {
+    if (!selectedPost) return;
+    const { groupId, index } = selectedPost;
+    edit((m) => {
+      const p = m.phases.find((x) => x.group_id === groupId)!;
+      p.posts = (p.posts ?? []).filter((_, i) => i !== index);
+    });
+    setSelectedPost(null);
+    setNotice(`Post removed from ${groupName(groupId)}. Save the map to keep this.`);
   }
 
   // ── Phases ──────────────────────────────────────────────────────────────────
@@ -249,11 +315,14 @@ export function GreenhouseMapBuilderPage() {
   }
   function removePhase() {
     if (!phase) return;
-    if (phase.rows.length && !window.confirm(`Take ${groupName(phase.group_id)} and its ${phase.rows.length} rows off the map? Greenhouse Setup and plans are not changed.`)) return;
+    const posts = phase.posts?.length ?? 0;
+    const what = [phase.rows.length ? `its ${phase.rows.length} rows` : "", posts ? `${posts} post${posts === 1 ? "" : "s"}` : ""].filter(Boolean).join(" and ");
+    if (what && !window.confirm(`Take ${groupName(phase.group_id)} and ${what} off the map? Greenhouse Setup and plans are not changed.`)) return;
     edit((m) => {
       m.phases = m.phases.filter((p) => p.group_id !== phase.group_id);
     });
     setSelectedPhase(null);
+    setSelectedPost(null);
   }
 
   // ── Save / delete ───────────────────────────────────────────────────────────
@@ -278,6 +347,8 @@ export function GreenhouseMapBuilderPage() {
     setDraft(loaded?.map ? structuredClone(loaded.map) : null);
     setDirty(false);
     setError(null);
+    setSelectedPost(null);
+    setPlacing(false);
   }
   async function deleteMap() {
     if (!loaded?.map || !window.confirm("Delete the greenhouse map? The Crop Planner goes back to rows by phase. Greenhouse Setup and plans are not changed.")) return;
@@ -329,7 +400,10 @@ export function GreenhouseMapBuilderPage() {
   }
   async function confirmImport() {
     if (!imp?.report?.ready) return;
-    const replacing = loaded?.map ? ` This replaces the current map "${loaded.map.name}".` : "";
+    const currentPosts = loaded?.map?.phases.reduce((n, p) => n + (p.posts?.length ?? 0), 0) ?? 0;
+    const replacing = loaded?.map
+      ? ` This replaces the current map "${loaded.map.name}"${currentPosts ? `, and its ${currentPosts} post${currentPosts === 1 ? "" : "s"} are removed` : ""}.`
+      : "";
     if (!window.confirm(`Import ${fmt(imp.report.matched_rows + imp.report.resolved_rows)} rows in ${imp.map?.phases.length ?? 0} phases from ${imp.fileName}?${replacing} Greenhouse Setup and plans are not changed.`)) return;
     setImp({ ...imp, busy: true });
     const response = await apiFetch(`${MAP_URL}/import`, {
@@ -432,6 +506,19 @@ export function GreenhouseMapBuilderPage() {
               selectedPhaseId={selectedPhase}
               onRowClick={(g, n, { shiftKey }) => clickRow(g, n, shiftKey)}
               onPhaseClick={(g) => setSelectedPhase(g)}
+              onPlace={placing ? placePost : undefined}
+              selectedPost={selectedPost}
+              onPostSelect={(g, i) => {
+                setSelectedPost({ groupId: g, index: i });
+                setSelectedRows(new Set());
+              }}
+              onPostMove={(g, i, x, y) => edit((m) => {
+                const t = m.phases.find((q) => q.group_id === g)?.posts?.[i];
+                if (t) {
+                  t.x_ft = x;
+                  t.y_ft = y;
+                }
+              })}
               onPhaseMove={movePhases ? (g, x, y) => edit((m) => {
                 const p = m.phases.find((q) => q.group_id === g)!;
                 p.x_feet_from_west = x;
@@ -441,6 +528,19 @@ export function GreenhouseMapBuilderPage() {
               preview={phase && rowPreview && rowPreview.rows.length ? { groupId: phase.group_id, rows: rowPreview.rows, valid: rowPreview.errors.length === 0 } : null}
               toolbar={
                 <>
+                  <button
+                    type="button"
+                    className={placing ? "" : "secondary"}
+                    aria-pressed={placing}
+                    disabled={!postsAvailable || draft.phases.length === 0}
+                    title={!postsAvailable ? "Posts need database migration 0166." : undefined}
+                    onClick={() => {
+                      setPlacing((v) => !v);
+                      setSelectedRows(new Set());
+                    }}
+                  >
+                    {placing ? "Done" : "Add post"}
+                  </button>
                   <label className="gh-map-toggle"><input type="checkbox" checked={movePhases} onChange={(e) => setMovePhases(e.target.checked)} /> Drag phases</label>
                   <label className="gh-map-toggle">Snap
                     <select value={snap} onChange={(e) => setSnap(Number(e.target.value))}>
@@ -450,6 +550,34 @@ export function GreenhouseMapBuilderPage() {
                 </>
               }
             />
+            {placing ? (
+              <p className="form-hint" role="status" aria-label="Placing posts">
+                Click between rows inside a phase to place a post{snap ? `, snapped to ${snap} ft` : ""}. Keep clicking to place more; press Done or Esc to finish.
+              </p>
+            ) : null}
+            {!postsAvailable ? <p className="form-hint">Posts can be added once database migration 0166 is applied.</p> : null}
+            {post && postPhase && !placing ? (
+              <div className="gh-map-fields gh-map-post-panel" role="group" aria-label="Selected post">
+                <strong>Post in {groupName(postPhase.group_id)}</strong>
+                <label>Label (optional)
+                  <input
+                    value={post.label ?? ""}
+                    maxLength={40}
+                    placeholder="e.g. Post A12"
+                    onChange={(e) => editPost((t) => {
+                      t.label = e.target.value === "" ? null : e.target.value;
+                    })}
+                  />
+                </label>
+                <label>From phase's west edge (ft)<input type="number" min="0" step="any" value={post.x_ft} onChange={(e) => movePostTo("x_ft", e.target.value)} /></label>
+                <label>From phase's north edge (ft)<input type="number" min="0" step="any" value={post.y_ft} onChange={(e) => movePostTo("y_ft", e.target.value)} /></label>
+                <p className="form-hint">Drag the post on the map to move it. Posts are landmarks only; rows, assignments and reports don't change.</p>
+                <div className="form-actions">
+                  <button type="button" className="danger" onClick={removePost}>Remove post</button>
+                  <button type="button" className="secondary" onClick={() => setSelectedPost(null)}>Deselect</button>
+                </div>
+              </div>
+            ) : null}
             {selectedRows.size ? (
               <div className="form-actions">
                 <span>{selectedRows.size} row{selectedRows.size === 1 ? "" : "s"} selected</span>
@@ -474,7 +602,7 @@ export function GreenhouseMapBuilderPage() {
                 const total = setupRowsByGroup.get(g.id)?.length ?? 0;
                 return (
                   <li key={g.id} className={selectedPhase === g.id ? "active" : ""}>
-                    <span><strong>{g.name}</strong> <span className="form-hint">{g.type} · {onMap ? `${fmt(onMap.rows.length)} of ${fmt(total)} rows placed` : `${fmt(total)} rows, not on the map`}</span></span>
+                    <span><strong>{g.name}</strong> <span className="form-hint">{g.type} · {onMap ? `${fmt(onMap.rows.length)} of ${fmt(total)} rows placed` : `${fmt(total)} rows, not on the map`}{onMap?.posts?.length ? ` · ${plural(onMap.posts.length, "post")}` : ""}</span></span>
                     {onMap ? <button type="button" onClick={() => setSelectedPhase(g.id)}>Edit</button> : <button type="button" onClick={() => addPhase(g)}>Add to map</button>}
                   </li>
                 );

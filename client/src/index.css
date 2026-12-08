@@ -14633,6 +14633,36 @@ details.pack-week-manual > :not(summary) {
   stroke-dasharray: none;
 }
 
+/* Posts (0166): small dark squares with a white edge, readable on any row colour. Landmarks only. */
+.gh-map-post {
+  fill: #111827;
+  stroke: #ffffff;
+  stroke-width: 1.5;
+}
+
+.gh-map-post.movable {
+  cursor: grab;
+}
+
+.gh-map-post.selected {
+  fill: #111827;
+  stroke: #2563eb;
+  stroke-width: 3;
+}
+
+.gh-map-post-label {
+  fill: #111827;
+  paint-order: stroke;
+  stroke: #ffffff;
+  stroke-linejoin: round;
+  font-weight: 600;
+}
+
+.gh-map-place-layer {
+  fill: transparent;
+  cursor: crosshair;
+}
+
 .gh-map-row.builder {
   fill: #d8f3eb;
   stroke: #0f7660;
