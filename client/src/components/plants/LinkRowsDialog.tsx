@@ -1,5 +1,6 @@
 import { FormEvent, useEffect, useMemo, useState } from "react";
 import { ModalOverlay } from "../ModalOverlay";
+import { AreaFigure } from "./AreaFigure";
 import { GreenhouseMapCanvas, mapRowKey } from "../greenhouseMap/GreenhouseMapCanvas";
 import type { GreenhouseMapResponse, MapRow } from "../../lib/greenhouseMap/types";
 import { compressRows, rowEnd, selectionTotals, type PlantingRowRef, type PlantsGreenhouse, type RowRef } from "../../lib/plants/plantingCards";
@@ -319,7 +320,7 @@ export function LinkRowsDialog({ planting, greenhouse, others, map, onSave, onOp
             <strong>{plural(summary.rows, "row")} selected</strong>
           </p>
           <dl className="plants-link-summary">
-            <div><dt>Area</dt><dd>{fmt(summary.m2.value, 1)} m²{summary.m2.missingRows ? <span className="plants-missing"> + {plural(summary.m2.missingRows, "row")} missing</span> : null}</dd></div>
+            <div><dt>Area</dt><dd><AreaFigure measure={summary.m2} rows={summary.rows} noRows="No rows selected" /></dd></div>
             <div><dt>Plants</dt><dd>{fmt(summary.plants.value)}{summary.plants.missingRows ? <span className="plants-missing"> + {plural(summary.plants.missingRows, "row")} missing</span> : null}</dd></div>
             <div><dt>Heads</dt><dd>{fmt(summary.heads.value)}{summary.heads.missingRows ? <span className="plants-missing"> + {plural(summary.heads.missingRows, "row")} missing</span> : null}</dd></div>
           </dl>

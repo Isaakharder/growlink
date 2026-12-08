@@ -384,13 +384,10 @@ export const appRouteConfig: RouteObject[] = [
               </RequirePermission>
             )
           },
+          // Varieties moved to Setup → Varieties; old links and bookmarks follow it.
           {
             path: "crop-planner/varieties",
-            element: (
-              <RequirePermission permission="greenhouse_setup:view">
-                <VarietiesSetupPage />
-              </RequirePermission>
-            )
+            element: <RedirectKeepingQuery to="/setup/varieties" />
           },
           {
             path: "setup/products",
@@ -402,10 +399,13 @@ export const appRouteConfig: RouteObject[] = [
               </RequirePermission>
             )
           },
-          // The old Varieties Setup URL: bookmarks land on Crop Planner → Varieties.
           {
             path: "setup/varieties",
-            element: <RedirectKeepingQuery to="/crop-planner/varieties" />
+            element: (
+              <RequirePermission permission="greenhouse_setup:view">
+                <VarietiesSetupPage />
+              </RequirePermission>
+            )
           },
           {
             path: "setup/food-safety",

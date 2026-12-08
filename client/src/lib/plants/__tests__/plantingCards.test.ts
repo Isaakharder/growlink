@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { assignmentRows, buildPlantingBoard, compressRows, statusOn, type PlantingsData } from "../plantingCards";
+import { areaSummary, areaText, assignmentRows, buildBoard, buildPlantingBoard, compressRows, statusOn, type PlantingsData } from "../plantingCards";
 
 const P1 = "g1";
 const P2 = "g2";
@@ -108,7 +108,7 @@ describe("buildPlantingBoard", () => {
     expect(card.plants).toEqual({ value: 2 * 318, missingRows: 3 });
     expect(card.heads).toEqual({ value: 2 * 636, missingRows: 3 });
     expect(card.issues).toEqual([
-      "No planting date. Add one in Crop Planner → Varieties.",
+      "No planting date. Set one on this planting.",
       "Phase 1: 2 rows not in Greenhouse Setup (11–12).",
       "1 row without a width or length: m² is incomplete.",
       "1 row without slabs or plants per slab: plants and heads are incomplete."
@@ -187,5 +187,63 @@ describe("measured row sizes (Setup → Map)", () => {
     expect(next.m2.value).toBeCloseTo(160.928 + 80, 6);
     expect(next.plants.value).toBe(2 * 318);
     expect(next.issues).toEqual([]);
+  });
+});
+
+describe("planting area: shown only as far as it's known, from the sizes in effect on the planting date", () => {
+  // Phase 1 rows 1-2 measured 100 m² since the beginning and 112 m² from 2027-06-01;
+  // rows 3-4 have no size at all; rows 5-6 measured 100 m².
+  const measured = (from: string | null, area: number) => ({ effective_from: from, width_m: 1.6, length_m: area / 1.6, area_m2: area });
+  const greenhouse = data({
+    rows: [
+      row(P1, 1, { measurements: [measured(null, 100), measured("2027-06-01", 112)] }),
+      row(P1, 2, { measurements: [measured(null, 100), measured("2027-06-01", 112)] }),
+      row(P1, 3, { area_m2: null }),
+      row(P1, 4, { area_m2: null }),
+      row(P1, 5, { measurements: [measured(null, 100)] }),
+      row(P1, 6, { measurements: [measured(null, 100)] })
+    ],
+    varieties: [variety("pie", "Pietro", null)]
+  });
+  const card = (rowNumbers: number[], planting_date = "2027-01-25") => {
+    const board = buildBoard(greenhouse, [{ id: "p", variety_id: "pie", planting_date, pull_out_date: "2027-12-18", rows: rowNumbers.map((n) => ({ group_id: P1, row_number: n })) }]);
+    const c = [...board.active, ...board.upcoming, ...board.past][0];
+    return { c, text: areaText(areaSummary(c.m2, c.rowCount)) };
+  };
+
+  it("no rows linked: says so instead of 0 m²", () => {
+    const { c, text } = card([]);
+    expect(areaSummary(c.m2, c.rowCount)).toEqual({ kind: "none" });
+    expect(text).toEqual({ figure: "No rows linked", note: null });
+  });
+
+  it("no linked row measured: Area unavailable, with the missing-row count", () => {
+    const { c, text } = card([3, 4]);
+    expect(areaSummary(c.m2, c.rowCount)).toEqual({ kind: "unavailable", rows: 2, missingRows: 2 });
+    expect(text).toEqual({ figure: "Area unavailable", note: "2 rows missing measurements" });
+  });
+
+  it("some measured: the measured subtotal, and how many linked rows are missing measurements", () => {
+    const { c, text } = card([1, 2, 3]);
+    expect(areaSummary(c.m2, c.rowCount)).toEqual({ kind: "partial", m2: 200, rows: 3, missingRows: 1 });
+    expect(text).toEqual({ figure: "200 m² measured", note: "1 of 3 linked rows missing measurements" });
+  });
+
+  it("all measured: the total", () => {
+    const { c, text } = card([1, 2, 5, 6]);
+    expect(areaSummary(c.m2, c.rowCount)).toEqual({ kind: "complete", m2: 400, rows: 4 });
+    expect(text).toEqual({ figure: "400 m²", note: null });
+  });
+
+  it("uses the size in effect on the planting date: a later resize changes only later plantings", () => {
+    expect(card([1, 2], "2027-01-25").text.figure).toBe("200 m²");
+    expect(card([1, 2], "2027-07-01").text.figure).toBe("224 m²");
+  });
+
+  it("a row not in the greenhouse yet on the planting date counts as missing", () => {
+    const later = data({ rows: [row(P1, 1, { measurements: [measured("2028-01-01", 100)] }), row(P1, 2, { measurements: [measured(null, 100)] })], varieties: [variety("pie", "Pietro", null)] });
+    const board = buildBoard(later, [{ id: "p", variety_id: "pie", planting_date: "2027-01-25", pull_out_date: null, rows: [{ group_id: P1, row_number: 1 }, { group_id: P1, row_number: 2 }] }]);
+    const c = board.upcoming[0] ?? board.active[0];
+    expect(areaText(areaSummary(c.m2, c.rowCount))).toEqual({ figure: "100 m² measured", note: "1 of 2 linked rows missing measurements" });
   });
 });

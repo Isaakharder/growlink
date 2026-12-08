@@ -188,6 +188,9 @@ async function linkPhase1(user: ReturnType<typeof userEvent.setup>, next: HTMLEl
   return within(linkDialog()).findByLabelText("Rows that need attention");
 }
 
+const figures = (el: HTMLElement) =>
+  Object.fromEntries(Array.from(within(el).getByLabelText("Selected rows add up to").querySelectorAll("div")).map((d) => [d.querySelector("dt")!.textContent, d.querySelector("dd")!.textContent]));
+
 describe("Plants (dated plantings preview)", () => {
   it("shows today's planting, its phases, and what today's reports would count", async () => {
     renderPage();
@@ -372,8 +375,6 @@ describe("Plants (dated plantings preview)", () => {
 
 describe("Add planting in one flow (Pencil Peppers → Pietro)", () => {
   const addDialog = () => screen.getByRole("dialog", { name: "Add planting" });
-  const figures = (el: HTMLElement) =>
-    Object.fromEntries(Array.from(within(el).getByLabelText("Selected rows add up to").querySelectorAll("div")).map((d) => [d.querySelector("dt")!.textContent, d.querySelector("dd")!.textContent]));
 
   async function startPietro(user: ReturnType<typeof userEvent.setup>, plantingDate = "2027-03-01") {
     await user.click(await screen.findByRole("button", { name: "+ Add planting" }));
@@ -392,6 +393,46 @@ describe("Add planting in one flow (Pencil Peppers → Pietro)", () => {
     await user.keyboard("{/Shift}");
     await user.click(within(linkDialog()).getByRole("button", { name: "Save rows" }));
   }
+
+  it("planting area is shown only as far as it's known: measured subtotal, No rows linked, Area unavailable; the Add planting preview too", async () => {
+    // Phase 1 rows 9-10 and Phase 2 rows 3-4 have no size.
+    const unsized = new Set([`${P1}:9`, `${P1}:10`, `${P2}:3`, `${P2}:4`]);
+    greenhouse.rows = greenhouse.rows.map((r) => (unsized.has(`${r.group_id}:${r.row_number}`) ? { ...r, area_m2: null as unknown as number } : r));
+    plantings = [
+      { id: "this", variety_id: "cad", planting_date: "2025-12-15", pull_out_date: null, notes: null, rows: [...rows(1, 8), ...rows(1, 4, P2)] },
+      { id: "none", variety_id: "cad27", planting_date: "2027-03-01", pull_out_date: null, notes: null, rows: [] },
+      { id: "unk", variety_id: "bon", planting_date: "2026-12-01", pull_out_date: "2027-01-31", notes: null, rows: rows(9, 10) }
+    ];
+    const user = renderPage();
+    const area = (card: HTMLElement) => {
+      const dl = card.querySelector("dl.plants-totals")!;
+      return Array.from(dl.querySelectorAll("div")).find((d) => d.querySelector("dt")!.textContent === "Area")!.querySelector("dd")!.textContent;
+    };
+
+    const cad = await screen.findByRole("article", { name: "Cadalora" });
+    expect(area(cad)).toBe("960 m² measured · 2 of 12 linked rows missing measurements");
+    const byPhase = within(within(cad).getByRole("table", { name: "Cadalora by phase" })).getAllByRole("row").slice(1).map((r) => r.querySelectorAll("td")[1].textContent);
+    expect(byPhase).toEqual(["800 m²", "160 m² measured · 2 of 4 linked rows missing measurements"]);
+    expect(area(screen.getByRole("article", { name: "Cadalora 2027" }))).toBe("No rows linked");
+    expect(area(screen.getByRole("article", { name: "Bonbon" }))).toBe("Area unavailable · 2 rows missing measurements");
+    expect(screen.queryByText(/^0 m²/)).toBeNull();
+
+    // Add planting: the preview follows the same rule.
+    await user.click(screen.getByRole("button", { name: "+ Add planting" }));
+    await user.selectOptions(within(addDialog()).getByLabelText("Variety"), "cad27");
+    await user.type(within(addDialog()).getByLabelText("Planting date"), "2027-03-01");
+    expect(within(addDialog()).getByRole("region", { name: "Rows of this planting" })).toHaveTextContent("No rows linked yet.");
+    await user.click(within(addDialog()).getByRole("button", { name: "Link rows" }));
+    expect(within(linkDialog()).getByLabelText("Selection")).toHaveTextContent("No rows selected");
+    await user.click(tile("Phase 1", 9));
+    await user.keyboard("{Shift>}");
+    await user.click(tile("Phase 1", 10));
+    await user.keyboard("{/Shift}");
+    expect(within(linkDialog()).getByLabelText("Selection")).toHaveTextContent("Area unavailable · 2 rows missing measurements");
+    await user.click(within(linkDialog()).getByRole("button", { name: "Save rows" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: /^Link rows/ })).toBeNull());
+    expect(figures(within(addDialog()).getByRole("region", { name: "Rows of this planting" })).Area).toBe("Area unavailable · 2 rows missing measurements");
+  });
 
   it("new variety, dates, rows from the map with a preview, then Save planting writes it all at once; it's Upcoming and today's counts don't move", async () => {
     // Setup → Map: Phase 1 row 9 is lengthened from 2027-01-01; row 10 has no slabs set.

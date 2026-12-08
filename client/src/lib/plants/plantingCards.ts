@@ -142,6 +142,46 @@ export type DatedPlantingsData = PlantsGreenhouse & {
 /** A total over rows: the sum of the rows that have the input, and how many rows don't. */
 export type Measure = { value: number; missingRows: number };
 
+/**
+ * What a planting's area can honestly say, from its linked rows and the row
+ * sizes in effect on the planting date:
+ *  - no rows linked: nothing to add up (never "0 m²");
+ *  - no linked row has a size: unavailable, with how many rows are missing one;
+ *  - some rows have one: the measured subtotal, and how many linked rows don't;
+ *  - every row has one: the total.
+ * A row counts as missing when it has no size that day (not measured, not
+ * in the greenhouse yet, or not in Greenhouse Setup).
+ */
+export type AreaSummary =
+  | { kind: "none" }
+  | { kind: "unavailable"; rows: number; missingRows: number }
+  | { kind: "partial"; m2: number; rows: number; missingRows: number }
+  | { kind: "complete"; m2: number; rows: number };
+
+export function areaSummary(m2: Measure, rows: number): AreaSummary {
+  if (rows <= 0) return { kind: "none" };
+  const missingRows = Math.min(m2.missingRows, rows);
+  if (missingRows >= rows) return { kind: "unavailable", rows, missingRows };
+  if (missingRows > 0) return { kind: "partial", m2: m2.value, rows, missingRows };
+  return { kind: "complete", m2: m2.value, rows };
+}
+
+const fmtArea = (n: number) => n.toLocaleString("en-US", { maximumFractionDigits: 1 });
+
+/** The area as words: the figure, and a note when rows are missing measurements. */
+export function areaText(summary: AreaSummary, noRows = "No rows linked"): { figure: string; note: string | null } {
+  switch (summary.kind) {
+    case "none":
+      return { figure: noRows, note: null };
+    case "unavailable":
+      return { figure: "Area unavailable", note: `${plural(summary.missingRows, "row")} missing measurements` };
+    case "partial":
+      return { figure: `${fmtArea(summary.m2)} m² measured`, note: `${summary.missingRows} of ${plural(summary.rows, "linked row")} missing measurements` };
+    case "complete":
+      return { figure: `${fmtArea(summary.m2)} m²`, note: null };
+  }
+}
+
 export type PhaseLine = {
   groupId: string;
   groupName: string;
@@ -332,7 +372,7 @@ export function buildBoard(data: PlantsGreenhouse, plantings: PlantingInput[]): 
 
     // Flags, never zeros.
     if (!variety) card.issues.push("This variety no longer exists in Varieties.");
-    if (!plantingDate) card.issues.push("No planting date. Add one in Crop Planner → Varieties.");
+    if (!plantingDate) card.issues.push("No planting date. Set one on this planting.");
     if (planting.rows.length === 0) card.issues.push("No rows linked yet.");
     if (plantingDate && pullOutDate && pullOutDate < plantingDate) card.issues.push("The pull-out date is before the planting date.");
     for (const line of card.phases) {

@@ -74,10 +74,9 @@ const navItems: NavItem[] = [
     base: "/crop-planner",
     children: [
       { label: "Plants",    to: "/crop-planner/plants",    permission: "greenhouse_setup:view" },
-      // Plans: the draft season planner (seed and slab order). Plants will replace
-      // it once drafts and the order workflow move over.
-      { label: "Plans",     to: "/crop-planner",           permission: "greenhouse_setup:view" },
-      { label: "Varieties", to: "/crop-planner/varieties", permission: "greenhouse_setup:view" },
+      // Draft Plans: try layouts and work out seed and slab orders. Drafts don't
+      // change Plants (what is actually planted, with its dates and rows).
+      { label: "Draft Plans", to: "/crop-planner",        permission: "greenhouse_setup:view" },
     ],
   },
   {
@@ -90,6 +89,7 @@ const navItems: NavItem[] = [
       { label: "Map",                to: "/setup/map",           permission: "greenhouse_setup:edit" },
       { label: "Irrigation Setup",   to: "/setup/irrigation",    permission: "irrigation:view" },
       { label: "Products Setup",     to: "/setup/products",      permission: "greenhouse_setup:view" },
+      { label: "Varieties",          to: "/setup/varieties",     permission: "greenhouse_setup:view" },
       { label: "Food Safety Setup",  to: "/setup/food-safety",   permission: "food_safety:view" },
       { label: "Settings",           to: "/setup/settings" }, // visible to everyone
     ],

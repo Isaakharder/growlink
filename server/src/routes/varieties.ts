@@ -7,14 +7,20 @@ import { loadCatalogProducts } from "../utils/organizationProducts";
 type VarietyStatus = "active" | "inactive";
 type VarietyColor = "red" | "orange" | "yellow" | "green";
 
+// Area and the variety-level dates are legacy (Crop Planner keeps dates on
+// each planting, and area comes from the rows a planting is linked to). The
+// Varieties form no longer sends them, but reports still read area_m2 (Yield
+// Analytics kg/m², colour kg/m², pieces/m², CSV weekly cards, integrations),
+// so they are kept: written only when a request includes them, never cleared
+// by an edit that leaves them out. A new variety without them gets area 0 and
+// no dates, as the old form sent by default.
 type VarietyPayload = {
   name: string;
-  area_m2: number;
   case_kg: number;
-  planting_date: string | null;
-  pull_out_date: string | null;
   status: VarietyStatus;
 };
+type LegacyVarietyFields = { area_m2?: number; planting_date?: string | null; pull_out_date?: string | null };
+const LEGACY_DEFAULTS = { area_m2: 0, planting_date: null, pull_out_date: null } as const;
 
 const STATUS_VALUES: VarietyStatus[] = ["active", "inactive"];
 const COLOR_VALUES: VarietyColor[] = ["red", "orange", "yellow", "green"];
@@ -53,7 +59,6 @@ function validatePayload(input: unknown): VarietyPayload {
     throw new Error("name is required");
   }
 
-  const area_m2 = parseNonNegativeNumber(body.area_m2, "area_m2");
   const case_kg = parseNonNegativeNumber(body.case_kg, "case_kg");
 
   const statusValue =
@@ -63,26 +68,31 @@ function validatePayload(input: unknown): VarietyPayload {
     throw new Error("status must be active or inactive");
   }
 
-  if (body.planting_date !== null && body.planting_date !== undefined) {
-    if (!isValidDate(body.planting_date)) {
-      throw new Error("planting_date must be in YYYY-MM-DD format");
+  return { name, case_kg, status: statusValue as VarietyStatus };
+}
+
+/** The legacy fields this request includes (validated); absent keys stay absent. */
+function legacyFields(input: unknown): LegacyVarietyFields {
+  const body = (input ?? {}) as Record<string, unknown>;
+  const fields: LegacyVarietyFields = {};
+
+  if ("area_m2" in body && body.area_m2 !== undefined) {
+    fields.area_m2 = parseNonNegativeNumber(body.area_m2, "area_m2");
+  }
+
+  for (const key of ["planting_date", "pull_out_date"] as const) {
+    if (!(key in body) || body[key] === undefined) continue;
+    const value = body[key];
+    if (value === null || value === "") {
+      fields[key] = null;
+    } else if (isValidDate(value)) {
+      fields[key] = value;
+    } else {
+      throw new Error(`${key} must be in YYYY-MM-DD format`);
     }
   }
 
-  if (body.pull_out_date !== null && body.pull_out_date !== undefined) {
-    if (!isValidDate(body.pull_out_date)) {
-      throw new Error("pull_out_date must be in YYYY-MM-DD format");
-    }
-  }
-
-  return {
-    name,
-    area_m2,
-    case_kg,
-    planting_date: (body.planting_date as string | null | undefined) ?? null,
-    pull_out_date: (body.pull_out_date as string | null | undefined) ?? null,
-    status: statusValue as VarietyStatus
-  };
+  return fields;
 }
 
 // A variety has a colour exactly when its product tracks colour (migration
@@ -169,9 +179,11 @@ varietiesRouter.get("/varieties", canView, async (req, res) => {
 varietiesRouter.post("/varieties", canEdit, async (req, res) => {
   const organizationId = req.organizationId;
   let payload: VarietyPayload;
+  let legacy: LegacyVarietyFields;
 
   try {
     payload = validatePayload(req.body);
+    legacy = legacyFields(req.body);
   } catch (error) {
     const message = error instanceof Error ? error.message : "Invalid request body";
     return res.status(400).json({ message });
@@ -192,7 +204,7 @@ varietiesRouter.post("/varieties", canEdit, async (req, res) => {
 
   const { data, error } = await supabase
     .from("varieties")
-    .insert({ ...payload, color, product_code, organization_id: organizationId })
+    .insert({ ...LEGACY_DEFAULTS, ...legacy, ...payload, color, product_code, organization_id: organizationId })
     .select("*")
     .single();
 
@@ -212,9 +224,11 @@ varietiesRouter.put("/varieties/:id", canEdit, async (req, res) => {
   const organizationId = req.organizationId;
   const { id } = req.params;
   let payload: VarietyPayload;
+  let legacy: LegacyVarietyFields;
 
   try {
     payload = validatePayload(req.body);
+    legacy = legacyFields(req.body);
   } catch (error) {
     const message = error instanceof Error ? error.message : "Invalid request body";
     return res.status(400).json({ message });
@@ -253,7 +267,7 @@ varietiesRouter.put("/varieties/:id", canEdit, async (req, res) => {
 
   const { data, error } = await supabase
     .from("varieties")
-    .update({ ...payload, color, ...productUpdate, updated_at: new Date().toISOString() })
+    .update({ ...legacy, ...payload, color, ...productUpdate, updated_at: new Date().toISOString() })
     .eq("id", id)
     .eq("organization_id", organizationId)
     .select("*")

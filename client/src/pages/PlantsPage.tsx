@@ -4,6 +4,7 @@ import { apiFetch } from "../lib/api";
 import { usePermissions } from "../hooks/usePermissions";
 import { LinkRowsDialog, dayBefore, formatDate, type OtherPlanting, type RowConflict, type SaveRowsResult } from "../components/plants/LinkRowsDialog";
 import { PlantingEditor, type EditorResult } from "../components/plants/PlantingEditor";
+import { AreaFigure } from "../components/plants/AreaFigure";
 import { AddPlantingDialog, type AddPlantingPayload, type AddPlantingResult } from "../components/plants/AddPlantingDialog";
 import type { GreenhouseMapResponse } from "../lib/greenhouseMap/types";
 import { buildBoard, compressRows, type DatedPlantingsData, type Measure, type PlantingCard, type PlantingStatus, type RowRef } from "../lib/plants/plantingCards";
@@ -72,7 +73,7 @@ function PlantingCardView({ card, canEdit, highlighted, onLink, onEdit }: { card
       ) : null}
       <dl className="plants-totals">
         <div><dt>Rows</dt><dd>{fmt(card.rowCount)}</dd></div>
-        <div><dt>Area</dt><dd><MeasureValue measure={card.m2} unit="m²" digits={1} /></dd></div>
+        <div><dt>Area</dt><dd><AreaFigure measure={card.m2} rows={card.rowCount} /></dd></div>
         <div><dt>Plants</dt><dd><MeasureValue measure={card.plants} /></dd></div>
         <div><dt>Heads</dt><dd><MeasureValue measure={card.heads} /></dd></div>
       </dl>
@@ -86,7 +87,7 @@ function PlantingCardView({ card, canEdit, highlighted, onLink, onEdit }: { card
               <tr key={line.groupId}>
                 <th scope="row">{line.groupName}</th>
                 <td>{line.rowsLabel}</td>
-                <td><MeasureValue measure={line.m2} digits={1} /></td>
+                <td><AreaFigure measure={line.m2} rows={line.rowNumbers.length} /></td>
                 <td><MeasureValue measure={line.plants} /></td>
                 <td><MeasureValue measure={line.heads} /></td>
               </tr>

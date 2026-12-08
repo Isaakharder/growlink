@@ -2,7 +2,7 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-// Crop Planner → Plans, Total Farm Plan card: the selected plan's saved
+// Crop Planner → Draft Plans, Total Farm Plan card: the selected plan's saved
 // assignments over every phase (area, plants, heads, slabs needed by slab
 // type), whatever mode or selection is on screen; each row counted once;
 // missing sizes, layouts and slab types flagged so a partial total doesn't
@@ -98,7 +98,7 @@ async function renderPage() {
   return user;
 }
 
-describe("Crop Planner → Plans: Total Farm Plan", () => {
+describe("Crop Planner → Draft Plans: Total Farm Plan", () => {
   it("sums every phase of the selected plan: area, plants, heads and slabs by type, each row once, with the gaps listed", async () => {
     await renderPage();
     expect(within(card()).getByRole("heading", { level: 2 })).toHaveTextContent("Total Farm Plan · 2027 · Plan A");

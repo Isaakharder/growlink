@@ -266,6 +266,30 @@ test("Pietro is planted again next season from the list: no second variety", asy
   assert.equal(await count(`plantings where variety_id = '${first.body.variety_id}'`), 2);
 });
 
+test("One variety across seasons: each planting keeps its own rows and dates; the variety carries none", async () => {
+  const first = await call("/dated-plantings", { body: { new_variety: PIETRO, planting_date: SPRING, pull_out_date: "2030-11-30", rows: rows(1, 2, 3) } });
+  assert.equal(first.status, 201, JSON.stringify(first.body));
+  const pietro = first.body.variety_id as string;
+  const second = await call("/dated-plantings", { body: { variety_id: pietro, planting_date: NEXT_SPRING, pull_out_date: "2031-12-18", rows: rows(5, 6, 7, 8) } });
+  assert.equal(second.status, 201, JSON.stringify(second.body));
+  assert.equal(second.body.variety_created, false);
+
+  const seasons = (
+    await db.query<{ planting_date: string; pull_out_date: string; rows: number[] }>(
+      `select p.planting_date::text, p.pull_out_date::text, array_agg(r.row_number order by r.row_number) as rows
+         from plantings p join planting_rows r on r.planting_id = p.id
+        where p.variety_id = '${pietro}' group by p.id order by p.planting_date`
+    )
+  ).rows;
+  assert.deepEqual(seasons, [
+    { planting_date: SPRING, pull_out_date: "2030-11-30", rows: [1, 2, 3] },
+    { planting_date: NEXT_SPRING, pull_out_date: "2031-12-18", rows: [5, 6, 7, 8] }
+  ]);
+  const variety = (await db.query<{ planting_date: string | null; pull_out_date: string | null }>(`select planting_date, pull_out_date from varieties where id = '${pietro}'`)).rows[0];
+  assert.deepEqual(variety, { planting_date: null, pull_out_date: null }, "the dates live on the plantings");
+  assert.equal(await count("varieties where name = 'Pietro'"), 1);
+});
+
 test("Conflicting rows: listed with the planting that holds them; nothing is saved, no variety is left behind, the other planting is unchanged", async () => {
   const cad = await call("/dated-plantings", { body: { variety_id: CAD, planting_date: "2030-01-15", rows: rows(3, 4, 5) } });
   assert.equal(cad.status, 201);

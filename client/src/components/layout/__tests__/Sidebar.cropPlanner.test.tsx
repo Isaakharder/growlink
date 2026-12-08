@@ -3,9 +3,10 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation, useRoutes } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-// Crop Planner is an expandable menu: Plants (planting cards), Plans (the
-// draft season planner, kept until Plants replaces it) and Varieties (the
-// former Setup → Varieties Setup page). The map builder lives in Setup → Map.
+// Crop Planner is an expandable menu: Plants (what is planted, with its dates
+// and rows) and Draft Plans (trying layouts, seed and slab orders). Varieties
+// (crop, name, case weight, colour, sizes) lives in Setup → Varieties, and the
+// map builder in Setup → Map.
 let allowed: (key: string) => boolean = () => true;
 vi.mock("../../../lib/supabase", () => ({
   supabase: {
@@ -47,7 +48,7 @@ afterEach(() => {
 });
 
 describe("Sidebar Crop Planner menu", () => {
-  it("opened directly on /crop-planner: expanded, Plants, Plans, Varieties in order, only Plans highlighted", () => {
+  it("opened directly on /crop-planner: expanded, Plants then Draft Plans, only Draft Plans highlighted", () => {
     renderAt("/crop-planner");
     const button = trigger("Crop Planner");
     expect(button).toHaveAttribute("aria-expanded", "true");
@@ -55,10 +56,9 @@ describe("Sidebar Crop Planner menu", () => {
     const links = within(button.parentElement!).getAllByRole("link");
     expect(links.map((l) => [l.textContent, l.getAttribute("href")])).toEqual([
       ["Plants", "/crop-planner/plants"],
-      ["Plans", "/crop-planner"],
-      ["Varieties", "/crop-planner/varieties"]
+      ["Draft Plans", "/crop-planner"]
     ]);
-    expect(links.map((l) => l.classList.contains("active"))).toEqual([false, true, false]);
+    expect(links.map((l) => l.classList.contains("active"))).toEqual([false, true]);
   });
 
   it("opened directly on /crop-planner/plants: expanded, only Plants highlighted", () => {
@@ -66,18 +66,16 @@ describe("Sidebar Crop Planner menu", () => {
     const button = trigger("Crop Planner");
     expect(button).toHaveAttribute("aria-expanded", "true");
     const links = within(button.parentElement!).getAllByRole("link");
-    expect(links.map((l) => l.classList.contains("active"))).toEqual([true, false, false]);
+    expect(links.map((l) => l.classList.contains("active"))).toEqual([true, false]);
   });
 
-  it("opened directly on /crop-planner/varieties: expanded, only Varieties highlighted", () => {
-    renderAt("/crop-planner/varieties");
-    const button = trigger("Crop Planner");
-    expect(button).toHaveAttribute("aria-expanded", "true");
-    expect(button).toHaveClass("active");
-    const links = within(button.parentElement!).getAllByRole("link");
-    expect(links.map((l) => l.classList.contains("active"))).toEqual([false, false, true]);
-    // Setup is not the active section and no longer lists Varieties Setup.
-    expect(trigger("Setup")).not.toHaveClass("active");
+  it("opened directly on /setup/varieties: Setup expanded with Varieties highlighted, Crop Planner collapsed", () => {
+    renderAt("/setup/varieties");
+    const setup = trigger("Setup");
+    expect(setup).toHaveAttribute("aria-expanded", "true");
+    expect(setup).toHaveClass("active");
+    expect(within(setup.parentElement!).getByRole("link", { name: "Varieties" })).toHaveClass("active");
+    expect(trigger("Crop Planner")).toHaveAttribute("aria-expanded", "false");
   });
 
   it("opened directly on Setup → Map: Setup expanded with Map highlighted, Crop Planner collapsed", () => {
@@ -92,17 +90,19 @@ describe("Sidebar Crop Planner menu", () => {
     renderAt("/yield/analytics");
     const button = trigger("Crop Planner");
     expect(button).toHaveAttribute("aria-expanded", "false");
-    expect(within(nav()).queryByRole("link", { name: "Plans" })).toBeNull();
+    expect(within(nav()).queryByRole("link", { name: "Draft Plans" })).toBeNull();
     await userEvent.setup().click(button);
     expect(button).toHaveAttribute("aria-expanded", "true");
-    expect(within(nav()).getByRole("link", { name: "Varieties" })).toHaveAttribute("href", "/crop-planner/varieties");
+    expect(within(nav()).getByRole("link", { name: "Draft Plans" })).toHaveAttribute("href", "/crop-planner");
+    expect(within(button.parentElement!).queryByRole("link", { name: "Varieties" })).toBeNull();
   });
 
-  it("Setup lists Map after Greenhouse Setup, and no Varieties Setup", () => {
+  it("Setup lists Map after Greenhouse Setup and Varieties after Products Setup", () => {
     renderAt("/setup/greenhouse");
     const setup = trigger("Setup");
     const labels = within(setup.parentElement!).getAllByRole("link").map((l) => l.textContent);
-    expect(labels).toEqual(["Pest Control Setup", "Greenhouse Setup", "Map", "Irrigation Setup", "Products Setup", "Food Safety Setup", "Settings"]);
+    expect(labels).toEqual(["Pest Control Setup", "Greenhouse Setup", "Map", "Irrigation Setup", "Products Setup", "Varieties", "Food Safety Setup", "Settings"]);
+    expect(within(setup.parentElement!).getByRole("link", { name: "Varieties" })).toHaveAttribute("href", "/setup/varieties");
     expect(within(nav()).queryByText("Varieties Setup")).toBeNull();
   });
 
@@ -124,9 +124,9 @@ describe("Crop Planner routes", () => {
   const appLayout = appRouteConfig.find((r) => r.path === "/")!.children!.find((r) => !r.path)!;
   const child = (path: string) => appLayout.children!.find((r) => r.path === path)!;
 
-  it("serves Plants, Plans and Varieties behind greenhouse_setup:view, and Setup → Map behind greenhouse_setup:edit", () => {
+  it("serves Plants, Draft Plans and Setup → Varieties behind greenhouse_setup:view, and Setup → Map behind greenhouse_setup:edit", () => {
     expect((child("setup/map").element as React.ReactElement<{ permission: string }>).props.permission).toBe("greenhouse_setup:edit");
-    for (const path of ["crop-planner/plants", "crop-planner", "crop-planner/varieties"]) {
+    for (const path of ["crop-planner/plants", "crop-planner", "setup/varieties"]) {
       const route = child(path);
       expect(route).toBeDefined();
       expect((route.element as React.ReactElement<{ permission: string }>).props.permission).toBe("greenhouse_setup:view");
@@ -148,18 +148,18 @@ describe("Crop Planner routes", () => {
     await waitFor(() => expect(current).toEqual({ pathname: "/setup/map", search: "?x=1", hash: "#import" }));
   });
 
-  it("redirects the old /setup/varieties URL to /crop-planner/varieties, keeping ?query and #hash", async () => {
+  it("redirects the old /crop-planner/varieties URL to /setup/varieties, keeping ?query and #hash", async () => {
     function Routed() {
       const loc = useLocation();
       current = { pathname: loc.pathname, search: loc.search, hash: loc.hash };
-      return useRoutes([{ path: "/setup/varieties", element: child("setup/varieties").element }, { path: "/crop-planner/varieties", element: <p>new varieties page</p> }]);
+      return useRoutes([{ path: "/crop-planner/varieties", element: child("crop-planner/varieties").element }, { path: "/setup/varieties", element: <p>varieties page</p> }]);
     }
     render(
-      <MemoryRouter initialEntries={["/setup/varieties?crop=cucumber#sizes"]}>
+      <MemoryRouter initialEntries={["/crop-planner/varieties?crop=cucumber#sizes"]}>
         <Routed />
       </MemoryRouter>
     );
-    expect(await screen.findByText("new varieties page")).toBeInTheDocument();
-    await waitFor(() => expect(current).toEqual({ pathname: "/crop-planner/varieties", search: "?crop=cucumber", hash: "#sizes" }));
+    expect(await screen.findByText("varieties page")).toBeInTheDocument();
+    await waitFor(() => expect(current).toEqual({ pathname: "/setup/varieties", search: "?crop=cucumber", hash: "#sizes" }));
   });
 });

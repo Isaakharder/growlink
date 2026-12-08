@@ -10543,6 +10543,14 @@ textarea.cleaning-checklist-response-input {
   text-decoration: underline;
 }
 
+/* Varieties no longer edits area, so "Area not set" is a note, not a link. */
+span.csv-weekly-area-not-set-link {
+  cursor: help;
+}
+span.csv-weekly-area-not-set-link:hover {
+  text-decoration: none;
+}
+
 .csv-weekly-recon-details {
   display: flex;
   flex-direction: column;
@@ -15697,7 +15705,7 @@ label.pest-leftover-unknown input {
   justify-self: start;
 }
 
-/* Crop Planner → Plans: Total Farm Plan */
+/* Crop Planner → Draft Plans: Total Farm Plan */
 .crop-plan-farm {
   margin: 1rem 0;
 }
