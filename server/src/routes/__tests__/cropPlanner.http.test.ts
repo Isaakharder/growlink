@@ -297,8 +297,10 @@ test("layout inputs and oversow are saved per plan and validated", async () => {
   assert.equal(detail.greenhouse.rows.length, 40);
   assert.deepEqual(
     detail.greenhouse.rows.find((r: any) => r.group_id === PHASE_1 && r.row_number === 1),
-    { group_id: PHASE_1, row_number: 1, slab_count: 106, plants_per_slab: 3, stems_per_plant: 2 }
+    { group_id: PHASE_1, row_number: 1, slab_count: 106, plants_per_slab: 3, stems_per_plant: 2, area_m2: null }
   );
+  // This schema has no row sections, so sizes are unavailable: the plan still loads and says so.
+  assert.equal(detail.rowSizesAvailable, false);
   // Deleting the plan removes its rows and inputs, nothing else.
   assert.equal((await call(`/crop-planner/plans/${plan}`, { method: "DELETE" })).status, 204);
   assert.equal((await db.query<{ n: number }>("select count(*)::int as n from crop_plan_row_layouts")).rows[0].n, 0);

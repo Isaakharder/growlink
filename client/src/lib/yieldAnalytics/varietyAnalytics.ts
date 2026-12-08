@@ -577,7 +577,7 @@ export function buildVarietySummary(input: {
 /** Farm-wide pieces/m²: the period's piece counts over unique growing area, as kg/m² is. */
 export function computeFarmPiecesPerM2(pieceEntries: YieldEntry[], areaFootprints: AreaFootprints | null): FarmKgPerM2 {
   return computeFarmKgPerM2(
-    pieceEntries.map((entry) => ({ variety_id: entry.variety_id, total_kg: Number(entry.total_pieces ?? 0) })),
+    pieceEntries.map((entry) => ({ variety_id: entry.variety_id, total_kg: Number(entry.total_pieces ?? 0), year: Number(entry.year), week: Number(entry.week) })),
     areaFootprints
   );
 }

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  farmPlanTotals,
   formatRowRanges,
   layoutIndex,
   orderCsv,
@@ -136,5 +137,57 @@ describe("order CSV", () => {
       "Expert,Phase 2,2,0,Missing inputs: rows 9–10",
       "Expert,All phases,2,0,Incomplete"
     ]);
+  });
+});
+
+describe("farmPlanTotals (Total Farm Plan)", () => {
+  const groups = [{ id: "a", type: "phase", name: "Phase 1" }, { id: "b", type: "phase", name: "Phase 2" }];
+  const rows = [
+    { group_id: "a", row_number: 1, slab_count: 100, plants_per_slab: 3, stems_per_plant: 2, area_m2: 100 },
+    { group_id: "a", row_number: 2, slab_count: 100, plants_per_slab: 3, stems_per_plant: 0, area_m2: 100 },
+    { group_id: "b", row_number: 1, slab_count: 80, plants_per_slab: 4, stems_per_plant: 1, area_m2: 50 },
+    { group_id: "b", row_number: 2, slab_count: 80, plants_per_slab: 4, stems_per_plant: 1, area_m2: 50 }
+  ];
+  const layoutOf = layoutIndex(rows, []);
+  const slabTypes = [{ id: "x", name: "Expert" }, { id: "v", name: "Vital" }];
+
+  it("counts each row once, flags missing stems on heads only, and counts slabs on unplanted rows with a note", () => {
+    const totals = farmPlanTotals({
+      // A row listed twice still counts once.
+      plantings: [
+        { group_id: "a", row_number: 1, variety_id: "cad" },
+        { group_id: "a", row_number: 1, variety_id: "cad" },
+        { group_id: "a", row_number: 2, variety_id: "cad" },
+        { group_id: "b", row_number: 1, variety_id: "sun" }
+      ],
+      slabs: [
+        { group_id: "a", row_number: 1, slab_type_id: "x" },
+        { group_id: "a", row_number: 2, slab_type_id: "x" },
+        { group_id: "b", row_number: 1, slab_type_id: "v" },
+        { group_id: "b", row_number: 2, slab_type_id: "v" }
+      ],
+      rows,
+      groups,
+      slabTypes,
+      layoutOf
+    });
+    expect(totals.plantedRows).toBe(3);
+    expect(totals.phases).toBe(2);
+    expect(totals.area).toEqual({ value: 250, missingRows: [] });
+    expect(totals.plants).toEqual({ value: 920, missingRows: [] });
+    expect(totals.heads).toEqual({ value: 600 + 320, missingRows: [{ group_id: "a", row_number: 2, variety_id: "cad" }].map(({ group_id, row_number }) => ({ group_id, row_number })) });
+    expect(totals.slabs.value).toBe(200 + 160);
+    expect(totals.slabs.byType.map((l) => [l.slab_type_name, l.rows, l.slabs])).toEqual([["Expert", 2, 200], ["Vital", 2, 160]]);
+    expect(totals.slabsWithoutPlanting).toEqual([{ group_id: "b", row_number: 2 }]);
+    expect(totals.plantedWithoutSlabType).toEqual([]);
+    expect(totals.complete).toBe(false);
+  });
+
+  it("an empty plan is not complete, and unavailable sizes count every planted row as missing area", () => {
+    expect(farmPlanTotals({ plantings: [], slabs: [], rows, groups, slabTypes, layoutOf }).complete).toBe(false);
+    const noSizes = farmPlanTotals({ plantings: [{ group_id: "a", row_number: 1, variety_id: "cad" }], slabs: [{ group_id: "a", row_number: 1, slab_type_id: "x" }], rows, groups, slabTypes, layoutOf, areaAvailable: false });
+    expect(noSizes.area).toEqual({ value: 0, missingRows: [{ group_id: "a", row_number: 1 }] });
+    expect(noSizes.areaAvailable).toBe(false);
+    expect(noSizes.complete).toBe(false);
   });
 });

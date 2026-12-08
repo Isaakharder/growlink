@@ -12,6 +12,7 @@ import { supabase } from "../config/supabase";
 import { sendSafeError } from "../utils/safeError";
 import { requireAnyPermission, requirePermission } from "../middleware/requirePermission";
 import { loadOrganizationProducts } from "../utils/organizationProducts";
+import { loadPlantsGreenhouse } from "./plantings";
 
 const cropPlannerRouter = Router();
 
@@ -286,7 +287,7 @@ cropPlannerRouter.get("/crop-planner/plans/:id", canView, async (req, res) => {
       fetchAll((from, to) =>
         supabase.from(table).select(columns).eq("organization_id", organizationId).eq("plan_id", plan.id).order("row_number", { ascending: true }).range(from, to)
       );
-    const [plantings, slabs, layouts, groups, rows, varieties, slabTypes, oversowResult, products] = await Promise.all([
+    const [plantings, slabs, layouts, groups, rows, varieties, slabTypes, oversowResult, products, sized] = await Promise.all([
       byPlan("crop_plan_row_plantings", "group_id, row_number, variety_id"),
       byPlan("crop_plan_row_slabs", "group_id, row_number, slab_type_id"),
       byPlan("crop_plan_row_layouts", "group_id, row_number, slabs_per_trough, troughs_per_row, plants_per_slab"),
@@ -309,9 +310,16 @@ cropPlannerRouter.get("/crop-planner/plans/:id", canView, async (req, res) => {
         supabase.from("crop_plan_slab_types").select("id, name, status").eq("organization_id", organizationId).order("name", { ascending: true }).range(from, to)
       ),
       supabase.from("crop_plan_varieties").select("variety_id, oversow_pct").eq("organization_id", organizationId).eq("plan_id", plan.id),
-      loadOrganizationProducts(organizationId)
+      loadOrganizationProducts(organizationId),
+      // Each row's m² today (Setup → Map's measured size, else Greenhouse Setup's), for the Total Farm Plan.
+      // Best effort: if sizes can't be read the plan still loads, and the card says area is unavailable.
+      loadPlantsGreenhouse(organizationId).catch((sizeError: unknown) => {
+        console.error("Crop plan row sizes error:", sizeError);
+        return null;
+      })
     ]);
     if (oversowResult.error) throw oversowResult.error;
+    const areaByRow = sized ? new Map(sized.rows.map((r) => [`${r.group_id}:${r.row_number}`, r.area_m2])) : null;
     return res.json({
       plan,
       plantings,
@@ -325,9 +333,11 @@ cropPlannerRouter.get("/crop-planner/plans/:id", canView, async (req, res) => {
           row_number: Number(row.row_number),
           slab_count: Number(row.slab_count ?? 0),
           plants_per_slab: Number(row.plants_per_slab ?? 0),
-          stems_per_plant: Number(row.stems_per_plant ?? 1)
+          stems_per_plant: Number(row.stems_per_plant ?? 1),
+          area_m2: areaByRow ? areaByRow.get(`${row.group_id}:${Number(row.row_number)}`) ?? null : null
         }))
       },
+      rowSizesAvailable: Boolean(areaByRow),
       varieties,
       slabTypes,
       products: products.map((p) => ({ code: p.code, name: p.name, status: p.status }))
