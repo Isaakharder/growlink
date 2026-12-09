@@ -17,7 +17,14 @@ export type MapRow = {
  * A landmark post (migration 0166): a point relative to its phase's north-west
  * corner, so it moves with the phase. Drawing only; never a row or walkway.
  */
-export type MapPost = { id?: string; x_ft: number; y_ft: number; label: string | null };
+export type MapPost = {
+  id?: string;
+  x_ft: number;
+  y_ft: number;
+  label: string | null;
+  /** Builder draft only: the Place post line that added it, so the whole line can be undone before saving. Never stored. */
+  line?: string;
+};
 
 export type MapPhase = {
   group_id: string;

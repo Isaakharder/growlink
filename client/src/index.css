@@ -14658,6 +14658,34 @@ details.pack-week-manual > :not(summary) {
   font-weight: 600;
 }
 
+/* Place post line preview: outlined, not yet on the map; first green, last red. */
+.gh-map-post.preview {
+  fill: rgba(37, 99, 235, 0.25);
+  stroke: #1d4ed8;
+  stroke-width: 2;
+  stroke-dasharray: 3 2;
+}
+
+.gh-map-post.preview.first {
+  fill: #15803d;
+  stroke: #ffffff;
+  stroke-dasharray: none;
+}
+
+.gh-map-post.preview.last {
+  fill: #b91c1c;
+  stroke: #ffffff;
+  stroke-dasharray: none;
+}
+
+.gh-map-post-label.preview-first {
+  fill: #15803d;
+}
+
+.gh-map-post-label.preview-last {
+  fill: #b91c1c;
+}
+
 .gh-map-place-layer {
   fill: transparent;
   cursor: crosshair;

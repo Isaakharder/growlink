@@ -16,6 +16,7 @@ import {
   type RowRect,
   type Side
 } from "../lib/greenhouseMap/rowLayout";
+import { DIRECTIONS, planPostLine, type LineDirection } from "../lib/greenhouseMap/postLine";
 import { placePostAt, type GreenhouseMap, type GreenhouseMapResponse, type ImportReport, type MapPhase, type MapRow, type SetupGroup, type SetupRow } from "../lib/greenhouseMap/types";
 
 // Setup → Map: build and edit the organization's own map
@@ -51,6 +52,8 @@ type RowForm = {
   to: string;
   continueAfter: boolean;
 };
+
+type LineForm = { groupId: string; rowA: string; rowB: string; direction: LineDirection; count: string; spacing: string; offset: string };
 
 type ImportState = {
   fileName: string;
@@ -96,6 +99,8 @@ export function GreenhouseMapBuilderPage() {
   const [imp, setImp] = useState<ImportState | null>(null);
   const [placing, setPlacing] = useState(false);
   const [selectedPost, setSelectedPost] = useState<{ groupId: string; index: number } | null>(null);
+  const [line, setLine] = useState<LineForm | null>(null);
+  const [lastLine, setLastLine] = useState<{ groupId: string; tag: string; count: number; rows: string } | null>(null);
 
   async function load() {
     const response = await apiFetch(MAP_URL);
@@ -107,6 +112,8 @@ export function GreenhouseMapBuilderPage() {
     setSelectedRows(new Set());
     setSelectedPost(null);
     setPlacing(false);
+    setLine(null);
+    setLastLine(null);
   }
   useEffect(() => {
     load().catch((e) => setError({ message: e instanceof Error ? e.message : "Failed to load the greenhouse map", problems: [] }));
@@ -123,15 +130,17 @@ export function GreenhouseMapBuilderPage() {
     return () => window.removeEventListener("beforeunload", onBeforeUnload);
   }, [dirty]);
 
-  // Esc (or Done) ends placing posts.
+  // Esc (or Done) ends placing posts; Esc also cancels a post line preview.
   useEffect(() => {
-    if (!placing) return;
+    if (!placing && !line) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setPlacing(false);
+      if (e.key !== "Escape") return;
+      setPlacing(false);
+      setLine(null);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [placing]);
+  }, [placing, line]);
 
   const setup = loaded?.setup ?? { groups: [], rows: [] };
   const groupById = useMemo(() => new Map(setup.groups.map((g) => [g.id, g])), [setup.groups]);
@@ -294,6 +303,63 @@ export function GreenhouseMapBuilderPage() {
     setNotice(`Post removed from ${groupName(groupId)}. Save the map to keep this.`);
   }
 
+  // ── Place post line ─────────────────────────────────────────────────────────
+  // Two rows of one phase selected on the map (or typed), then a line of posts
+  // centred between them; previewed live, added to the draft in one step.
+  const selectedPair = useMemo(() => {
+    const refs = [...selectedRows].map((k) => {
+      const i = k.lastIndexOf(":");
+      return { groupId: k.slice(0, i), row: Number(k.slice(i + 1)) };
+    });
+    if (refs.length !== 2 || refs[0].groupId !== refs[1].groupId) return null;
+    const [a, b] = [refs[0].row, refs[1].row].sort((x, y) => x - y);
+    return { groupId: refs[0].groupId, rowA: String(a), rowB: String(b) };
+  }, [selectedRows]);
+  useEffect(() => {
+    if (selectedPair) setLine((f) => (f ? { ...f, ...selectedPair } : f));
+  }, [selectedPair]);
+  const linePhase = line ? draft?.phases.find((p) => p.group_id === line.groupId) ?? null : null;
+  const lineOrientation = linePhase?.rows.find((r) => r.row_number === Number(line?.rowA))?.orientation ?? null;
+  const lineDirections = lineOrientation ? DIRECTIONS[lineOrientation] : [];
+  const lineDirection = lineDirections.some((d) => d.value === line?.direction) ? line!.direction : lineDirections[0]?.value ?? "west_to_east";
+  const linePlan = useMemo(() => {
+    if (!line || !linePhase || !line.rowA.trim() || !line.rowB.trim() || !line.count.trim() || (Number(line.count) > 1 && !line.spacing.trim())) return null;
+    return planPostLine(linePhase, {
+      rowA: Number(line.rowA), rowB: Number(line.rowB), direction: lineDirection,
+      count: Number(line.count), spacing: Number(line.spacing || 0), offset: Number(line.offset || 0)
+    });
+  }, [line, linePhase, lineDirection]);
+  function openLine() {
+    setPlacing(false);
+    setSelectedPost(null);
+    const fallback = selectedPhase && draft?.phases.some((p) => p.group_id === selectedPhase && p.rows.length) ? selectedPhase : draft?.phases.find((p) => p.rows.length)?.group_id ?? "";
+    setLine({ groupId: fallback, rowA: "", rowB: "", direction: "west_to_east", count: "", spacing: "", offset: "0", ...(selectedPair ?? {}) });
+  }
+  function placeLine() {
+    if (!line || !linePlan?.ok) return;
+    const tag = `line-${Date.now()}`;
+    const rows = `rows ${Math.min(Number(line.rowA), Number(line.rowB))} and ${Math.max(Number(line.rowA), Number(line.rowB))}`;
+    edit((m) => {
+      const p = m.phases.find((x) => x.group_id === line.groupId)!;
+      p.posts = [...(p.posts ?? []), ...linePlan.posts.map((t) => ({ ...t, label: null, line: tag }))];
+    });
+    setLine(null);
+    setSelectedRows(new Set());
+    setLastLine({ groupId: line.groupId, tag, count: linePlan.posts.length, rows });
+    setNotice(null);
+  }
+  function undoLine() {
+    if (!lastLine) return;
+    const { groupId, tag, count, rows } = lastLine;
+    edit((m) => {
+      const p = m.phases.find((x) => x.group_id === groupId);
+      if (p) p.posts = (p.posts ?? []).filter((t) => t.line !== tag);
+    });
+    setSelectedPost(null);
+    setLastLine(null);
+    setNotice(`Post line undone: ${count} post${count === 1 ? "" : "s"} between ${groupName(groupId)} ${rows} taken off the draft.`);
+  }
+
   // ── Phases ──────────────────────────────────────────────────────────────────
   function addPhase(group: SetupGroup) {
     if (!draft) return;
@@ -349,6 +415,8 @@ export function GreenhouseMapBuilderPage() {
     setError(null);
     setSelectedPost(null);
     setPlacing(false);
+    setLine(null);
+    setLastLine(null);
   }
   async function deleteMap() {
     if (!loaded?.map || !window.confirm("Delete the greenhouse map? The Crop Planner goes back to rows by phase. Greenhouse Setup and plans are not changed.")) return;
@@ -507,6 +575,7 @@ export function GreenhouseMapBuilderPage() {
               onRowClick={(g, n, { shiftKey }) => clickRow(g, n, shiftKey)}
               onPhaseClick={(g) => setSelectedPhase(g)}
               onPlace={placing ? placePost : undefined}
+              postPreview={line && linePlan?.ok ? { groupId: line.groupId, posts: linePlan.posts } : null}
               selectedPost={selectedPost}
               onPostSelect={(g, i) => {
                 setSelectedPost({ groupId: g, index: i });
@@ -536,10 +605,21 @@ export function GreenhouseMapBuilderPage() {
                     title={!postsAvailable ? "Posts need database migration 0166." : undefined}
                     onClick={() => {
                       setPlacing((v) => !v);
+                      setLine(null);
                       setSelectedRows(new Set());
                     }}
                   >
                     {placing ? "Done" : "Add post"}
+                  </button>
+                  <button
+                    type="button"
+                    className={line ? "" : "secondary"}
+                    aria-pressed={Boolean(line)}
+                    disabled={!postsAvailable || !draft.phases.some((p) => p.rows.length >= 2)}
+                    title={!postsAvailable ? "Posts need database migration 0166." : "A line of posts centred between two rows"}
+                    onClick={() => (line ? setLine(null) : openLine())}
+                  >
+                    Place post line
                   </button>
                   <label className="gh-map-toggle"><input type="checkbox" checked={movePhases} onChange={(e) => setMovePhases(e.target.checked)} /> Drag phases</label>
                   <label className="gh-map-toggle">Snap
@@ -556,6 +636,59 @@ export function GreenhouseMapBuilderPage() {
               </p>
             ) : null}
             {!postsAvailable ? <p className="form-hint">Posts can be added once database migration 0166 is applied.</p> : null}
+            {lastLine ? (
+              <p className="form-success" role="status" aria-label="Post line placed">
+                {lastLine.count} post{lastLine.count === 1 ? "" : "s"} placed between {groupName(lastLine.groupId)} {lastLine.rows}. Save the map to keep them; each post can still be selected and edited.{" "}
+                <button type="button" className="secondary" onClick={undoLine}>Undo post line</button>
+              </p>
+            ) : null}
+            {line && draft ? (
+              <form
+                className="gh-map-fields gh-map-post-panel"
+                aria-label="Post line"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  placeLine();
+                }}
+              >
+                <strong>Place post line</strong>
+                <p className="form-hint">Select two rows of one phase on the map, or enter their numbers. Posts are centred between them.</p>
+                <label>Phase
+                  <select value={line.groupId} onChange={(e) => setLine({ ...line, groupId: e.target.value })}>
+                    {draft.phases.filter((p) => p.rows.length >= 2).map((p) => <option key={p.group_id} value={p.group_id}>{groupName(p.group_id)}</option>)}
+                  </select>
+                </label>
+                <label>First row<input type="number" min="1" step="1" value={line.rowA} onChange={(e) => setLine({ ...line, rowA: e.target.value })} /></label>
+                <label>Second row<input type="number" min="1" step="1" value={line.rowB} onChange={(e) => setLine({ ...line, rowB: e.target.value })} /></label>
+                <label>Direction
+                  <select value={lineDirection} disabled={!lineDirections.length} onChange={(e) => setLine({ ...line, direction: e.target.value as LineDirection })}>
+                    {lineDirections.length ? lineDirections.map((d) => <option key={d.value} value={d.value}>{d.label}</option>) : <option value="">Choose the rows first</option>}
+                  </select>
+                </label>
+                <label>Number of posts<input type="number" min="1" step="1" value={line.count} onChange={(e) => setLine({ ...line, count: e.target.value })} /></label>
+                <label>Spacing (ft)<input type="number" min="0" step="any" value={line.spacing} onChange={(e) => setLine({ ...line, spacing: e.target.value })} /></label>
+                <label>Start offset (ft)<input type="number" min="0" step="any" value={line.offset} onChange={(e) => setLine({ ...line, offset: e.target.value })} /></label>
+                <p className="form-hint">
+                  The offset is measured from the chosen end of the section where both rows overlap. Directions are compass directions, however the map is turned. Spacing is kept exactly; posts in a line aren't snapped.
+                </p>
+                <div role="status" aria-label="Post line preview" className="gh-map-preview-note">
+                  {!linePlan ? (
+                    <p className="form-hint">Enter two rows, the number of posts{Number(line.count) > 1 || !line.count ? " and the spacing" : ""} to see the line.</p>
+                  ) : linePlan.ok ? (
+                    <>
+                      <p className="form-hint">{lineSummary(linePlan, lineDirection)}</p>
+                      {linePlan.crosses.length ? <p className="crop-plan-flag">The line crosses row{linePlan.crosses.length === 1 ? "" : "s"} {linePlan.crosses.join(", ")}, drawn between the two rows.</p> : null}
+                    </>
+                  ) : (
+                    <p className="crop-plan-flag">{linePlan.error}</p>
+                  )}
+                </div>
+                <div className="form-actions">
+                  <button type="submit" disabled={!linePlan?.ok}>Place posts</button>
+                  <button type="button" className="secondary" onClick={() => setLine(null)}>Cancel</button>
+                </div>
+              </form>
+            ) : null}
             {post && postPhase && !placing ? (
               <div className="gh-map-fields gh-map-post-panel" role="group" aria-label="Selected post">
                 <strong>Post in {groupName(postPhase.group_id)}</strong>
@@ -680,6 +813,17 @@ export function GreenhouseMapBuilderPage() {
       {loaded && !imp ? <RowMeasurementsPanel selectedOnMap={selectedRows} /> : null}
     </section>
   );
+}
+
+function lineSummary(plan: Extract<ReturnType<typeof planPostLine>, { ok: true }>, direction: LineDirection) {
+  const n = plan.posts.length;
+  const f = (v: number) => `${Number(v.toFixed(2))} ft`;
+  const from = { west_to_east: "west", east_to_west: "east", north_to_south: "north", south_to_north: "south" }[direction];
+  const spacing = n > 1 ? Math.abs((plan.orientation === "horizontal" ? plan.posts[1].x_ft - plan.posts[0].x_ft : plan.posts[1].y_ft - plan.posts[0].y_ft)) : 0;
+  const offset = plan.needed - (n - 1) * spacing;
+  return n > 1
+    ? `${n} posts, ${f(spacing)} apart: first (green) ${f(offset)} from the ${from} end, last (red) ${f(plan.needed)} from it. Uses ${f(plan.needed)} of the ${f(plan.available)} where the rows overlap.`
+    : `1 post, ${f(offset)} from the ${from} end of the ${f(plan.available)} where the rows overlap.`;
 }
 
 function csvCell(v: unknown) {
