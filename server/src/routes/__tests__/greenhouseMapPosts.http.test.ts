@@ -174,6 +174,30 @@ test("removing a post or the phase removes its posts; an unchanged save keeps th
   assert.equal((await db.query(`select 1 from greenhouse_map_posts`)).rows.length, 0);
 });
 
+test("a map with more than 2,000 posts saves and reloads every post; over 10,000 is refused", async () => {
+  // A dense structural grid: 1,717 posts in Phase 1 and 527 in Phase 2 (2,244), so the reload also
+  // has to page past the 1,000-row API limit.
+  const grid = (w: number, h: number, dx: number, dy: number) => {
+    const out: Array<{ x_ft: number; y_ft: number; label: null }> = [];
+    for (let x = 0; x <= w; x += dx) for (let y = 0; y <= h; y += dy) out.push({ x_ft: x, y_ft: y, label: null });
+    return out;
+  };
+  const h = grid(100, 32, 1, 2);
+  const v = grid(32, 60, 2, 2);
+  assert.equal(h.length + v.length, 2244);
+  const saved = await call("PUT", { map: mapWith({ h, v }), expected_updated_at: null });
+  assert.equal(saved.status, 200, JSON.stringify(saved.body));
+  const reloaded = await call("GET");
+  const key = (p: any) => `${p.x_ft},${p.y_ft}`;
+  assert.deepEqual(postsOf(reloaded.body.map, HORIZONTAL).map(key).sort(), h.map(key).sort());
+  assert.deepEqual(postsOf(reloaded.body.map, VERTICAL).map(key).sort(), v.map(key).sort());
+
+  const tooMany = await call("PUT", { map: mapWith({ h: grid(100, 32, 0.5, 0.5).slice(0, 10001) }), expected_updated_at: reloaded.body.map.updated_at });
+  assert.equal(tooMany.status, 400);
+  assert.match(JSON.stringify(tooMany.body), /at most 10000 posts/);
+  assert.equal((await db.query<{ n: number }>("select count(*)::int n from greenhouse_map_posts")).rows[0].n, 2244);
+});
+
 test("a post outside its phase, a long label or a bad position is refused and nothing is saved", async () => {
   const first = await call("PUT", { map: mapWith({ h: [{ x_ft: 2, y_ft: 6 }] }), expected_updated_at: null });
   for (const [post, problem] of [

@@ -48,7 +48,9 @@ export type GreenhouseMapInput = {
 
 export const MAX_MAP_PHASES = 200;
 export const MAX_MAP_ROWS = 10000;
-export const MAX_MAP_POSTS = 2000;
+// Posts: a full structural grid (posts every 12 ft along each house line) runs
+// to well over 1,000 per phase on a large site, so allow as many as rows.
+export const MAX_MAP_POSTS = 10000;
 export const MAX_POST_LABEL = 40;
 const EPSILON = 0.001;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
