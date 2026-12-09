@@ -14634,20 +14634,22 @@ details.pack-week-manual > :not(summary) {
 }
 
 /* Posts (0166): small dark squares with a white edge, readable on any row colour. Landmarks only. */
+/* Post markers: stroke widths are set inline in map feet (see postMarkerSize). */
 .gh-map-post {
   fill: #111827;
   stroke: #ffffff;
-  stroke-width: 1.5;
-}
-
-.gh-map-post.movable {
-  cursor: grab;
 }
 
 .gh-map-post.selected {
   fill: #111827;
   stroke: #2563eb;
-  stroke-width: 3;
+}
+
+/* The click target for a post: transparent, larger than the drawn square. */
+.gh-map-post-hit {
+  fill: transparent;
+  stroke: none;
+  cursor: grab;
 }
 
 .gh-map-post-label {
@@ -14662,8 +14664,6 @@ details.pack-week-manual > :not(summary) {
 .gh-map-post.preview {
   fill: rgba(37, 99, 235, 0.25);
   stroke: #1d4ed8;
-  stroke-width: 2;
-  stroke-dasharray: 3 2;
 }
 
 .gh-map-post.preview.first {
