@@ -51,6 +51,8 @@ type Props = {
   selectedPost?: { groupId: string; index: number } | null;
   onPostSelect?: (groupId: string, index: number) => void;
   onPostMove?: (groupId: string, index: number, xFt: number, yFt: number) => void;
+  // Builder only: a line of posts not placed yet (phase-relative), first and last marked.
+  postPreview?: { groupId: string; posts: Array<{ x_ft: number; y_ft: number }> } | null;
 };
 
 /** A post's side on screen: about 9 px however far the map is zoomed out, never under 1.5 ft. */
@@ -96,7 +98,8 @@ export function GreenhouseMapCanvas({
   onPlace,
   selectedPost,
   onPostSelect,
-  onPostMove
+  onPostMove,
+  postPreview
 }: Props) {
   const viewportRef = useRef<HTMLDivElement>(null);
   const gRef = useRef<SVGGElement>(null);
@@ -430,6 +433,47 @@ export function GreenhouseMapCanvas({
                 );
               })
             )}
+            {postPreview
+              ? (() => {
+                  const phase = map.phases.find((p) => p.group_id === postPreview.groupId);
+                  if (!phase) return null;
+                  const side = Math.max(POST_MIN_FT, POST_SCREEN_PX / transform.scale);
+                  const last = postPreview.posts.length - 1;
+                  return (
+                    <g className="gh-map-post-preview" aria-label={`Preview: ${postPreview.posts.length} posts, not placed yet`} role="img">
+                      {postPreview.posts.map((post, i) => {
+                        const c = toView({ x: phase.x_feet_from_west + post.x_ft, y: phase.y_feet_from_north + post.y_ft, width: 0, height: 0 });
+                        const end = i === 0 ? "first" : i === last ? "last" : null;
+                        const big = end ? side * 1.4 : side;
+                        return (
+                          <g key={`preview-${i}`} pointerEvents="none">
+                            <rect
+                              x={c.x - big / 2}
+                              y={c.y - big / 2}
+                              width={big}
+                              height={big}
+                              className={`gh-map-post preview${end ? ` ${end}` : ""}`}
+                              vectorEffect="non-scaling-stroke"
+                              data-preview-post={end ?? String(i + 1)}
+                            />
+                            {end ? (
+                              <text
+                                x={c.x + big * 0.8}
+                                y={c.y - big * 0.8}
+                                fontSize={12 / transform.scale}
+                                strokeWidth={3 / transform.scale}
+                                className={`gh-map-post-label preview-${end}`}
+                              >
+                                {end === "first" ? (last === 0 ? "Post" : "First") : "Last"}
+                              </text>
+                            ) : null}
+                          </g>
+                        );
+                      })}
+                    </g>
+                  );
+                })()
+              : null}
             {onPlace ? (
               <rect
                 x={0}
