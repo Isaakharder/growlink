@@ -55,9 +55,24 @@ type Props = {
   postPreview?: { groupId: string; posts: Array<{ x_ft: number; y_ft: number }> } | null;
 };
 
-/** A post's side on screen: about 9 px however far the map is zoomed out, never under 1.5 ft. */
-const POST_MIN_FT = 1.5;
-const POST_SCREEN_PX = 9;
+/**
+ * Post markers are sized in map feet so they shrink with the rows when zooming
+ * out: a 2 ft square with an outline 15% of its side (both scale with the map,
+ * so a line of posts 12 ft apart never merges into a dark stripe at Fit to
+ * screen). Only a 2 px floor keeps them visible on a whole-greenhouse view.
+ * The click target is a separate transparent square, at least 16 px on screen,
+ * so posts stay easy to pick and drag however small they are drawn.
+ */
+const POST_SIDE_FT = 2;
+const POST_MIN_PX = 2;
+const POST_OUTLINE = 0.15;
+const POST_HIT_PX = 16;
+
+/** Visible side, outline and click-target side of a post, in map feet, at a zoom of `scale` px/ft. */
+export function postMarkerSize(scale: number): { side: number; outline: number; hit: number } {
+  const side = Math.max(POST_SIDE_FT, POST_MIN_PX / scale);
+  return { side, outline: side * POST_OUTLINE, hit: Math.max(side, POST_HIT_PX / scale) };
+}
 
 function readRotation(key: string | undefined): MapRotation {
   if (!key) return 0;
@@ -400,7 +415,7 @@ export function GreenhouseMapCanvas({
             })}
             {map.phases.map((phase) =>
               (phase.posts ?? []).map((post, index) => {
-                const side = Math.max(POST_MIN_FT, POST_SCREEN_PX / transform.scale);
+                const { side, outline, hit } = postMarkerSize(transform.scale);
                 const c = toView({ x: phase.x_feet_from_west + post.x_ft, y: phase.y_feet_from_north + post.y_ft, width: 0, height: 0 });
                 const selected = selectedPost?.groupId === phase.group_id && selectedPost.index === index;
                 const interactive = Boolean(onPostSelect) && !onPlace;
@@ -412,18 +427,27 @@ export function GreenhouseMapCanvas({
                       y={c.y - side / 2}
                       width={side}
                       height={side}
-                      className={`gh-map-post${selected ? " selected" : ""}${interactive ? " movable" : ""}`}
-                      vectorEffect="non-scaling-stroke"
-                      role={interactive ? "button" : undefined}
-                      aria-label={interactive ? name : undefined}
-                      aria-pressed={interactive ? selected : undefined}
-                      data-post={`${phase.group_id}:${index}`}
-                      pointerEvents={interactive ? undefined : "none"}
-                      onPointerDown={interactive ? (e) => onPostPointerDown(e, phase.group_id, index) : undefined}
-                      onClick={interactive ? (e) => e.stopPropagation() : undefined}
+                      className={`gh-map-post${selected ? " selected" : ""}`}
+                      style={{ strokeWidth: selected ? Math.max(outline * 2, 2 / transform.scale) : outline }}
+                      pointerEvents="none"
                     >
                       <title>{name}</title>
                     </rect>
+                    {interactive ? (
+                      <rect
+                        x={c.x - hit / 2}
+                        y={c.y - hit / 2}
+                        width={hit}
+                        height={hit}
+                        className="gh-map-post-hit"
+                        role="button"
+                        aria-label={name}
+                        aria-pressed={selected}
+                        data-post={`${phase.group_id}:${index}`}
+                        onPointerDown={(e) => onPostPointerDown(e, phase.group_id, index)}
+                        onClick={(e) => e.stopPropagation()}
+                      />
+                    ) : null}
                     {post.label && (showLabels || selected) ? (
                       <text x={c.x + side * 0.75} y={c.y} dominantBaseline="middle" fontSize={11 / transform.scale} strokeWidth={3 / transform.scale} className="gh-map-post-label" pointerEvents="none">
                         {post.label}
@@ -437,7 +461,7 @@ export function GreenhouseMapCanvas({
               ? (() => {
                   const phase = map.phases.find((p) => p.group_id === postPreview.groupId);
                   if (!phase) return null;
-                  const side = Math.max(POST_MIN_FT, POST_SCREEN_PX / transform.scale);
+                  const { side, outline } = postMarkerSize(transform.scale);
                   const last = postPreview.posts.length - 1;
                   return (
                     <g className="gh-map-post-preview" aria-label={`Preview: ${postPreview.posts.length} posts, not placed yet`} role="img">
@@ -453,7 +477,7 @@ export function GreenhouseMapCanvas({
                               width={big}
                               height={big}
                               className={`gh-map-post preview${end ? ` ${end}` : ""}`}
-                              vectorEffect="non-scaling-stroke"
+                              style={{ strokeWidth: outline, strokeDasharray: end ? undefined : `${side * 0.25} ${side * 0.15}` }}
                               data-preview-post={end ?? String(i + 1)}
                             />
                             {end ? (
