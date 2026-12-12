@@ -3,10 +3,11 @@ import { Link } from "react-router-dom";
 import { usePermissions } from "../hooks/usePermissions";
 import { MAINTENANCE_ACCESS_PERMISSIONS } from "./maintenance/access";
 import { mobilePath } from "../config/platform";
+import { PLANT_STAGES_VIEW_PERMISSIONS } from "../lib/plantStages";
 
 const IRRIGATION_PERMISSIONS = ["mobile:irrigation", "irrigation:view", "irrigation:edit"];
 
-type TaskTone = "yield" | "quality" | "irrigation" | "pest" | "food-safety" | "calibration" | "maintenance";
+type TaskTone = "yield" | "quality" | "irrigation" | "pest" | "food-safety" | "calibration" | "maintenance" | "plant-stages";
 
 // Line icons on a 24×24 grid; drawn in the card's tone colour.
 const ICONS: Record<TaskTone, ReactNode> = {
@@ -42,7 +43,14 @@ const ICONS: Record<TaskTone, ReactNode> = {
       <circle cx="12" cy="15.5" r="1.2" />
     </>
   ),
-  maintenance: <path d="M14.7 5.3a4 4 0 0 0-5 5.1l-5 5a1.8 1.8 0 0 0 2.6 2.6l5-5a4 4 0 0 0 5.1-5l-2.4 2.4-2.1-.6-.6-2.1 2.4-2.4Z" />
+  maintenance: <path d="M14.7 5.3a4 4 0 0 0-5 5.1l-5 5a1.8 1.8 0 0 0 2.6 2.6l5-5a4 4 0 0 0 5.1-5l-2.4 2.4-2.1-.6-.6-2.1 2.4-2.4Z" />,
+  // A seedling in a pot.
+  "plant-stages": (
+    <>
+      <path d="M7 14.5h10l-1.3 5.2a1 1 0 0 1-1 .8H9.3a1 1 0 0 1-1-.8L7 14.5Z" />
+      <path d="M12 14.5V9.2M12 11c-.2-2.6-1.9-4.2-4.6-4.3.1 2.6 1.9 4.2 4.6 4.3ZM12 9.2c.3-2.6 2-4.1 4.7-4.1-.1 2.6-2 4.1-4.7 4.1Z" />
+    </>
+  )
 };
 
 function TaskCard({ to, tone, label }: { to: string; tone: TaskTone; label: string }) {
@@ -70,6 +78,7 @@ export function MobileHomePage() {
   const { canAny } = usePermissions();
   const canUseIrrigation = canAny(IRRIGATION_PERMISSIONS);
   const canUseMaintenance = canAny(MAINTENANCE_ACCESS_PERMISSIONS);
+  const canUsePlantStages = canAny(PLANT_STAGES_VIEW_PERMISSIONS);
 
   return (
     <nav className="mobile-page mobile-home" aria-label="Tasks">
@@ -82,6 +91,7 @@ export function MobileHomePage() {
         <TaskCard to={mobilePath("/food-safety")} tone="food-safety" label="Food Safety" />
         <TaskCard to={mobilePath("/calibration")} tone="calibration" label="Calibration" />
         {canUseMaintenance ? <TaskCard to={mobilePath("/maintenance")} tone="maintenance" label="Maintenance" /> : null}
+        {canUsePlantStages ? <TaskCard to={mobilePath("/plant-stages")} tone="plant-stages" label="Plant Stages" /> : null}
       </ul>
     </nav>
   );

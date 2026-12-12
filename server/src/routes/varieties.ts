@@ -20,6 +20,9 @@ type VarietyPayload = {
   status: VarietyStatus;
 };
 type LegacyVarietyFields = { area_m2?: number; planting_date?: string | null; pull_out_date?: string | null };
+// Track plant stages (0168): off unless a request turns it on; an edit that
+// leaves it out keeps it as it is. Turning it off keeps every logged batch.
+type TrackingField = { track_stages?: boolean };
 const LEGACY_DEFAULTS = { area_m2: 0, planting_date: null, pull_out_date: null } as const;
 
 const STATUS_VALUES: VarietyStatus[] = ["active", "inactive"];
@@ -69,6 +72,15 @@ function validatePayload(input: unknown): VarietyPayload {
   }
 
   return { name, case_kg, status: statusValue as VarietyStatus };
+}
+
+function trackingField(input: unknown): TrackingField {
+  const body = (input ?? {}) as Record<string, unknown>;
+  if (!("track_stages" in body) || body.track_stages === undefined) return {};
+  if (typeof body.track_stages !== "boolean") {
+    throw new Error("track_stages must be true or false");
+  }
+  return { track_stages: body.track_stages };
 }
 
 /** The legacy fields this request includes (validated); absent keys stay absent. */
@@ -180,10 +192,12 @@ varietiesRouter.post("/varieties", canEdit, async (req, res) => {
   const organizationId = req.organizationId;
   let payload: VarietyPayload;
   let legacy: LegacyVarietyFields;
+  let tracking: TrackingField;
 
   try {
     payload = validatePayload(req.body);
     legacy = legacyFields(req.body);
+    tracking = trackingField(req.body);
   } catch (error) {
     const message = error instanceof Error ? error.message : "Invalid request body";
     return res.status(400).json({ message });
@@ -204,7 +218,7 @@ varietiesRouter.post("/varieties", canEdit, async (req, res) => {
 
   const { data, error } = await supabase
     .from("varieties")
-    .insert({ ...LEGACY_DEFAULTS, ...legacy, ...payload, color, product_code, organization_id: organizationId })
+    .insert({ ...LEGACY_DEFAULTS, ...legacy, ...tracking, ...payload, color, product_code, organization_id: organizationId })
     .select("*")
     .single();
 
@@ -225,10 +239,12 @@ varietiesRouter.put("/varieties/:id", canEdit, async (req, res) => {
   const { id } = req.params;
   let payload: VarietyPayload;
   let legacy: LegacyVarietyFields;
+  let tracking: TrackingField;
 
   try {
     payload = validatePayload(req.body);
     legacy = legacyFields(req.body);
+    tracking = trackingField(req.body);
   } catch (error) {
     const message = error instanceof Error ? error.message : "Invalid request body";
     return res.status(400).json({ message });
@@ -267,7 +283,7 @@ varietiesRouter.put("/varieties/:id", canEdit, async (req, res) => {
 
   const { data, error } = await supabase
     .from("varieties")
-    .update({ ...legacy, ...payload, color, ...productUpdate, updated_at: new Date().toISOString() })
+    .update({ ...legacy, ...tracking, ...payload, color, ...productUpdate, updated_at: new Date().toISOString() })
     .eq("id", id)
     .eq("organization_id", organizationId)
     .select("*")
@@ -293,6 +309,14 @@ varietiesRouter.delete("/varieties/:id", canEdit, async (req, res) => {
     .delete()
     .eq("id", id)
     .eq("organization_id", organizationId);
+
+  // Still referenced (plant stage batches from 0168, plantings, harvests…):
+  // its history stays, so say how to retire it instead.
+  if (error?.code === "23503") {
+    return res.status(409).json({
+      message: "This variety has recorded history (such as plant stage batches or plantings), so it can't be deleted. Set it to Inactive instead."
+    });
+  }
 
   if (error) {
     return sendSafeError(res, 500, "Failed to delete variety.", "Variety delete error:", error);

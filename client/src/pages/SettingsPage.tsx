@@ -68,6 +68,8 @@ const PERMISSION_GROUPS: PermGroup[] = [
       { key: "calibration:delete_records", label: "Calibration — Delete Records" },
       { key: "maintenance:view",      label: "Maintenance — View" },
       { key: "maintenance:edit",      label: "Maintenance — Edit" },
+      { key: "plant_stages:view",     label: "Plant Stages — View" },
+      { key: "plant_stages:edit",     label: "Plant Stages — Log" },
     ],
   },
   {
@@ -81,6 +83,7 @@ const PERMISSION_GROUPS: PermGroup[] = [
       { key: "mobile:food_safety",  label: "Mobile — Food Safety" },
       { key: "mobile:calibration",  label: "Mobile — Calibration" },
       { key: "mobile:maintenance",  label: "Mobile — Maintenance" },
+      { key: "mobile:plant_stages", label: "Mobile — Plant Stages" },
     ],
   },
   {

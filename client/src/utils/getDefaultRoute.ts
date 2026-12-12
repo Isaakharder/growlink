@@ -16,6 +16,8 @@ const DESKTOP_PERMISSIONS = [
   "cases:edit",
   "food_safety:view",
   "food_safety:edit",
+  "plant_stages:view",
+  "plant_stages:edit",
 ];
 
 // Mobile permission keys — any one of these means the user has mobile access.
@@ -34,6 +36,7 @@ const MOBILE_PERMISSIONS = [
   "mobile:pest",
   "mobile:quality",
   "mobile:food_safety",
+  "mobile:plant_stages",
   ...MAINTENANCE_ACCESS_PERMISSIONS,
 ];
 
