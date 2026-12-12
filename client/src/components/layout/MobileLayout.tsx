@@ -9,6 +9,7 @@ import { useOfflineQueue } from "../../hooks/useOfflineQueue";
 import { MAINTENANCE_ACCESS_PERMISSIONS } from "../../pages/maintenance/access";
 import { DESKTOP_HOME, MOBILE_HOME } from "../../config/platform";
 import { isNativeIos } from "../../native/platformIos";
+import { YIELD_LOGGING_PERMISSION } from "../../pages/yieldLogging/access";
 
 const MOBILE_PERMISSIONS = [
   "mobile:access",
@@ -32,6 +33,9 @@ const MOBILE_PERMISSIONS = [
 
 function MobileLayoutInner() {
   const { loading, canAny } = usePermissions();
+  // On the mobile website, a desktop yield editor may enter for Yield
+  // Logging (web only); the native apps' access is unchanged.
+  const accessPermissions = Capacitor.isNativePlatform() ? MOBILE_PERMISSIONS : [...MOBILE_PERMISSIONS, YIELD_LOGGING_PERMISSION];
   const { queuePending, queueFailed, failureReasons, syncStatus, clearFailed } = useOfflineQueue();
   // The iOS/Android apps have no desktop: there the button isn't rendered at
   // all and the bar keeps its single-button layout.
@@ -96,7 +100,7 @@ function MobileLayoutInner() {
         />
         {/* Show nothing while loading (avoids flash of restricted content).
             Deny access unless the user has mobile:access or any mobile feature permission. */}
-        {!loading && !canAny(MOBILE_PERMISSIONS) ? <Unauthorized /> : loading ? null : <Outlet />}
+        {!loading && !canAny(accessPermissions) ? <Unauthorized /> : loading ? null : <Outlet />}
       </main>
 
       {nav}

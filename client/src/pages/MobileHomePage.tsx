@@ -3,10 +3,11 @@ import { Link } from "react-router-dom";
 import { usePermissions } from "../hooks/usePermissions";
 import { MAINTENANCE_ACCESS_PERMISSIONS } from "./maintenance/access";
 import { mobilePath } from "../config/platform";
+import { isMobileWebsite, YIELD_LOGGING_PATH, YIELD_LOGGING_PERMISSION } from "./yieldLogging/access";
 
 const IRRIGATION_PERMISSIONS = ["mobile:irrigation", "irrigation:view", "irrigation:edit"];
 
-type TaskTone = "yield" | "quality" | "irrigation" | "pest" | "food-safety" | "calibration" | "maintenance";
+type TaskTone = "yield" | "yield-log" | "quality" | "irrigation" | "pest" | "food-safety" | "calibration" | "maintenance";
 
 // Line icons on a 24×24 grid; drawn in the card's tone colour.
 const ICONS: Record<TaskTone, ReactNode> = {
@@ -14,6 +15,13 @@ const ICONS: Record<TaskTone, ReactNode> = {
     <>
       <path d="M12 7.5c-3.9 0-6.5 2.6-6.5 6.2 0 3.4 2.9 5.8 6.5 5.8s6.5-2.4 6.5-5.8c0-3.6-2.6-6.2-6.5-6.2Z" />
       <path d="M9.5 7.9 12 9.6l2.5-1.7M12 7.5c0-1.9 1-3.2 2.7-3.6" />
+    </>
+  ),
+  // A scale: a weighed harvest.
+  "yield-log": (
+    <>
+      <path d="M5 19.5h14M12 19.5V9M7.5 9h9" />
+      <path d="m7.5 9-2.5 5.5a2.6 2.6 0 0 0 5 0L7.5 9ZM16.5 9 14 14.5a2.6 2.6 0 0 0 5 0L16.5 9ZM12 9V5.5" />
     </>
   ),
   quality: (
@@ -67,15 +75,18 @@ export function MobileHomePage() {
   // canAny is optimistically true while membership is loading (see
   // usePermissions.ts) so this card doesn't flash-appear/disappear for the
   // common (authorized) case -- it's simply present from first render.
-  const { canAny } = usePermissions();
+  const { can, canAny } = usePermissions();
   const canUseIrrigation = canAny(IRRIGATION_PERMISSIONS);
   const canUseMaintenance = canAny(MAINTENANCE_ACCESS_PERMISSIONS);
+  // Mobile website only (never the native iOS/Android apps), for whoever can enter yield on desktop.
+  const canUseYieldLogging = isMobileWebsite() && can(YIELD_LOGGING_PERMISSION);
 
   return (
     <nav className="mobile-page mobile-home" aria-label="Tasks">
       {/* role="list": Safari drops list semantics from a list-style: none list. */}
       <ul className="mobile-home-tasks" role="list">
         <TaskCard to={mobilePath("/daily-yield")} tone="yield" label="Daily Yield" />
+        {canUseYieldLogging ? <TaskCard to={YIELD_LOGGING_PATH} tone="yield-log" label="Yield Logging" /> : null}
         <TaskCard to={mobilePath("/quality-check")} tone="quality" label="Quality Check" />
         {canUseIrrigation ? <TaskCard to={mobilePath("/irrigation-log")} tone="irrigation" label="Irrigation Log" /> : null}
         <TaskCard to={mobilePath("/pest-log")} tone="pest" label="Pest Log" />

@@ -3,41 +3,17 @@ import { apiFetch } from "../lib/api";
 import { ModalOverlay } from "../components/ModalOverlay";
 import { WeeklyKgByVarietyCard } from "./kgEntries/WeeklyKgByVarietyCard";
 import { roundTo } from "../lib/roundTo";
-import { createWeekOptions, getCurrentWeek, localIsoDate } from "../lib/yieldEntries/weekOptions";
+import { createWeekOptions } from "../lib/yieldEntries/weekOptions";
 import {
-  buildManualKgEntryPayload,
   entersSizes,
-  findExistingWeekEntry,
-  formTotalKg,
-  kgPerM2For,
-  manualKgEntrySaveTarget,
-  sortYieldSizes,
-  totalCasesFor,
   weekEntriesUrl,
-  zeroSizeKgFields,
-  type ManualKgEntryForm,
-  type ManualKgEntryPayload,
   type ManualKgEntryProduct,
   type YieldSizeOption,
-  buildPieceEntryPayload,
   entryUnitOf,
-  newEntryUnit,
-  piecesPerM2For,
-  formTotalPieces,
-  entrySizeFields,
-  formBySize,
-  newHarvestBySize,
-  sizeFieldValues,
-  sizesForCrop,
-  unsizedAmount,
-  type EntryUnit,
-  type PieceEntryPayload,
-  type LbEntryPayload,
-  type WeightUnit,
   enteredUnitOf,
-  formTotalWeight,
   kgToWeight
 } from "../lib/yieldEntries/manualKgEntry";
+import { loadManualEntryOptions, useManualYieldEntry } from "../lib/yieldEntries/useManualYieldEntry";
 
 type VarietyStatus = "active" | "inactive";
 type VarietyColor = "red" | "orange" | "yellow" | "green";
@@ -81,8 +57,6 @@ type YieldEntry = {
   daily_breakdowns: DailyBreakdown[];
 };
 
-/** A harvest's amount in the unit it is typed in, as the form shows it. */
-const formAmount = (kg: number, unit: WeightUnit) => (unit === "lb" ? String(Number(roundTo(kgToWeight(kg, unit), 6))) : String(kg));
 
 /** A piece count (migration 0151): whole pieces, no kg, cases or fruit weight. */
 type PieceEntry = {
@@ -356,10 +330,6 @@ export function KgEntriesTab() {
   // Every crop's sizes, active and retired, each naming its crop: Manual
   // Entry offers the selected variety's crop's active sizes only.
   const [allSizes, setAllSizes] = useState<YieldSizeOption[]>([]);
-  // The sizes of the harvest being edited, so a retired size it carries stays on the form.
-  const [editingEntrySizes, setEditingEntrySizes] = useState<Record<string, number> | null>(null);
-  // An edited harvest that has kg or pieces not allocated to any size shows them in their own field.
-  const [showUnsizedField, setShowUnsizedField] = useState(false);
   // The organization's active products, for how the selected variety's kg is entered.
   const [products, setProducts] = useState<ManualKgEntryProduct[]>([]);
   // Entries scoped to the currently selected form.year/form.week — used for
@@ -378,16 +348,8 @@ export function KgEntriesTab() {
   const [recentEntriesError, setRecentEntriesError] = useState<string | null>(null);
   const [isEntryModalOpen, setIsEntryModalOpen] = useState(false);
   const [loading, setLoading] = useState(true);
-  const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
-  const [pendingAppend, setPendingAppend] = useState<{
-    varietyName: string;
-    week: number;
-    year: number;
-    payload: ManualKgEntryPayload | LbEntryPayload | PieceEntryPayload;
-    unit: EntryUnit;
-  } | null>(null);
   const [isPdfPreviewOpen, setIsPdfPreviewOpen] = useState(false);
   const [pdfPreviewUploading, setPdfPreviewUploading] = useState(false);
   const [pdfPreviewError, setPdfPreviewError] = useState<string | null>(null);
@@ -426,55 +388,41 @@ export function KgEntriesTab() {
   const [sizeSetupResolvedLabels, setSizeSetupResolvedLabels] = useState<Set<string>>(new Set());
   const [sizeSetupExiting, setSizeSetupExiting] = useState(false);
   const pdfFileInputRef = useRef<HTMLInputElement | null>(null);
-  const [editingId, setEditingId] = useState<string | null>(null);
-  // The unit of the entry being edited: an old harvest opens in the unit it was recorded in.
-  const [editingUnit, setEditingUnit] = useState<EntryUnit | null>(null);
-  const [form, setForm] = useState<ManualKgEntryForm>({
-    variety_id: "",
-    year: String(currentYear),
-    week: String(getCurrentWeek(currentYear)),
-    packed_date: localIsoDate(new Date()),
-    average_fruit_weight_g: "",
-    size_kg: {},
-    total_kg: "",
-    total_pieces: ""
+  // The Enter Kg Manually form: shared with the mobile website's Yield
+  // Logging page, so both validate and save a harvest identically.
+  const entry = useManualYieldEntry({
+    varieties,
+    products,
+    sizes: allSizes,
+    onSaved: async ({ payload, message }) => {
+      setSuccessMessage(message);
+      setIsEntryModalOpen(false);
+      await Promise.all([fetchWeekEntries(payload.year, payload.week), refreshRecentEntries()]);
+    }
   });
-
-  const selectedVariety = useMemo(
-    () => varieties.find((variety) => variety.id === form.variety_id),
-    [form.variety_id, varieties]
-  );
+  const {
+    form,
+    setForm,
+    editingId,
+    weightUnit,
+    enterPieces,
+    enterSizes,
+    enterPieceSizes,
+    formSizeFields,
+    showUnsizedField,
+    selectedProduct,
+    totalKg,
+    totalWeight,
+    totalPieces,
+    piecesPerM2,
+    kgPerM2,
+    totalCases,
+    pendingAppend,
+    saving,
+    changeVariety
+  } = entry;
 
   const weekOptions = useMemo(() => createWeekOptions(Number(form.year)), [form.year]);
-
-  const selectedProduct = useMemo(
-    () => products.find((product) => product.code === selectedVariety?.product_code),
-    [products, selectedVariety]
-  );
-
-  // A new harvest is entered in its crop's default unit; an edit keeps the entry's own unit.
-  const formUnit: EntryUnit = editingId && editingUnit ? editingUnit : newEntryUnit(selectedProduct);
-  const enterPieces = formUnit === "pcs";
-  // Weight is typed in kg or pounds; pounds are converted to kg when saved.
-  const weightUnit: WeightUnit = formUnit === "lb" ? "lb" : "kg";
-
-  // The harvest is entered per size (the total is their sum) or as one total:
-  // Bell Peppers always per size; another crop per size once it has sizes,
-  // except an old harvest recorded as a total, which stays a total.
-  const enterBySize = formBySize(form, selectedProduct);
-  const enterSizes = !enterPieces && enterBySize;
-  const enterPieceSizes = enterPieces && enterBySize;
-  // The selected variety's crop's active sizes, plus any other size the
-  // harvest being edited carries (a retired size stays readable).
-  const formSizeFields = useMemo(
-    () => entrySizeFields(allSizes, selectedVariety?.product_code, editingId ? editingEntrySizes : null),
-    [allSizes, selectedVariety, editingId, editingEntrySizes]
-  );
-
-  const totalKg = useMemo(() => formTotalKg(form, selectedProduct, weightUnit), [form, selectedProduct, weightUnit]);
-  const totalWeight = useMemo(() => formTotalWeight(form, selectedProduct), [form, selectedProduct]);
-  const totalPieces = formTotalPieces(form);
-  const piecesPerM2 = totalPieces === null ? null : piecesPerM2For(totalPieces, selectedVariety);
 
   // Imports fill yield size buckets, so they only go to varieties of a product with sizes.
   const sizedVarieties = useMemo(
@@ -485,87 +433,19 @@ export function KgEntriesTab() {
     [products, varieties]
   );
 
-  const kgPerM2 = useMemo(() => kgPerM2For(totalKg, selectedVariety), [selectedVariety, totalKg]);
 
-  const totalCases = useMemo(() => totalCasesFor(totalKg, selectedVariety), [selectedVariety, totalKg]);
-
-  // The size part of a fresh form for a variety: zero for each of its crop's
-  // active sizes, entered per size when the crop has sizes (Bell Peppers
-  // always), else one total. Never carries another crop's sizes.
-  function freshSizeState(
-    varietyId: string,
-    {
-      sizes = allSizes,
-      productList = products,
-      varietyList = varieties
-    }: { sizes?: YieldSizeOption[]; productList?: ManualKgEntryProduct[]; varietyList?: VarietyOption[] } = {}
-  ): Pick<ManualKgEntryForm, "size_kg" | "size_pieces" | "by_size" | "unsized" | "total_kg" | "total_pieces"> {
-    const productCode = varietyList.find((variety) => variety.id === varietyId)?.product_code;
-    const product = productList.find((item) => item.code === productCode);
-    const active = sizesForCrop(sizes, productCode);
-    return {
-      size_kg: zeroSizeKgFields(active),
-      size_pieces: zeroSizeKgFields(active),
-      by_size: newHarvestBySize(product, active),
-      unsized: "",
-      total_kg: "",
-      total_pieces: ""
-    };
-  }
-
-  // A variety of another crop starts from that crop's sizes: values typed
-  // for one crop's sizes are never carried over to another's.
-  function changeVariety(varietyId: string) {
-    const fromCrop = varieties.find((variety) => variety.id === form.variety_id)?.product_code;
-    const toCrop = varieties.find((variety) => variety.id === varietyId)?.product_code;
-    if (fromCrop === toCrop) {
-      setForm((current) => ({ ...current, variety_id: varietyId }));
-      return;
-    }
-    setEditingEntrySizes(null);
-    setShowUnsizedField(false);
-    setForm((current) => ({ ...current, variety_id: varietyId, ...freshSizeState(varietyId) }));
-  }
 
   async function fetchOptionsAndEntries() {
     setLoading(true);
     setError(null);
 
     try {
-      const optionsResponse = await apiFetch(OPTIONS_URL);
-
-      if (!optionsResponse.ok) {
-        throw new Error(`Failed to load entry options (${optionsResponse.status})`);
-      }
-
-      const optionsData = (await optionsResponse.json()) as {
-        varieties: VarietyOption[];
-        yieldSizes: YieldSizeOption[];
-        /** Every crop's sizes (migration 0152); a server before it sends only yieldSizes, all Bell Peppers. */
-        sizes?: YieldSizeOption[];
-        products?: ManualKgEntryProduct[];
-      };
-
-      const sortedSizes = sortYieldSizes(optionsData.yieldSizes);
-      const cropSizes = optionsData.sizes ?? sortedSizes.map((size) => ({ ...size, product_code: "bell_pepper" }));
-      const loadedProducts = optionsData.products ?? [];
-
-      setVarieties(optionsData.varieties);
-      setProducts(loadedProducts);
-      setYieldSizes(sortedSizes);
-      setAllSizes(cropSizes);
-
-      setForm((current) => {
-        const hasCurrentVariety = optionsData.varieties.some(
-          (variety) => variety.id === current.variety_id
-        );
-        const variety_id = hasCurrentVariety ? current.variety_id : (optionsData.varieties[0]?.id ?? "");
-        // Values already typed for the same variety stay; anything else starts from its crop's sizes.
-        if (hasCurrentVariety && Object.keys(current.size_kg).length) {
-          return current;
-        }
-        return { ...current, variety_id, ...freshSizeState(variety_id, { sizes: cropSizes, productList: loadedProducts, varietyList: optionsData.varieties }) };
-      });
+      const options = await loadManualEntryOptions();
+      setVarieties(options.varieties as VarietyOption[]);
+      setProducts(options.products);
+      setYieldSizes(options.yieldSizes);
+      setAllSizes(options.sizes);
+      entry.applyLoadedOptions(options);
     } catch (fetchError) {
       setError(
         fetchError instanceof Error
@@ -591,22 +471,6 @@ export function KgEntriesTab() {
     }
   }
 
-  async function checkExistingWeekEntry(
-    varietyId: string,
-    year: number,
-    week: number,
-    unit: EntryUnit
-  ): Promise<RecentEntry | null> {
-    try {
-      const res = await apiFetch(weekEntriesUrl(year, week, { withPieces: unit === "pcs" }));
-      if (!res.ok) return null;
-      const data = (await res.json()) as RecentEntry[];
-      // Only an entry in the same unit is added to; a kg harvest and a piece count stay apart.
-      return findExistingWeekEntry(data, varietyId, unit);
-    } catch {
-      return null;
-    }
-  }
 
   // Bumped with every Recent Entries refresh (after an entry is created,
   // edited, deleted or imported) so Weekly kg by Variety reloads too.
@@ -988,207 +852,25 @@ export function KgEntriesTab() {
     void fetchWeekEntries(year, week);
   }, [form.year, form.week]);
 
-  async function executeSubmit(submitPayload: ManualKgEntryPayload | LbEntryPayload | PieceEntryPayload) {
-    setSaving(true);
-
-    try {
-      const { method, url } = manualKgEntrySaveTarget(editingId);
-
-      const response = await apiFetch(url, {
-        method,
-        body: JSON.stringify(submitPayload)
-      });
-
-      if (!response.ok) {
-        let message = `${editingId ? "Update" : "Save"} failed`;
-        try {
-          const responseBody = (await response.json()) as { message?: string };
-          if (responseBody.message) {
-            message = responseBody.message;
-          }
-        } catch {
-          // Ignore
-        }
-        throw new Error(message);
-      }
-
-      let appendMessage: string | null = null;
-      try {
-        const responseBody = (await response.json()) as { message?: string };
-        if (responseBody.message) {
-          appendMessage = responseBody.message;
-        }
-      } catch {
-        // Ignore
-      }
-
-      setSuccessMessage(appendMessage);
-      setEditingId(null);
-      setEditingUnit(null);
-      setEditingEntrySizes(null);
-      setShowUnsizedField(false);
-      setForm((current) => ({
-        ...current,
-        average_fruit_weight_g: "",
-        ...freshSizeState(current.variety_id)
-      }));
-      setIsEntryModalOpen(false);
-
-      await Promise.all([
-        fetchWeekEntries(submitPayload.year, submitPayload.week),
-        refreshRecentEntries()
-      ]);
-    } catch (submitError) {
-      setError(
-        submitError instanceof Error
-          ? submitError.message
-          : "Failed to save yield entry"
-      );
-    } finally {
-      setSaving(false);
-    }
-  }
-
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    setError(null);
     setSuccessMessage(null);
-
-    const built = enterPieces
-      ? buildPieceEntryPayload(form, formSizeFields)
-      : buildManualKgEntryPayload(form, formSizeFields, selectedProduct, weightUnit);
-    if (!built.ok) {
-      setError(built.error);
-      return;
-    }
-    const submitPayload = built.payload;
-
-    // For new entries, check if a weekly entry already exists and ask for confirmation.
-    // Fetched fresh (rather than relying on the reactive weekEntries state) so a
-    // just-changed year/week can't race the in-flight weekEntries fetch and miss
-    // an existing entry.
-    if (!editingId) {
-      const existingEntry = await checkExistingWeekEntry(
-        submitPayload.variety_id,
-        submitPayload.year,
-        submitPayload.week,
-        formUnit
-      );
-
-      if (existingEntry) {
-        const varietyName =
-          varieties.find((v) => v.id === submitPayload.variety_id)?.name ?? "this variety";
-        setPendingAppend({ varietyName, week: submitPayload.week, year: submitPayload.year, payload: submitPayload, unit: formUnit });
-        return;
-      }
-    }
-
-    await executeSubmit(submitPayload);
+    await entry.submit();
   }
 
-  // An old harvest opens as it was recorded: per size if it has sizes (Bell
-  // Peppers always), as one total if it was recorded as one. No size
-  // breakdown is invented for a total, and an amount recorded without a size
-  // keeps its own field so the total stays.
-  function beginEdit(entry: RecentEntry) {
-    const productCode =
-      entry.product_code ?? varieties.find((variety) => variety.id === entry.variety_id)?.product_code;
-    const product = products.find((item) => item.code === productCode);
-
-    if (isPieceEntry(entry)) {
-      const sizes = entry.size_pieces ?? {};
-      const bySize = Object.keys(sizes).length > 0;
-      const fields = entrySizeFields(allSizes, productCode ?? undefined, sizes);
-      const unsized = bySize ? unsizedAmount(entry.total_pieces, sizes) : 0;
-      setEditingId(entry.id);
-      setEditingUnit("pcs");
-      setEditingEntrySizes(sizes);
-      setShowUnsizedField(unsized > 0);
-      setIsEntryModalOpen(true);
-      setForm({
-        variety_id: entry.variety_id,
-        year: String(entry.year),
-        week: String(entry.week),
-        packed_date: entry.packed_date ?? localIsoDate(new Date()),
-        average_fruit_weight_g: "",
-        size_kg: {},
-        size_pieces: sizeFieldValues(fields, sizes),
-        by_size: bySize,
-        unsized: unsized > 0 ? String(unsized) : "",
-        total_kg: "",
-        total_pieces: String(entry.total_pieces)
-      });
-      setError(null);
-      return;
-    }
-
-    const sizes = entry.size_kg ?? {};
-    const bySize = entersSizes(product) || Object.keys(sizes).length > 0;
-    const fields = entrySizeFields(allSizes, productCode ?? undefined, sizes);
-    // Bell Pepper totals are always their sizes' sum; only a crop whose sizes are optional keeps unsized kg.
-    const unsized = bySize && !entersSizes(product) ? Number(roundTo(unsizedAmount(entry.total_kg, sizes), 6)) : 0;
-    // A harvest entered in pounds opens in pounds (its stored kg shown as lb).
-    const unit: WeightUnit = enteredUnitOf(entry) === "lb" ? "lb" : "kg";
-    const sizeValues = sizeFieldValues(fields, sizes);
-    if (unit === "lb") {
-      for (const [id, value] of Object.entries(sizeValues)) sizeValues[id] = formAmount(Number(value), unit);
-    }
-
-    setEditingId(entry.id);
-    setEditingUnit(unit);
-    setEditingEntrySizes(sizes);
-    setShowUnsizedField(unsized > 0);
+  function beginEdit(recorded: RecentEntry) {
+    entry.beginEdit(recorded);
     setIsEntryModalOpen(true);
-    setForm({
-      variety_id: entry.variety_id,
-      year: String(entry.year),
-      week: String(entry.week),
-      packed_date: entry.packed_date ?? localIsoDate(new Date()),
-      average_fruit_weight_g:
-        entry.average_fruit_weight_g === null ? "" : String(entry.average_fruit_weight_g),
-      size_kg: sizeValues,
-      by_size: bySize,
-      unsized: unsized > 0 ? formAmount(unsized, unit) : "",
-      total_kg: entry.total_kg === null || entry.total_kg === undefined ? "" : formAmount(entry.total_kg, unit),
-      total_pieces: ""
-    });
-    setError(null);
   }
 
   function openEntryModal() {
-    setError(null);
-    setEditingId(null);
-    setEditingUnit(null);
-    setEditingEntrySizes(null);
-    setShowUnsizedField(false);
-    const varietyId = varieties[0]?.id ?? "";
-    setForm({
-      variety_id: varietyId,
-      year: String(currentYear),
-      week: String(getCurrentWeek(currentYear)),
-      packed_date: localIsoDate(new Date()),
-      average_fruit_weight_g: "",
-      ...freshSizeState(varietyId)
-    });
+    entry.startNew();
     setIsEntryModalOpen(true);
   }
 
   function closeEntryModal() {
     setIsEntryModalOpen(false);
-    setEditingId(null);
-    setEditingUnit(null);
-    setEditingEntrySizes(null);
-    setShowUnsizedField(false);
-    setError(null);
-    const varietyId = varieties[0]?.id ?? "";
-    setForm({
-      variety_id: varietyId,
-      year: String(currentYear),
-      week: String(getCurrentWeek(currentYear)),
-      packed_date: localIsoDate(new Date()),
-      average_fruit_weight_g: "",
-      ...freshSizeState(varietyId)
-    });
+    entry.startNew();
   }
 
   async function deleteEntry(id: string) {
@@ -1207,7 +889,7 @@ export function KgEntriesTab() {
       }
 
       if (editingId === id) {
-        setEditingId(null);
+        entry.clearEditing();
       }
 
       await Promise.all([
@@ -2983,7 +2665,7 @@ export function KgEntriesTab() {
 
       {pendingAppend ? (
         <ModalOverlay
-          onClose={() => setPendingAppend(null)}
+          onClose={entry.cancelAppend}
           contentClassName="variety-modal"
           titleId="confirm-append-title"
         >
@@ -2998,11 +2680,7 @@ export function KgEntriesTab() {
             <div className="form-actions">
               <button
                 type="button"
-                onClick={async () => {
-                  const payload = pendingAppend.payload;
-                  setPendingAppend(null);
-                  await executeSubmit(payload);
-                }}
+                onClick={() => void entry.confirmAppend()}
                 disabled={saving}
               >
                 {saving ? "Saving..." : "Add to Existing"}
@@ -3010,7 +2688,7 @@ export function KgEntriesTab() {
               <button
                 type="button"
                 className="secondary"
-                onClick={() => setPendingAppend(null)}
+                onClick={entry.cancelAppend}
                 disabled={saving}
               >
                 Cancel
@@ -3064,7 +2742,7 @@ export function KgEntriesTab() {
         <ModalOverlay onClose={closeEntryModal} contentClassName="variety-modal" titleId="enter-kg-title">
             <h2 id="enter-kg-title">{editingId ? "Edit Yield Entry" : enterPieces ? "Enter Pieces" : weightUnit === "lb" ? "Enter Pounds" : "Enter Kg"}</h2>
 
-            {error ? <p className="form-error">{error}</p> : null}
+            {entry.error ? <p className="form-error">{entry.error}</p> : null}
             {loading ? <p>Loading...</p> : null}
 
             {!loading ? (

@@ -3,6 +3,7 @@ import { createBrowserRouter, Navigate, useLocation, type RouteObject } from "re
 import { AppLayout } from "../components/layout/AppLayout";
 import { MobileLayout } from "../components/layout/MobileLayout";
 import { LazyRoute } from "../components/LazyRoute";
+import { WebOnly, YIELD_LOGGING_PERMISSION } from "../pages/yieldLogging/access";
 import { RequireAuth } from "../components/auth/RequireAuth";
 import { RequirePermission } from "../components/auth/RequirePermission";
 import { DashboardPage } from "../pages/DashboardPage";
@@ -60,6 +61,9 @@ function RedirectKeepingQuery({ to }: { to: string }) {
 // static import every other page uses, is what keeps its ~400KB of code
 // out of the bundle every user downloads on first load. See LazyRoute for
 // the loading/error UI this pairs with.
+const MobileYieldLoggingPage = lazy(() =>
+  import("../pages/MobileYieldLoggingPage").then((m) => ({ default: m.MobileYieldLoggingPage }))
+);
 const MobileMaintenancePage = lazy(() =>
   import("../pages/MobileMaintenancePage").then((m) => ({ default: m.MobileMaintenancePage }))
 );
@@ -93,6 +97,25 @@ const MobileMaintenanceEquipmentDetailPage = lazy(() =>
 // config/platform.ts's mobilePath() helper or a plain template literal —
 // resolves correctly under either one; this array itself never needs to
 // know which build it's running under.
+// Mobile routes for the mobile WEBSITE only, mounted after
+// mobileRouteChildren by the web router below and never by the native
+// router (nativeRoutes.tsx), so the native iOS and Android apps don't have
+// them. Lazy, so their code stays out of the shared mobile bundle.
+export const mobileWebOnlyRouteChildren = [
+  {
+    path: "yield-logging",
+    element: (
+      <WebOnly>
+        <RequirePermission permission={YIELD_LOGGING_PERMISSION}>
+          <LazyRoute>
+            <MobileYieldLoggingPage />
+          </LazyRoute>
+        </RequirePermission>
+      </WebOnly>
+    )
+  }
+];
+
 export const mobileRouteChildren = [
   {
     index: true,
@@ -496,7 +519,7 @@ export const appRouteConfig: RouteObject[] = [
         // MobileLayout provides MembershipProvider and guards mobile:access
         // for every child route. Individual pages add finer-grained guards.
         element: <MobileLayout />,
-        children: mobileRouteChildren
+        children: [...mobileRouteChildren, ...mobileWebOnlyRouteChildren]
       }
     ]
   }

@@ -4,7 +4,8 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-// Mobile Home's task cards: the same seven destinations and permission rules,
+// Mobile Home's task cards: the seven shared destinations and permission rules,
+// plus Yield Logging on the mobile website only (see MobileYieldLogging.access.test.tsx),
 // no page heading or intro text, icons that stay out of the accessible names,
 // and styles scoped to this page. Drives the real permission chain (only
 // supabase is mocked), like MobileHomePage.maintenance.test.tsx.
@@ -28,7 +29,7 @@ vi.mock("../../components/mobile/OfflineBanner", () => ({ OfflineBanner: () => n
 import { MobileLayout } from "../../components/layout/MobileLayout";
 import { MobileHomePage } from "../MobileHomePage";
 
-const ALL_TASKS = [
+const NATIVE_TASKS = [
   ["Daily Yield", "/mobile/daily-yield"],
   ["Quality Check", "/mobile/quality-check"],
   ["Irrigation Log", "/mobile/irrigation-log"],
@@ -37,6 +38,8 @@ const ALL_TASKS = [
   ["Calibration", "/mobile/calibration"],
   ["Maintenance", "/mobile/maintenance"]
 ];
+// The mobile website adds Yield Logging after Daily Yield.
+const ALL_TASKS = [NATIVE_TASKS[0], ["Yield Logging", "/mobile/yield-logging"], ...NATIVE_TASKS.slice(1)];
 
 function renderHome() {
   return render(
@@ -60,19 +63,28 @@ beforeEach(() => Object.assign(platform, { native: false, name: "web" }));
 afterEach(() => vi.clearAllMocks());
 
 describe("Mobile Home task cards", () => {
-  it("lists all seven tasks in order, with their existing destinations, as a named list of links", async () => {
+  it("lists all eight website tasks in order, with their destinations, as a named list of links", async () => {
     member("owner", {});
     renderHome();
     await screen.findByRole("navigation", { name: "Tasks" });
-    await waitFor(() => expect(taskLinks()).toHaveLength(7));
+    await waitFor(() => expect(taskLinks()).toHaveLength(8));
     expect(taskLinks().map((a) => [a.textContent, a.getAttribute("href")])).toEqual(ALL_TASKS);
     // Accessible names are exactly the labels: the icons are hidden from assistive tech.
     for (const [label] of ALL_TASKS) expect(within(tasks()).getByRole("link", { name: label })).toBeInTheDocument();
-    expect(within(tasks()).getAllByRole("listitem")).toHaveLength(7);
+    expect(within(tasks()).getAllByRole("listitem")).toHaveLength(8);
     for (const link of taskLinks()) {
       expect(link).toHaveClass("mobile-home-task");
       for (const svg of link.querySelectorAll("svg")) expect(svg.closest("[aria-hidden='true'], svg[aria-hidden='true']")).not.toBeNull();
     }
+  });
+
+  it.each([["iOS", "ios"], ["Android", "android"]])("the native %s app keeps its seven tasks: no Yield Logging", async (_l, name) => {
+    Object.assign(platform, { native: true, name });
+    member("owner", {});
+    renderHome();
+    await screen.findByRole("navigation", { name: "Tasks" });
+    await waitFor(() => expect(taskLinks()).toHaveLength(7));
+    expect(taskLinks().map((a) => [a.textContent, a.getAttribute("href")])).toEqual(NATIVE_TASKS);
   });
 
   it("no longer shows the Mobile Logging heading or the intro sentence", async () => {

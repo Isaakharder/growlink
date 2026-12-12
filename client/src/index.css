@@ -6121,6 +6121,7 @@ body.native-shell #root {
 }
 
 .mobile-home-task--yield { --task-tint: #e3f2ec; --task-ink: #0f7660; }
+.mobile-home-task--yield-log { --task-tint: #e6f0df; --task-ink: #3d6b1f; }
 .mobile-home-task--quality { --task-tint: #fbf1dc; --task-ink: #8a5d00; }
 .mobile-home-task--irrigation { --task-tint: #e4f0f8; --task-ink: #1f6fa8; }
 .mobile-home-task--pest { --task-tint: #f8e9e3; --task-ink: #a4462b; }
@@ -6274,6 +6275,189 @@ body.keyboard-open .mobile-bottom-nav {
   background: var(--brand-soft);
   color: #0a5e4c;
   font-weight: 700;
+}
+
+/* ── Yield Logging (mobile website): large tap targets, and 16px inputs so
+   iOS Safari doesn't zoom in on focus. Scoped to .mobile-yield-log. */
+.mobile-yield-log-form input,
+.mobile-yield-log-form select,
+.mobile-yield-log-form button,
+.mobile-yield-log-recent button,
+.mobile-yield-log-confirm button {
+  min-height: 48px;
+  font-size: 1rem;
+}
+
+/* Fields fill their cell and never set it: a long option ("Week 50 - Dec 06
+   to Dec 12") or a number input's intrinsic width can't widen the page. */
+.mobile-yield-log-form input,
+.mobile-yield-log-form select {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.mobile-yield-log-form label,
+.mobile-yield-log-sizes,
+.mobile-yield-log-pair {
+  min-width: 0;
+}
+
+.mobile-yield-log-form select {
+  text-overflow: ellipsis;
+}
+
+.mobile-yield-log-form input:focus-visible,
+.mobile-yield-log-form select:focus-visible {
+  outline: 2px solid var(--brand, #0f7660);
+  outline-offset: 1px;
+}
+
+.mobile-yield-log-pair {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.6fr);
+  gap: 0.6rem;
+}
+
+.mobile-yield-log-sizes {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(8.5rem, 100%), 1fr));
+  gap: 0.6rem;
+}
+
+.mobile-yield-log-sizes legend {
+  padding: 0;
+  margin-bottom: 0.45rem;
+  font-size: 0.92rem;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.mobile-yield-log .mobile-yield-log-unit {
+  margin: 0;
+  padding: 0.6rem 0.7rem;
+  border-radius: 12px;
+  background: var(--surface-soft);
+  font-size: 0.9rem;
+}
+
+.mobile-yield-log-totals {
+  margin: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(6.5rem, 1fr));
+  gap: 0.5rem;
+}
+
+.mobile-yield-log-totals div {
+  padding: 0.5rem 0.6rem;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
+
+.mobile-yield-log-totals dt {
+  font-size: 0.8rem;
+  color: var(--text-muted);
+}
+
+.mobile-yield-log-totals dd {
+  margin: 0.15rem 0 0;
+  font-size: 1.05rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.mobile-yield-log-form .mobile-yield-log-save,
+.mobile-yield-log-confirm .mobile-yield-log-save {
+  min-height: 52px;
+  background: #0f7660;
+  border-color: #0f7660;
+  color: #fff;
+  font-weight: 700;
+}
+
+.mobile-yield-log-form .mobile-yield-log-save:disabled {
+  opacity: 0.65;
+}
+
+.mobile-yield-log-form .mobile-yield-log-secondary,
+.mobile-yield-log-confirm .mobile-yield-log-secondary {
+  background: var(--surface);
+  color: var(--text);
+}
+
+.mobile-yield-log .mobile-yield-log-error {
+  margin: 0;
+  padding: 0.65rem 0.75rem;
+  border-radius: 12px;
+  background: #fdecea;
+  color: #9b2c1f;
+}
+
+.mobile-yield-log .mobile-yield-log-saved {
+  padding: 0.65rem 0.75rem;
+  border-radius: 12px;
+  background: #e3f2ec;
+  color: #0a5e4c;
+  font-weight: 600;
+}
+
+.mobile-yield-log-recent {
+  margin: 0.7rem 0 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 0.5rem;
+}
+
+.mobile-yield-log-recent li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.55rem 0.7rem;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface-soft);
+}
+
+.mobile-yield-log-recent li div {
+  display: grid;
+  gap: 0.15rem;
+  min-width: 0;
+}
+
+.mobile-yield-log-recent li span {
+  color: var(--text-muted);
+  font-size: 0.9rem;
+}
+
+.mobile-yield-log-recent button {
+  flex-shrink: 0;
+  min-width: 64px;
+  padding: 0 0.9rem;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-weight: 600;
+}
+
+.mobile-yield-log-confirm-actions {
+  display: grid;
+  gap: 0.6rem;
+  margin-top: 1rem;
+}
+
+.mobile-yield-log-confirm button {
+  width: 100%;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  font: inherit;
 }
 
 .mobile-sample-list {
