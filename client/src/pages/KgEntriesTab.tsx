@@ -31,7 +31,12 @@ import {
   sizesForCrop,
   unsizedAmount,
   type EntryUnit,
-  type PieceEntryPayload
+  type PieceEntryPayload,
+  type LbEntryPayload,
+  type WeightUnit,
+  enteredUnitOf,
+  formTotalWeight,
+  kgToWeight
 } from "../lib/yieldEntries/manualKgEntry";
 
 type VarietyStatus = "active" | "inactive";
@@ -69,10 +74,15 @@ type YieldEntry = {
   average_fruit_weight_g: number | null;
   kg_per_m2: number;
   total_cases: number;
+  /** The unit it was entered in (migration 0167); its amounts are kg either way. Absent from an older server: kg. */
+  entry_unit_code?: "kg" | "lb";
   created_at: string;
   updated_at: string;
   daily_breakdowns: DailyBreakdown[];
 };
+
+/** A harvest's amount in the unit it is typed in, as the form shows it. */
+const formAmount = (kg: number, unit: WeightUnit) => (unit === "lb" ? String(Number(roundTo(kgToWeight(kg, unit), 6))) : String(kg));
 
 /** A piece count (migration 0151): whole pieces, no kg, cases or fruit weight. */
 type PieceEntry = {
@@ -375,7 +385,7 @@ export function KgEntriesTab() {
     varietyName: string;
     week: number;
     year: number;
-    payload: ManualKgEntryPayload | PieceEntryPayload;
+    payload: ManualKgEntryPayload | LbEntryPayload | PieceEntryPayload;
     unit: EntryUnit;
   } | null>(null);
   const [isPdfPreviewOpen, setIsPdfPreviewOpen] = useState(false);
@@ -445,6 +455,8 @@ export function KgEntriesTab() {
   // A new harvest is entered in its crop's default unit; an edit keeps the entry's own unit.
   const formUnit: EntryUnit = editingId && editingUnit ? editingUnit : newEntryUnit(selectedProduct);
   const enterPieces = formUnit === "pcs";
+  // Weight is typed in kg or pounds; pounds are converted to kg when saved.
+  const weightUnit: WeightUnit = formUnit === "lb" ? "lb" : "kg";
 
   // The harvest is entered per size (the total is their sum) or as one total:
   // Bell Peppers always per size; another crop per size once it has sizes,
@@ -459,7 +471,8 @@ export function KgEntriesTab() {
     [allSizes, selectedVariety, editingId, editingEntrySizes]
   );
 
-  const totalKg = useMemo(() => formTotalKg(form, selectedProduct), [form, selectedProduct]);
+  const totalKg = useMemo(() => formTotalKg(form, selectedProduct, weightUnit), [form, selectedProduct, weightUnit]);
+  const totalWeight = useMemo(() => formTotalWeight(form, selectedProduct), [form, selectedProduct]);
   const totalPieces = formTotalPieces(form);
   const piecesPerM2 = totalPieces === null ? null : piecesPerM2For(totalPieces, selectedVariety);
 
@@ -975,7 +988,7 @@ export function KgEntriesTab() {
     void fetchWeekEntries(year, week);
   }, [form.year, form.week]);
 
-  async function executeSubmit(submitPayload: ManualKgEntryPayload | PieceEntryPayload) {
+  async function executeSubmit(submitPayload: ManualKgEntryPayload | LbEntryPayload | PieceEntryPayload) {
     setSaving(true);
 
     try {
@@ -1043,7 +1056,7 @@ export function KgEntriesTab() {
 
     const built = enterPieces
       ? buildPieceEntryPayload(form, formSizeFields)
-      : buildManualKgEntryPayload(form, formSizeFields, selectedProduct);
+      : buildManualKgEntryPayload(form, formSizeFields, selectedProduct, weightUnit);
     if (!built.ok) {
       setError(built.error);
       return;
@@ -1114,9 +1127,15 @@ export function KgEntriesTab() {
     const fields = entrySizeFields(allSizes, productCode ?? undefined, sizes);
     // Bell Pepper totals are always their sizes' sum; only a crop whose sizes are optional keeps unsized kg.
     const unsized = bySize && !entersSizes(product) ? Number(roundTo(unsizedAmount(entry.total_kg, sizes), 6)) : 0;
+    // A harvest entered in pounds opens in pounds (its stored kg shown as lb).
+    const unit: WeightUnit = enteredUnitOf(entry) === "lb" ? "lb" : "kg";
+    const sizeValues = sizeFieldValues(fields, sizes);
+    if (unit === "lb") {
+      for (const [id, value] of Object.entries(sizeValues)) sizeValues[id] = formAmount(Number(value), unit);
+    }
 
     setEditingId(entry.id);
-    setEditingUnit("kg");
+    setEditingUnit(unit);
     setEditingEntrySizes(sizes);
     setShowUnsizedField(unsized > 0);
     setIsEntryModalOpen(true);
@@ -1127,10 +1146,10 @@ export function KgEntriesTab() {
       packed_date: entry.packed_date ?? localIsoDate(new Date()),
       average_fruit_weight_g:
         entry.average_fruit_weight_g === null ? "" : String(entry.average_fruit_weight_g),
-      size_kg: sizeFieldValues(fields, sizes),
+      size_kg: sizeValues,
       by_size: bySize,
-      unsized: unsized > 0 ? String(unsized) : "",
-      total_kg: String(entry.total_kg ?? ""),
+      unsized: unsized > 0 ? formAmount(unsized, unit) : "",
+      total_kg: entry.total_kg === null || entry.total_kg === undefined ? "" : formAmount(entry.total_kg, unit),
       total_pieces: ""
     });
     setError(null);
@@ -2179,7 +2198,15 @@ export function KgEntriesTab() {
                       <td>{entry.year}</td>
                       <td>{entry.week}</td>
                       <td>{entry.packed_date ?? "Not recorded"}</td>
-                      <td>{roundTo(entry.total_kg, 3)}</td>
+                      <td>
+                        {roundTo(entry.total_kg, 3)}
+                        {enteredUnitOf(entry) === "lb" ? (
+                          <span className="yield-entry-entered-unit">
+                            {" "}
+                            (entered as {roundTo(kgToWeight(entry.total_kg, "lb"), 2)} lb)
+                          </span>
+                        ) : null}
+                      </td>
                       {showPieceColumns ? <td></td> : null}
                       <td>{roundTo(entry.kg_per_m2, 3)}</td>
                       {showPieceColumns ? <td></td> : null}
@@ -2966,7 +2993,7 @@ export function KgEntriesTab() {
               <strong>{pendingAppend.varietyName}</strong> Week {pendingAppend.week}, {pendingAppend.year}.{" "}
               {pendingAppend.unit === "pcs"
                 ? "Add these pieces to the existing weekly count?"
-                : "Add these kg to the existing weekly total?"}
+                : `Add these ${pendingAppend.unit === "lb" ? "pounds (saved as kg)" : "kg"} to the existing weekly total?`}
             </p>
             <div className="form-actions">
               <button
@@ -3035,7 +3062,7 @@ export function KgEntriesTab() {
       {/* Hidden (not closed) while "Add to Existing Entry?" is open, so that dialog is on top and the form comes back on Cancel. */}
       {isEntryModalOpen && !pendingAppend ? (
         <ModalOverlay onClose={closeEntryModal} contentClassName="variety-modal" titleId="enter-kg-title">
-            <h2 id="enter-kg-title">{editingId ? "Edit Yield Entry" : enterPieces ? "Enter Pieces" : "Enter Kg"}</h2>
+            <h2 id="enter-kg-title">{editingId ? "Edit Yield Entry" : enterPieces ? "Enter Pieces" : weightUnit === "lb" ? "Enter Pounds" : "Enter Kg"}</h2>
 
             {error ? <p className="form-error">{error}</p> : null}
             {loading ? <p>Loading...</p> : null}
@@ -3108,7 +3135,7 @@ export function KgEntriesTab() {
                     const key = enterPieceSizes ? "size_pieces" : "size_kg";
                     return (
                       <label key={size.id}>
-                        {size.name} ({enterPieceSizes ? "pcs" : "kg"}){size.retired ? " · retired" : ""}
+                        {size.name} ({enterPieceSizes ? "pcs" : weightUnit}){size.retired ? " · retired" : ""}
                         <input
                           type="number"
                           min="0"
@@ -3130,7 +3157,7 @@ export function KgEntriesTab() {
                   })}
                   {showUnsizedField ? (
                     <label>
-                      Not sized ({enterPieceSizes ? "pcs" : "kg"})
+                      Not sized ({enterPieceSizes ? "pcs" : weightUnit})
                       <input
                         type="number"
                         min="0"
@@ -3192,12 +3219,12 @@ export function KgEntriesTab() {
                   </>
                 ) : enterSizes ? (
                   <label>
-                    Total kg
-                    <input type="number" value={roundTo(totalKg, 3)} readOnly />
+                    Total {weightUnit}
+                    <input type="number" value={roundTo(totalWeight, 3)} readOnly />
                   </label>
                 ) : (
                   <label>
-                    Total harvested kg
+                    Total harvested {weightUnit}
                     <input
                       type="number"
                       min="0"
@@ -3210,6 +3237,15 @@ export function KgEntriesTab() {
                     />
                   </label>
                 )}
+
+                {weightUnit === "lb" && !enterPieces ? (
+                  <p className="form-hint">
+                    {editingId
+                      ? "This harvest was entered in pounds, so it is edited in pounds."
+                      : `${selectedProduct?.name ?? "This crop"} is recorded in pounds (Setup → Products).`}{" "}
+                    Saved as {roundTo(totalKg, 3)} kg, so weight reports stay in kg.
+                  </p>
+                ) : null}
 
                 {/* Weight-only fields: a piece count has no fruit weight, kg/m² or cases. */}
                 {!enterPieces ? (

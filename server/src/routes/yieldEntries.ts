@@ -7,7 +7,7 @@ import { FootprintLoadError, loadVarietyFootprints } from "../utils/loadVarietyF
 import { writeSourceColumn } from "../utils/writeSource";
 import { mergeAverageFruitWeightG } from "../utils/averageFruitWeight";
 import { calculateYieldTotals, calculateYieldTotalsFromKg } from "../utils/yieldTotals";
-import { loadOrganizationProducts, productView, unitLabel, type OrganizationProduct } from "../utils/organizationProducts";
+import { lbToKg, loadOrganizationProducts, productView, unitLabel, type OrganizationProduct } from "../utils/organizationProducts";
 import { assertSizeKeysForCrop, IMPORT_SIZE_CROP } from "../utils/cropSizes";
 
 type YieldEntryStatus = "active" | "inactive";
@@ -25,8 +25,12 @@ type YieldEntryPayload = {
 type YieldEntryRequest = Omit<YieldEntryPayload, "size_kg"> & {
   size_kg: Record<string, number> | null;
   total_kg: number | null;
-  /** The unit the harvest is recorded in; absent means kg (every client before pieces). */
-  unit_code: "kg" | "pcs" | null;
+  /**
+   * The unit the harvest is entered in; absent means kg (every client before
+   * pieces). A pound harvest arrives as total_lb / size_lb / unsized_lb and is
+   * converted to the kg fields here, so it is stored in kg like any other.
+   */
+  unit_code: WeightUnit | "pcs" | null;
   /** A whole-number piece count, for unit_code "pcs". */
   total_pieces: number | null;
   /**
@@ -40,6 +44,9 @@ type YieldEntryRequest = Omit<YieldEntryPayload, "size_kg"> & {
   /** Pieces of a sized count not allocated to any size. */
   unsized_pieces: number | null;
 };
+
+/** The units a weight harvest can be entered in; it is always stored in kg. */
+type WeightUnit = "kg" | "lb";
 
 type VarietyForCalc = {
   id: string;
@@ -93,6 +100,24 @@ function parseSizeKg(value: unknown): Record<string, number> {
   return result;
 }
 
+/** sizeId -> pounds, converted to sizeId -> kg. */
+function parseSizeLbAsKg(value: unknown): Record<string, number> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error("size_lb must be an object of sizeId -> lb number");
+  }
+  const result: Record<string, number> = {};
+  for (const [key, raw] of Object.entries(value as Record<string, unknown>)) {
+    const parsed = typeof raw === "number" ? raw : Number(raw);
+    if (!Number.isFinite(parsed) || parsed < 0) {
+      throw new Error("lb values must be 0 or greater");
+    }
+    result[key] = lbToKg(parsed);
+  }
+  return result;
+}
+
+const isSent = (value: unknown) => value !== undefined && value !== null && value !== "";
+
 function parseSizePieces(value: unknown): Record<string, number> {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     throw new Error("size_pieces must be an object of sizeId -> whole number of pieces");
@@ -144,26 +169,49 @@ function validatePayload(input: unknown): YieldEntryRequest {
     throw new Error("week must be between 1 and 53");
   }
 
-  // Parsed here when sent; whether it is required depends on the product.
-  const size_kg = body.size_kg === undefined || body.size_kg === null ? null : parseSizeKg(body.size_kg);
-  let total_kg: number | null = null;
-  if (body.total_kg !== undefined && body.total_kg !== null && body.total_kg !== "") {
-    total_kg = typeof body.total_kg === "number" ? body.total_kg : Number(body.total_kg);
-    if (!Number.isFinite(total_kg) || total_kg < 0) {
-      throw new Error("total_kg must be 0 or greater");
+  let unit_code: WeightUnit | "pcs" | null = null;
+  if (isSent(body.unit_code)) {
+    if (body.unit_code !== "kg" && body.unit_code !== "lb" && body.unit_code !== "pcs") {
+      throw new Error("unit_code must be kg, lb or pcs");
     }
+    unit_code = body.unit_code;
+  }
+
+  // Weight is sent in the unit it was entered in: kg fields, or for pounds
+  // the lb fields, never both. Pounds become kg here, so everything after
+  // this (totals, kg/m², cases, merging into the week) works in kg.
+  const sentKg = isSent(body.size_kg) || isSent(body.total_kg) || isSent(body.unsized_kg);
+  const sentLb = isSent(body.size_lb) || isSent(body.total_lb) || isSent(body.unsized_lb);
+  if (unit_code === "lb" && sentKg) {
+    throw new Error("A harvest entered in pounds is sent as total_lb, size_lb and unsized_lb, not kg");
+  }
+  if (unit_code !== "lb" && sentLb) {
+    throw new Error("total_lb, size_lb and unsized_lb are sent only with unit_code lb");
+  }
+
+  // Parsed here when sent; whether it is required depends on the product.
+  let size_kg: Record<string, number> | null;
+  let total_kg: number | null = null;
+  let unsized_kg: number | null;
+  if (unit_code === "lb") {
+    size_kg = isSent(body.size_lb) ? parseSizeLbAsKg(body.size_lb) : null;
+    const totalLb = parseOptionalAmount(body.total_lb, "total_lb", false);
+    total_kg = totalLb === null ? null : lbToKg(totalLb);
+    const unsizedLb = parseOptionalAmount(body.unsized_lb, "unsized_lb", false);
+    unsized_kg = unsizedLb === null ? null : lbToKg(unsizedLb);
+  } else {
+    size_kg = body.size_kg === undefined || body.size_kg === null ? null : parseSizeKg(body.size_kg);
+    if (body.total_kg !== undefined && body.total_kg !== null && body.total_kg !== "") {
+      total_kg = typeof body.total_kg === "number" ? body.total_kg : Number(body.total_kg);
+      if (!Number.isFinite(total_kg) || total_kg < 0) {
+        throw new Error("total_kg must be 0 or greater");
+      }
+    }
+    unsized_kg = parseOptionalAmount(body.unsized_kg, "unsized_kg", false);
   }
   const average_fruit_weight_g = parseOptionalNonNegativeNumber(
     body.average_fruit_weight_g
   );
-
-  let unit_code: "kg" | "pcs" | null = null;
-  if (body.unit_code !== undefined && body.unit_code !== null && body.unit_code !== "") {
-    if (body.unit_code !== "kg" && body.unit_code !== "pcs") {
-      throw new Error("unit_code must be kg or pcs");
-    }
-    unit_code = body.unit_code;
-  }
   let total_pieces: number | null = null;
   if (body.total_pieces !== undefined && body.total_pieces !== null && body.total_pieces !== "") {
     total_pieces = typeof body.total_pieces === "number" ? body.total_pieces : Number(body.total_pieces);
@@ -180,7 +228,6 @@ function validatePayload(input: unknown): YieldEntryRequest {
       : null;
 
   const size_pieces = body.size_pieces === undefined || body.size_pieces === null ? null : parseSizePieces(body.size_pieces);
-  const unsized_kg = parseOptionalAmount(body.unsized_kg, "unsized_kg", false);
   const unsized_pieces = parseOptionalAmount(body.unsized_pieces, "unsized_pieces", true);
 
   return {
@@ -500,7 +547,24 @@ yieldEntriesRouter.get("/yield-entry-options", canYieldView, async (req, res) =>
 });
 
 const YIELD_ENTRY_SELECT =
-  "id, variety_id, year, week, packed_date, size_kg, total_kg, average_fruit_weight_g, kg_per_m2, total_cases, created_at, updated_at, varieties(name, product_code), yield_entry_daily_breakdown(id, packed_date, size_kg, total_kg, average_fruit_weight_g)";
+  "id, variety_id, year, week, packed_date, size_kg, total_kg, average_fruit_weight_g, kg_per_m2, total_cases, entry_unit_code, created_at, updated_at, varieties(name, product_code), yield_entry_daily_breakdown(id, packed_date, size_kg, total_kg, average_fruit_weight_g)";
+
+// Before migration 0167 yield_entries has no entry_unit_code: every harvest
+// then was entered in kg. A read retries without the column, so this server
+// keeps working if it is deployed before the migration is applied.
+const LEGACY_YIELD_ENTRY_SELECT = YIELD_ENTRY_SELECT.replace(" entry_unit_code,", "");
+
+const isMissingEntryUnitColumn = (error: { code?: string; message?: string } | null | undefined) =>
+  (error?.code === "42703" || error?.code === "PGRST204") && /entry_unit_code/.test(error?.message ?? "");
+
+/** Runs a yield_entries read with the entry unit, or without it on a database before 0167. */
+async function withEntryUnitFallback<T extends { error: { code?: string; message?: string } | null }>(
+  run: (select: string) => PromiseLike<T>,
+  [select, legacySelect]: [string, string] = [YIELD_ENTRY_SELECT, LEGACY_YIELD_ENTRY_SELECT]
+): Promise<T> {
+  const first = await run(select);
+  return isMissingEntryUnitColumn(first.error) ? await run(legacySelect) : first;
+}
 
 type RawYieldEntryRow = {
   id: string;
@@ -513,6 +577,8 @@ type RawYieldEntryRow = {
   average_fruit_weight_g: number | null;
   kg_per_m2: number;
   total_cases: number;
+  /** The unit the harvest was entered in (migration 0167); its amounts are kg either way. */
+  entry_unit_code?: string | null;
   created_at: string;
   updated_at: string;
   varieties: { name?: string; product_code?: string } | Array<{ name?: string; product_code?: string }> | null;
@@ -544,7 +610,10 @@ function mapYieldEntryRow(entry: RawYieldEntryRow) {
 
   return {
     ...rest,
+    // Stored in kg (unit_code); entry_unit_code says whether it was entered
+    // in kg or in pounds, so it can be shown and edited in pounds again.
     unit_code: "kg" as const,
+    entry_unit_code: rest.entry_unit_code === "lb" ? ("lb" as const) : ("kg" as const),
     variety_name: varietyName,
     product_code: productCode,
     daily_breakdowns
@@ -554,35 +623,37 @@ function mapYieldEntryRow(entry: RawYieldEntryRow) {
 yieldEntriesRouter.get("/yield-entries", canYieldView, async (req, res) => {
   const organizationId = req.organizationId;
 
-  let query = supabase
-    .from("yield_entries")
-    .select(YIELD_ENTRY_SELECT)
-    .eq("organization_id", organizationId);
+  const { data, error } = await withEntryUnitFallback((select) => {
+    let query = supabase
+      .from("yield_entries")
+      .select(select)
+      .eq("organization_id", organizationId);
 
-  // Optional narrowing used by callers that only need one week's worth of
-  // entries (e.g. the KgEntriesTab weekly summary / duplicate-week check).
-  // Omitting both keeps the historical full-history behaviour relied on by
-  // Yield Analytics, the dashboard, and pack history.
-  if (req.query.year !== undefined) {
-    const year = Number(req.query.year);
-    if (Number.isInteger(year)) {
-      query = query.eq("year", year);
+    // Optional narrowing used by callers that only need one week's worth of
+    // entries (e.g. the KgEntriesTab weekly summary / duplicate-week check).
+    // Omitting both keeps the historical full-history behaviour relied on by
+    // Yield Analytics, the dashboard, and pack history.
+    if (req.query.year !== undefined) {
+      const year = Number(req.query.year);
+      if (Number.isInteger(year)) {
+        query = query.eq("year", year);
+      }
     }
-  }
-  if (req.query.week !== undefined) {
-    const week = Number(req.query.week);
-    if (Number.isInteger(week)) {
-      query = query.eq("week", week);
+    if (req.query.week !== undefined) {
+      const week = Number(req.query.week);
+      if (Number.isInteger(week)) {
+        query = query.eq("week", week);
+      }
     }
-  }
 
-  const { data, error } = await query.order("created_at", { ascending: false });
+    return query.order("created_at", { ascending: false });
+  });
 
   if (error) {
     return sendSafeError(res, 500, "Failed to load yield entries.", "Yield entries fetch error:", error);
   }
 
-  const kgRows = (data ?? []).map((entry) => mapYieldEntryRow(entry as RawYieldEntryRow));
+  const kgRows = ((data ?? []) as unknown as RawYieldEntryRow[]).map(mapYieldEntryRow);
   if (!includesPieces(req.query)) {
     return res.json(kgRows);
   }
@@ -691,34 +762,36 @@ export async function fetchRecentYieldEntriesPage(
     return fetchRecentMixedPage(organizationId, limit, cursor);
   }
 
-  let query = supabase
-    .from("yield_entries")
-    .select(YIELD_ENTRY_SELECT)
-    .eq("organization_id", organizationId)
-    .order("year", { ascending: false })
-    .order("week", { ascending: false })
-    .order("packed_date", { ascending: false, nullsFirst: false })
-    .order("id", { ascending: false })
-    // Fetch one extra row so hasMore can be determined without a separate count query.
-    .limit(limit + 1);
+  const { data, error } = await withEntryUnitFallback((select) => {
+    let query = supabase
+      .from("yield_entries")
+      .select(select)
+      .eq("organization_id", organizationId)
+      .order("year", { ascending: false })
+      .order("week", { ascending: false })
+      .order("packed_date", { ascending: false, nullsFirst: false })
+      .order("id", { ascending: false })
+      // Fetch one extra row so hasMore can be determined without a separate count query.
+      .limit(limit + 1);
 
-  if (cursor) {
-    query = query.or(buildRecentCursorFilter(cursor));
-  }
+    if (cursor) {
+      query = query.or(buildRecentCursorFilter(cursor));
+    }
 
-  const { data, error } = await query;
+    return query;
+  });
 
   if (error) {
     throw error;
   }
 
-  const rows = data ?? [];
+  const rows = (data ?? []) as unknown as RawYieldEntryRow[];
   const hasMore = rows.length > limit;
   const page = hasMore ? rows.slice(0, limit) : rows;
   const lastRow = page[page.length - 1];
 
   return {
-    entries: page.map((entry) => mapYieldEntryRow(entry as RawYieldEntryRow)),
+    entries: page.map(mapYieldEntryRow),
     nextCursor:
       hasMore && lastRow
         ? encodeRecentCursor(lastRow.year, lastRow.week, lastRow.packed_date, lastRow.id)
@@ -757,10 +830,12 @@ async function fetchRecentMixedPage(organizationId: string, limit: number, curso
       .order("packed_date", { ascending: false, nullsFirst: false })
       .order("id", { ascending: false });
 
-  let kgQuery = ordered(supabase.from("yield_entries").select(YIELD_ENTRY_SELECT).eq("organization_id", organizationId)).limit(limit + 1);
+  const kgQuery = withEntryUnitFallback((select) => {
+    const query = ordered(supabase.from("yield_entries").select(select).eq("organization_id", organizationId)).limit(limit + 1);
+    return cursor ? query.or(buildRecentCursorFilter(cursor)) : query;
+  });
   let pieceQuery = ordered(supabase.from("yield_piece_entries").select(PIECE_ENTRY_SELECT).eq("organization_id", organizationId)).limit(limit + 1);
   if (cursor) {
-    kgQuery = kgQuery.or(buildRecentCursorFilter(cursor));
     pieceQuery = pieceQuery.or(buildRecentCursorFilter(cursor));
   }
 
@@ -769,7 +844,7 @@ async function fetchRecentMixedPage(organizationId: string, limit: number, curso
   if (pieces.error && !isMissingPieceTable(pieces.error)) throw pieces.error;
 
   const merged = [
-    ...(kg.data ?? []).map((entry) => mapYieldEntryRow(entry as RawYieldEntryRow)),
+    ...((kg.data ?? []) as unknown as RawYieldEntryRow[]).map(mapYieldEntryRow),
     ...(pieces.error ? [] : pieces.data ?? []).map((entry) => mapPieceEntryRow(entry as unknown as RawPieceEntryRow))
   ].sort(compareRecent);
 
@@ -836,6 +911,8 @@ yieldEntriesRouter.post("/yield-entries", canYieldEdit, async (req, res) => {
 
     // A new harvest is recorded in the crop's default unit (Setup -> Products).
     // A request without a unit is kg, as every client before pieces sent.
+    // Pounds are already kg here (validatePayload); the row keeps "lb" as the
+    // unit it was entered in.
     const unit = request.unit_code ?? "kg";
     if (unit !== product.defaultUnitCode) {
       return res.status(400).json({
@@ -940,7 +1017,14 @@ yieldEntriesRouter.post("/yield-entries", canYieldEdit, async (req, res) => {
 
     const { data, error } = await supabase
       .from("yield_entries")
-      .insert({ ...payload, ...totals, organization_id: organizationId, ...writeSourceColumn("manual_create") })
+      .insert({
+        ...payload,
+        ...totals,
+        organization_id: organizationId,
+        // kg rows take the column's default ('kg'), so a kg harvest saves on a database before 0167 too.
+        ...(unit === "lb" ? { entry_unit_code: unit } : {}),
+        ...writeSourceColumn("manual_create")
+      })
       .select("*")
       .single();
 
@@ -985,9 +1069,13 @@ yieldEntriesRouter.put("/yield-entries/:id", canYieldEdit, async (req, res) => {
 
   try {
     // An entry is edited in the unit it was recorded in, whatever the crop's
-    // default unit is now: a kg harvest stays kg, a piece count stays pieces.
+    // default unit is now: a kg harvest stays kg, a pound harvest stays
+    // pounds (stored as kg), a piece count stays pieces.
     const [kgLookup, pieceLookup] = await Promise.all([
-      supabase.from("yield_entries").select("id, variety_id, size_kg").eq("id", id).eq("organization_id", organizationId).maybeSingle(),
+      withEntryUnitFallback(
+        (select) => supabase.from("yield_entries").select(select).eq("id", id).eq("organization_id", organizationId).maybeSingle(),
+        ["id, variety_id, size_kg, entry_unit_code", "id, variety_id, size_kg"]
+      ),
       supabase
         .from("yield_piece_entries")
         .select("id, variety_id, size_pieces")
@@ -1005,7 +1093,13 @@ yieldEntriesRouter.put("/yield-entries/:id", canYieldEdit, async (req, res) => {
       return res.status(404).json({ message: "Yield entry not found." });
     }
 
-    const recordedUnit = kgLookup.data ? "kg" : "pcs";
+    const recordedUnit: WeightUnit | "pcs" = kgLookup.data
+      ? (kgLookup.data as { entry_unit_code?: string | null }).entry_unit_code === "lb"
+        ? "lb"
+        : "kg"
+      : "pcs";
+    // A request without a unit (a client from before pounds) sends kg, which
+    // is how a pound harvest is stored, so it may still edit one in kg.
     if (request.unit_code !== null && request.unit_code !== recordedUnit) {
       return res.status(400).json({ message: `This harvest was recorded in ${unitLabel(recordedUnit)} and is edited in ${unitLabel(recordedUnit)}.` });
     }
@@ -1019,7 +1113,7 @@ yieldEntriesRouter.put("/yield-entries/:id", canYieldEdit, async (req, res) => {
     const keptKeys = await storedSizeKeysForCrop(
       organizationId as string,
       stored.variety_id,
-      (recordedUnit === "kg" ? stored.size_kg : stored.size_pieces) as Record<string, unknown> | null,
+      (recordedUnit === "pcs" ? stored.size_pieces : stored.size_kg) as Record<string, unknown> | null,
       variety
     );
 

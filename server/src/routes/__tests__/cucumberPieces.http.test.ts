@@ -232,7 +232,7 @@ test("Products: Cucumbers can be enabled in kg or pieces; Bell Peppers stays kg 
 
   // An unsupported unit is refused before anything is saved.
   assert.deepEqual(await call("/products/cucumber/enable", { body: { unit_code: "lb" } }), {
-    status: 400, body: { message: "Cucumbers can't be recorded in lb." }
+    status: 400, body: { message: "Cucumbers can't be recorded in Pounds (lb)." }
   });
   assert.equal((await call("/products")).body.products.length, 1);
 
