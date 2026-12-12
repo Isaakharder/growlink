@@ -4288,6 +4288,13 @@ body.native-shell #root {
   margin: 0;
 }
 
+/* Recent Entries: a harvest entered in pounds shows its pounds beside the stored kg. */
+.yield-entry-entered-unit {
+  font-size: 0.82rem;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
 .product-unit-choice select,
 .product-unit-choice button {
   border: 1px solid var(--border);

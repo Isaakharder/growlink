@@ -92,9 +92,21 @@ export async function loadSupportedUnitCodes(productCode: string): Promise<strin
   return ((data ?? []) as Array<{ unit_code: string }>).map((row) => row.unit_code);
 }
 
-/** "Kilograms (kg)", "Pieces (pcs)": how a unit is named to users. */
+/** "Kilograms (kg)", "Pounds (lb)", "Pieces (pcs)": how a unit is named to users. */
 export function unitLabel(code: string): string {
-  return code === "kg" ? "Kilograms (kg)" : code === "pcs" ? "Pieces (pcs)" : code;
+  return code === "kg" ? "Kilograms (kg)" : code === "lb" ? "Pounds (lb)" : code === "pcs" ? "Pieces (pcs)" : code;
+}
+
+/** The international pound, exactly (measurement_units 'lb', migration 0167). */
+export const KG_PER_LB = 0.45359237;
+
+/**
+ * Pounds as the kilograms they are stored as. Rounded to the microgram so a
+ * float product (100 × 0.45359237 = 45.359237000000004) stores as the exact
+ * decimal; that is far below any scale's resolution.
+ */
+export function lbToKg(lb: number): number {
+  return Math.round(lb * KG_PER_LB * 1e9) / 1e9;
 }
 
 // Yield imports (FlowMaster PDF/CSV, CSV templates, the Agent review queue)

@@ -50,8 +50,48 @@ export type ManualKgEntryForm = {
   unsized?: string;
 };
 
-/** The unit a harvest is recorded in: kg, or a whole-number count of pieces. */
-export type EntryUnit = "kg" | "pcs";
+/**
+ * The unit a harvest is entered in: kilograms, pounds, or a whole-number
+ * count of pieces. Pounds are a way of entering weight only: the server
+ * converts them to kg, so a pound harvest is stored, totalled and reported
+ * in kg like any other (migration 0167 remembers it was entered in lb).
+ */
+export type EntryUnit = "kg" | "lb" | "pcs";
+
+/** The units weight is entered in. */
+export type WeightUnit = "kg" | "lb";
+
+/** The international pound, exactly. */
+export const KG_PER_LB = 0.45359237;
+
+/** An amount in the form's weight unit, as kg. */
+export function weightToKg(amount: number, unit: WeightUnit = "kg") {
+  return unit === "lb" ? amount * KG_PER_LB : amount;
+}
+
+/** A stored kg amount in the weight unit it is shown and edited in. */
+export function kgToWeight(kg: number, unit: WeightUnit = "kg") {
+  return unit === "lb" ? kg / KG_PER_LB : kg;
+}
+
+/** Where a harvest of that unit is stored: weight (kg or lb) in kg, counts as pieces. */
+export function storedUnit(unit: EntryUnit): "kg" | "pcs" {
+  return unit === "pcs" ? "pcs" : "kg";
+}
+
+/** A pound harvest, POSTed or PUT to /api/yield-entries with unit_code "lb"; the server stores it in kg. */
+export type LbEntryPayload = {
+  variety_id: string;
+  year: number;
+  week: number;
+  packed_date: string | null;
+  unit_code: "lb";
+  size_lb: Record<string, number>;
+  /** Sent only for a harvest entered as one total; sized totals are summed from sizes. */
+  total_lb?: number;
+  unsized_lb?: number;
+  average_fruit_weight_g: number | null;
+};
 
 /** A piece count, POSTed or PUT to /api/yield-entries with unit_code "pcs". */
 export type PieceEntryPayload = {
@@ -77,7 +117,8 @@ export type ManualKgEntryProduct = {
 
 /** The unit a new harvest of the product is entered in. */
 export function newEntryUnit(product: ManualKgEntryProduct | undefined): EntryUnit {
-  return product?.defaultUnitCode === "pcs" ? "pcs" : "kg";
+  const unit = product?.defaultUnitCode;
+  return unit === "pcs" || unit === "lb" ? unit : "kg";
 }
 
 export type ManualKgEntryPayload = {
@@ -195,11 +236,20 @@ export function unsizedAmount(total: number | null | undefined, entrySizes: Reco
   return Object.keys(entrySizes ?? {}).length > 0 && rest > 1e-9 ? rest : 0;
 }
 
-/** The form's live total: summed sizes (plus any unsized kg), or the total typed in. */
-export function formTotalKg(form: ManualKgEntryForm, product: ManualKgEntryProduct | undefined) {
+/**
+ * The form's live total in the unit it is typed in: summed sizes (plus any
+ * unsized amount), or the total typed in. For pounds the weight fields
+ * (size_kg, total_kg, unsized) hold pounds.
+ */
+export function formTotalWeight(form: ManualKgEntryForm, product: ManualKgEntryProduct | undefined) {
   return formBySize(form, product)
     ? sumSizeKg(form.size_kg) + numberOrZero(form.unsized ?? "")
     : numberOrZero(form.total_kg ?? "");
+}
+
+/** The form's live total in kg, whatever unit it is typed in. */
+export function formTotalKg(form: ManualKgEntryForm, product: ManualKgEntryProduct | undefined, unit: WeightUnit = "kg") {
+  return weightToKg(formTotalWeight(form, product), unit);
 }
 
 /** kg/m² for the variety, or null when it has no area. */
@@ -319,6 +369,46 @@ export function buildManualKgEntryPayload(
   form: ManualKgEntryForm,
   yieldSizes: Array<{ id: string }>,
   product?: ManualKgEntryProduct
+): { ok: true; payload: ManualKgEntryPayload } | { ok: false; error: string };
+export function buildManualKgEntryPayload(
+  form: ManualKgEntryForm,
+  yieldSizes: Array<{ id: string }>,
+  product: ManualKgEntryProduct | undefined,
+  unit: WeightUnit
+): { ok: true; payload: ManualKgEntryPayload | LbEntryPayload } | { ok: false; error: string };
+/**
+ * With unit "lb" the form's weight fields hold pounds and are sent as pounds
+ * (size_lb, total_lb, unsized_lb, unit_code "lb"); the server converts them
+ * to kg. Labels in messages follow the unit.
+ */
+export function buildManualKgEntryPayload(
+  form: ManualKgEntryForm,
+  yieldSizes: Array<{ id: string }>,
+  product?: ManualKgEntryProduct,
+  unit: WeightUnit = "kg"
+): { ok: true; payload: ManualKgEntryPayload | LbEntryPayload } | { ok: false; error: string } {
+  const built = buildKgShapedPayload(form, yieldSizes, product, unit === "lb" ? "Lb" : "Kg");
+  if (!built.ok || unit === "kg") {
+    return built;
+  }
+  const { size_kg, total_kg, unsized_kg, ...rest } = built.payload;
+  return {
+    ok: true,
+    payload: {
+      ...rest,
+      unit_code: "lb",
+      size_lb: size_kg,
+      ...(total_kg === undefined ? {} : { total_lb: total_kg }),
+      ...(unsized_kg === undefined ? {} : { unsized_lb: unsized_kg })
+    }
+  };
+}
+
+function buildKgShapedPayload(
+  form: ManualKgEntryForm,
+  yieldSizes: Array<{ id: string }>,
+  product: ManualKgEntryProduct | undefined,
+  unitWord: "Kg" | "Lb"
 ): { ok: true; payload: ManualKgEntryPayload } | { ok: false; error: string } {
   if (!form.variety_id) {
     return { ok: false, error: "Variety is required." };
@@ -332,14 +422,14 @@ export function buildManualKgEntryPayload(
     for (const size of yieldSizes) {
       const kg = numberOrZero(form.size_kg[size.id] ?? "0");
       if (kg < 0) {
-        return { ok: false, error: "Kg values must be 0 or greater." };
+        return { ok: false, error: `${unitWord} values must be 0 or greater.` };
       }
       payloadSizeKg[size.id] = kg;
     }
     // Kept from an old harvest only (a crop whose sizes are optional).
     const unsized = numberOrZero(form.unsized ?? "");
     if (unsized < 0) {
-      return { ok: false, error: "Kg values must be 0 or greater." };
+      return { ok: false, error: `${unitWord} values must be 0 or greater.` };
     }
     if (unsized > 0 && !entersSizes(product)) {
       unsizedKg = unsized;
@@ -348,10 +438,10 @@ export function buildManualKgEntryPayload(
     const raw = (form.total_kg ?? "").trim();
     totalKg = Number(raw);
     if (raw === "" || !Number.isFinite(totalKg)) {
-      return { ok: false, error: "Total kg is required." };
+      return { ok: false, error: `Total ${unitWord.toLowerCase()} is required.` };
     }
     if (totalKg < 0) {
-      return { ok: false, error: "Kg values must be 0 or greater." };
+      return { ok: false, error: `${unitWord} values must be 0 or greater.` };
     }
   }
 
@@ -400,17 +490,22 @@ export function weekEntriesUrl(year: number, week: number, { withPieces = false 
   return `${YIELD_ENTRIES_URL}?year=${year}&week=${week}${withPieces ? "&units=all" : ""}`;
 }
 
-/** An entry's unit: piece counts say "pcs"; anything else is kg. */
-export const entryUnitOf = (entry: { unit_code?: string | null }): EntryUnit => (entry.unit_code === "pcs" ? "pcs" : "kg");
+/** Where an entry is stored: piece counts say "pcs"; anything else is kg (whatever unit it was entered in). */
+export const entryUnitOf = (entry: { unit_code?: string | null }): "kg" | "pcs" => (entry.unit_code === "pcs" ? "pcs" : "kg");
+
+/** The unit a stored entry was entered in, and is shown and edited in: pcs, lb or kg. */
+export const enteredUnitOf = (entry: { unit_code?: string | null; entry_unit_code?: string | null }): EntryUnit =>
+  entry.unit_code === "pcs" ? "pcs" : entry.entry_unit_code === "lb" ? "lb" : "kg";
 
 /**
- * The variety's existing entry in that week's entries, in the same unit, if
- * any: a piece count never merges into a kg harvest, or the other way round.
+ * The variety's existing entry in that week's entries, stored the same way,
+ * if any: a piece count never merges into a weight harvest, or the other way
+ * round. Pounds and kg are both weight, stored in kg, so they share the week's row.
  */
 export function findExistingWeekEntry<T extends { variety_id: string; unit_code?: string | null }>(
   weekEntries: T[],
   varietyId: string,
   unit: EntryUnit = "kg"
 ): T | null {
-  return weekEntries.find((e) => e.variety_id === varietyId && entryUnitOf(e) === unit) ?? null;
+  return weekEntries.find((e) => e.variety_id === varietyId && entryUnitOf(e) === storedUnit(unit)) ?? null;
 }
