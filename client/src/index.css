@@ -2041,6 +2041,28 @@ body.native-shell #root {
   padding: 0.52rem 0.6rem;
 }
 
+/* Track plant stages: a full-width checkbox row with its hint under it. */
+.varieties-form label.varieties-track-stages {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  color: var(--text);
+  font-weight: 600;
+}
+
+.varieties-form label.varieties-track-stages input {
+  width: 1.15rem;
+  height: 1.15rem;
+  margin: 0;
+  padding: 0;
+}
+
+.varieties-track-stages-hint {
+  grid-column: 1 / -1;
+  margin: -0.45rem 0 0;
+}
+
 .yield-entry-form input,
 .yield-entry-form select {
   padding: 0.52rem 0.6rem;
@@ -6127,6 +6149,7 @@ body.native-shell #root {
 .mobile-home-task--food-safety { --task-tint: #e0f2f5; --task-ink: #0e6f86; }
 .mobile-home-task--calibration { --task-tint: #ecebf7; --task-ink: #5b53a6; }
 .mobile-home-task--maintenance { --task-tint: #eceff1; --task-ink: #4b5b63; }
+.mobile-home-task--plant-stages { --task-tint: #e7f2e4; --task-ink: #2f6b2a; }
 
 /* Very large text on a narrow phone (the list is under ~12 characters wide):
    drop the chevron and shrink the icon so labels keep whole words. The card
@@ -16040,4 +16063,407 @@ label.pest-leftover-unknown input {
   margin: 0.75rem 0 0;
   padding-left: 1.2rem;
   color: #9a5b00;
+}
+
+/* ── Plant Stages (desktop Crop Planner → Plant Stages, and mobile) ───────── */
+
+.plant-stages-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.plant-stages-head p {
+  max-width: 62rem;
+}
+
+.plant-stages-tabs {
+  display: flex;
+  gap: 0.4rem;
+  margin: 0.9rem 0 0.6rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.plant-stages-tabs button {
+  border: 0;
+  border-bottom: 3px solid transparent;
+  background: none;
+  color: var(--text-muted);
+  font: inherit;
+  font-weight: 600;
+  padding: 0.55rem 0.8rem;
+  cursor: pointer;
+}
+
+.plant-stages-tabs button[aria-selected="true"] {
+  color: var(--text);
+  border-bottom-color: #0f7660;
+}
+
+.plant-stages-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 0.8rem 1.2rem;
+  margin: 0.6rem 0;
+}
+
+.plant-stages-toolbar h2 {
+  margin: 0 auto 0 0;
+  font-size: 1.1rem;
+}
+
+.plant-stages-filter {
+  display: grid;
+  gap: 0.3rem;
+  font-size: 0.88rem;
+  color: var(--text-muted);
+}
+
+.plant-stages-filter select {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  padding: 0.45rem 0.6rem;
+}
+
+.plant-stages-table-wrap {
+  overflow-x: auto;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+}
+
+.plant-stages-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.9rem;
+}
+
+.plant-stages-table th,
+.plant-stages-table td {
+  padding: 0.55rem 0.7rem;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  white-space: nowrap;
+  vertical-align: middle;
+}
+
+.plant-stages-table thead th {
+  font-size: 0.8rem;
+  color: var(--text-muted);
+  font-weight: 600;
+  white-space: normal;
+}
+
+.plant-stages-table tbody th {
+  font-weight: 600;
+}
+
+.plant-stages-table tbody tr:last-child > * {
+  border-bottom: 0;
+}
+
+.plant-stages-table .plant-stages-num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.plant-stages-muted {
+  color: var(--text-muted);
+  font-weight: 400;
+}
+
+.plant-stages-badge {
+  display: inline-block;
+  margin-left: 0.45rem;
+  padding: 0.05rem 0.45rem;
+  border-radius: 999px;
+  background: #eceff1;
+  color: #4b5b63;
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+
+.plant-stages-crop h3 {
+  margin: 1.2rem 0 0.4rem;
+  font-size: 1.05rem;
+}
+
+.plant-stages-variety h4 {
+  margin: 0.8rem 0 0.4rem;
+  font-size: 0.95rem;
+}
+
+.plant-stages-note {
+  margin: 0.2rem 0 0;
+  color: var(--text-muted);
+  font-size: 0.88rem;
+}
+
+.plant-stages-warning {
+  margin: 0;
+  padding: 0.55rem 0.7rem;
+  border-radius: 10px;
+  background: #fff4e0;
+  color: #7a4a00;
+  font-size: 0.9rem;
+}
+
+.plant-stages-saved {
+  margin: 0.4rem 0;
+  padding: 0.55rem 0.7rem;
+  border-radius: 10px;
+  background: #e6f4ef;
+  color: #0a5e4c;
+  font-weight: 600;
+}
+
+.plant-stages-modal {
+  width: min(34rem, calc(100vw - 2rem));
+}
+
+.plant-stages-subhead {
+  margin: 1.1rem 0 0.2rem;
+  font-size: 0.95rem;
+}
+
+.plant-stages-form {
+  display: grid;
+  gap: 0.45rem;
+  margin-top: 0.6rem;
+  min-width: 0;
+}
+
+.plant-stages-form label {
+  font-size: 0.9rem;
+  color: var(--text-muted);
+  margin-top: 0.25rem;
+}
+
+.plant-stages-form input,
+.plant-stages-form select {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  padding: 0.5rem 0.6rem;
+}
+
+.plant-stages-date-row {
+  display: grid;
+  gap: 0.3rem;
+  min-width: 0;
+}
+
+.plant-stages-date-input {
+  display: flex;
+  gap: 0.45rem;
+  min-width: 0;
+}
+
+.plant-stages-date-input input {
+  flex: 1 1 auto;
+}
+
+.plant-stages-actions,
+.plant-stages-danger-zone {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-top: 0.45rem;
+}
+
+.plant-stages-danger-zone {
+  margin-top: 1.2rem;
+  padding-top: 0.9rem;
+  border-top: 1px solid var(--border);
+}
+
+.plant-stages-primary,
+.plant-stages-secondary {
+  border-radius: 10px;
+  font: inherit;
+  font-weight: 600;
+  padding: 0.5rem 0.9rem;
+  cursor: pointer;
+}
+
+.plant-stages-primary {
+  border: 1px solid #0f7660;
+  background: #0f7660;
+  color: #fff;
+}
+
+.plant-stages-primary:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.plant-stages-secondary {
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+}
+
+.plant-stages-timeline {
+  list-style: none;
+  margin: 0.6rem 0 0;
+  padding: 0;
+  display: grid;
+  gap: 0.25rem;
+}
+
+.plant-stages-timeline li {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.35rem 0.1rem;
+  border-bottom: 1px dashed var(--border);
+  font-size: 0.95rem;
+}
+
+.plant-stages-timeline li:last-child {
+  border-bottom: 0;
+}
+
+.plant-stages-timeline-label {
+  color: var(--text);
+}
+
+.plant-stages-timeline .is-done .plant-stages-timeline-date {
+  font-weight: 600;
+  color: #0a5e4c;
+}
+
+.plant-stages-timeline .is-pending .plant-stages-timeline-date,
+.plant-stages-timeline .is-skipped .plant-stages-timeline-date {
+  color: var(--text-muted);
+}
+
+/* Mobile: large tap targets, full-width controls, no sideways scrolling. */
+.mobile-plant-stages {
+  min-width: 0;
+}
+
+.mobile-plant-stages-start {
+  width: 100%;
+  margin-top: 0.8rem;
+}
+
+.mobile-plant-stages-list {
+  list-style: none;
+  margin: 0.8rem 0 0;
+  padding: 0;
+  display: grid;
+  gap: 0.8rem;
+}
+
+.mobile-plant-stages-card {
+  min-width: 0;
+}
+
+.mobile-plant-stages-card-head h3 {
+  margin: 0;
+  font-size: 1.05rem;
+}
+
+.mobile-plant-stages-card-head p {
+  margin: 0.15rem 0 0;
+  font-size: 0.88rem;
+}
+
+.mobile-plant-stages-card > .plant-stages-primary,
+.mobile-plant-stages-card > .plant-stages-secondary {
+  width: 100%;
+  margin-top: 0.7rem;
+}
+
+.mobile-plant-stages-more {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.5rem;
+  margin-top: 0.5rem;
+}
+
+.mobile-plant-stages-filter {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.4rem;
+  margin-top: 0.8rem;
+}
+
+.mobile-plant-stages-filter button {
+  min-height: 44px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--text-muted);
+  font: inherit;
+  font-weight: 600;
+}
+
+.mobile-plant-stages-filter button[aria-pressed="true"] {
+  border-color: #0f7660;
+  background: #e6f4ef;
+  color: #0a5e4c;
+}
+
+.mobile-plant-stages .plant-stages-primary,
+.mobile-plant-stages .plant-stages-secondary,
+.plant-stages-form--mobile input,
+.plant-stages-form--mobile select {
+  min-height: 48px;
+  font-size: 1rem;
+}
+
+.plant-stages-form--mobile .plant-stages-actions > button {
+  flex: 1 1 8rem;
+  min-height: 52px;
+}
+
+/* Mobile forms: Save full width, Cancel under it. */
+.plant-stages-form--mobile .plant-stages-actions {
+  display: grid;
+  grid-template-columns: 1fr;
+}
+
+/* Stage history: the same column widths for every variety, so batches line up for comparison. */
+.plant-stages-report-table {
+  table-layout: fixed;
+  min-width: 64rem;
+}
+
+.plant-stages-report-table th,
+.plant-stages-report-table td {
+  white-space: normal;
+}
+
+.plant-stages-start {
+  white-space: nowrap;
+  flex: none;
+}
+
+.plant-stages-crop-name {
+  display: block;
+  color: var(--text-muted);
+  font-size: 0.8rem;
+}
+
+.plant-stages-row-actions {
+  flex-wrap: nowrap;
+}
+
+.plant-stages-table .plant-stages-row-actions button {
+  white-space: normal;
+  max-width: 9rem;
+  line-height: 1.2;
 }

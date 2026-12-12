@@ -3,6 +3,7 @@ import { Link, NavLink, useLocation } from "react-router-dom";
 import { supabase } from "../../lib/supabase";
 import { usePermissions } from "../../hooks/usePermissions";
 import { usePlatformAdmin } from "../../hooks/usePlatformAdmin";
+import { PLANT_STAGES_VIEW_PERMISSIONS } from "../../lib/plantStages";
 
 type SidebarProps = {
   mobileOpen: boolean;
@@ -19,7 +20,8 @@ type NavLinkItem = {
 type NavGroupChild = {
   label: string;
   to: string;
-  permission?: string;
+  /** One key, or a list where holding any one of them shows the item. */
+  permission?: string | string[];
 };
 
 type NavGroupItem = {
@@ -77,6 +79,8 @@ const navItems: NavItem[] = [
       // Draft Plans: try layouts and work out seed and slab orders. Drafts don't
       // change Plants (what is actually planted, with its dates and rows).
       { label: "Draft Plans", to: "/crop-planner",        permission: "greenhouse_setup:view" },
+      // Actual propagation dates per batch, for varieties with Track plant stages on.
+      { label: "Plant Stages", to: "/crop-planner/stages", permission: PLANT_STAGES_VIEW_PERMISSIONS },
     ],
   },
   {
@@ -99,7 +103,7 @@ const navItems: NavItem[] = [
 export function Sidebar({ mobileOpen, onCloseMobile }: SidebarProps) {
   const location = useLocation();
   const [isLoggingOut, setIsLoggingOut] = useState(false);
-  const { can } = usePermissions();
+  const { can, canAny } = usePermissions();
   const { isPlatformAdmin } = usePlatformAdmin();
 
   // All groups (used to initialise expandedGroups — runs over full navItems, not
@@ -143,13 +147,14 @@ export function Sidebar({ mobileOpen, onCloseMobile }: SidebarProps) {
       }
       // Group: filter children; hide the whole group if none remain visible.
       const visibleChildren = item.children.filter((child) => {
+        if (Array.isArray(child.permission)) return canAny(child.permission);
         if (child.permission) return can(child.permission);
         return true;
       });
       if (visibleChildren.length === 0) return [];
       return [{ ...item, children: visibleChildren }];
     });
-  }, [can]);
+  }, [can, canAny]);
 
   async function handleLogout() {
     setIsLoggingOut(true);

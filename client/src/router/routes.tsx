@@ -46,6 +46,7 @@ import { MobileFoodSafetyLocationPage } from "../pages/MobileFoodSafetyLocationP
 import { MobilePestCalibrationPage } from "../pages/MobilePestCalibrationPage";
 import { MobilePestCalibrationDeviceCompletePage } from "../pages/MobilePestCalibrationDeviceCompletePage";
 import { MAINTENANCE_ACCESS_PERMISSIONS } from "../pages/maintenance/access";
+import { PLANT_STAGES_VIEW_PERMISSIONS } from "../lib/plantStages";
 import { PrivacyPolicyPage } from "../pages/PrivacyPolicyPage";
 
 /** A moved page: keep any ?query and #hash so old bookmarks still open the same view. */
@@ -76,6 +77,13 @@ const CropPlannerPage = lazy(() =>
 // Crop Planner → Plants: cards of what is planted where.
 const PlantsPage = lazy(() =>
   import("../pages/PlantsPage").then((m) => ({ default: m.PlantsPage }))
+);
+// Crop Planner → Plant Stages, and its mobile screen (web and native apps).
+const PlantStagesPage = lazy(() =>
+  import("../pages/PlantStagesPage").then((m) => ({ default: m.PlantStagesPage }))
+);
+const MobilePlantStagesPage = lazy(() =>
+  import("../pages/MobilePlantStagesPage").then((m) => ({ default: m.MobilePlantStagesPage }))
 );
 const GreenhouseMapBuilderPage = lazy(() =>
   import("../pages/GreenhouseMapBuilderPage").then((m) => ({ default: m.GreenhouseMapBuilderPage }))
@@ -168,6 +176,16 @@ export const mobileRouteChildren = [
       <RequirePermission permission={MAINTENANCE_ACCESS_PERMISSIONS}>
         <LazyRoute>
           <MobileMaintenancePage />
+        </LazyRoute>
+      </RequirePermission>
+    )
+  },
+  {
+    path: "plant-stages",
+    element: (
+      <RequirePermission permission={PLANT_STAGES_VIEW_PERMISSIONS}>
+        <LazyRoute>
+          <MobilePlantStagesPage />
         </LazyRoute>
       </RequirePermission>
     )
@@ -380,6 +398,16 @@ export const appRouteConfig: RouteObject[] = [
               <RequirePermission permission="greenhouse_setup:view">
                 <LazyRoute>
                   <PlantsPage />
+                </LazyRoute>
+              </RequirePermission>
+            )
+          },
+          {
+            path: "crop-planner/stages",
+            element: (
+              <RequirePermission permission={PLANT_STAGES_VIEW_PERMISSIONS}>
+                <LazyRoute>
+                  <PlantStagesPage />
                 </LazyRoute>
               </RequirePermission>
             )

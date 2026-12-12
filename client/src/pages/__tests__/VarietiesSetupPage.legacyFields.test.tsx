@@ -52,7 +52,7 @@ describe("Setup → Varieties without area or dates", () => {
   it("lists name, colour, case weight and status; no Area, Planting date or Pull-out date", async () => {
     await renderPage();
     const table = screen.getByRole("heading", { name: "Existing Varieties" }).parentElement!.querySelector("table")!;
-    expect(Array.from(table.querySelectorAll("thead th")).map((th) => th.textContent)).toEqual(["Name", "Color", "Case kg", "Status", "Actions"]);
+    expect(Array.from(table.querySelectorAll("thead th")).map((th) => th.textContent)).toEqual(["Name", "Color", "Case kg", "Plant stages", "Status", "Actions"]);
     expect(screen.queryByText("1234.5")).toBeNull();
     expect(screen.queryByText("2026-01-10")).toBeNull();
     // Yield sizes are still managed here.

@@ -14,6 +14,8 @@ type Variety = {
   /** Null for a product that doesn't track colour (Cucumbers). */
   color: VarietyColor | null;
   product_code: string;
+  /** Track plant stages (migration 0168); absent from a server before it. */
+  track_stages?: boolean;
   created_at: string;
   updated_at: string;
 };
@@ -35,6 +37,8 @@ type VarietyFormState = {
   status: VarietyStatus;
   color: VarietyColor;
   product_code: string;
+  /** Show this variety in Plant Stages. Off by default; turning it off keeps logged batches. */
+  track_stages: boolean;
 };
 
 type YieldSize = {
@@ -63,7 +67,8 @@ const INITIAL_FORM: VarietyFormState = {
   case_kg: "0",
   status: "active",
   color: "red",
-  product_code: ""
+  product_code: "",
+  track_stages: false
 };
 
 const INITIAL_SIZE_FORM: YieldSizeFormState = {
@@ -79,18 +84,24 @@ function toFormState(variety: Variety): VarietyFormState {
     status: variety.status,
     // A colourless variety moved to Bell Peppers starts from the usual default.
     color: variety.color ?? "red",
-    product_code: variety.product_code
+    product_code: variety.product_code,
+    track_stages: variety.track_stages === true
   };
 }
 
 // A variety of a product without colours (Cucumbers) is saved with none.
-function toPayload(form: VarietyFormState, product: ProductOption | undefined) {
+// track_stages is sent when it is on, or when editing a variety the server
+// already reports it for; otherwise it is left out (the server defaults it
+// to off), so the form still saves against a server from before 0168.
+function toPayload(form: VarietyFormState, product: ProductOption | undefined, editing?: Variety) {
+  const sendTracking = form.track_stages || (editing !== undefined && "track_stages" in editing);
   return {
     name: form.name.trim(),
     case_kg: Number(form.case_kg),
     status: form.status,
     product_code: form.product_code,
-    color: product?.tracksColour === false ? null : form.color
+    color: product?.tracksColour === false ? null : form.color,
+    ...(sendTracking ? { track_stages: form.track_stages } : {})
   };
 }
 
@@ -249,7 +260,7 @@ export function VarietiesSetupPage() {
     event.preventDefault();
     setError(null);
 
-    const payload = toPayload(form, selectedProduct);
+    const payload = toPayload(form, selectedProduct, varieties.find((v) => v.id === editingId));
 
     if (!payload.product_code) {
       setError("Choose a product for this variety.");
@@ -507,6 +518,7 @@ export function VarietiesSetupPage() {
                   <th>Name</th>
                   {showColour ? <th>Color</th> : null}
                   <th>Case kg</th>
+                  <th>Plant stages</th>
                   <th>Status</th>
                   <th>Actions</th>
                 </tr>
@@ -530,6 +542,7 @@ export function VarietiesSetupPage() {
                           </td>
                           ) : null}
                           <td>{variety.case_kg}</td>
+                          <td>{variety.track_stages ? "Tracked" : <span className="form-hint">Off</span>}</td>
                           <td>
                             <span
                               className={
@@ -710,6 +723,23 @@ export function VarietiesSetupPage() {
                   <option value="inactive">Inactive</option>
                 </select>
               </label>
+
+              <label className="varieties-track-stages">
+                <input
+                  type="checkbox"
+                  checked={form.track_stages}
+                  onChange={(event) =>
+                    setForm((current) => ({ ...current, track_stages: event.target.checked }))
+                  }
+                  aria-describedby="variety-track-stages-hint"
+                />
+                Track plant stages
+              </label>
+              <p id="variety-track-stages-hint" className="form-hint varieties-track-stages-hint">
+                {editingId && varieties.find((v) => v.id === editingId)?.track_stages && !form.track_stages
+                  ? "Turning this off stops new stage logging. Dates already logged stay in Plant Stages and its stage history."
+                  : "Log Seeded, First emerged, Transplanted and Placed in greenhouse dates for each batch in Crop Planner → Plant Stages."}
+              </p>
 
               {selectedProduct?.tracksColour === false ? null : (
               <label>

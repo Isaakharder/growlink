@@ -19,7 +19,7 @@ vi.mock("../../../lib/supabase", () => ({
   }
 }));
 vi.mock("../../../hooks/usePermissions", () => ({
-  usePermissions: () => ({ loading: false, isOwnerOrAdmin: false, can: (k: string) => allowed(k), canAny: () => true })
+  usePermissions: () => ({ loading: false, isOwnerOrAdmin: false, can: (k: string) => allowed(k), canAny: (keys: string[]) => keys.some((k) => allowed(k)) })
 }));
 vi.mock("../../../hooks/usePlatformAdmin", () => ({ usePlatformAdmin: () => ({ loading: false, isPlatformAdmin: false }) }));
 
@@ -48,7 +48,7 @@ afterEach(() => {
 });
 
 describe("Sidebar Crop Planner menu", () => {
-  it("opened directly on /crop-planner: expanded, Plants then Draft Plans, only Draft Plans highlighted", () => {
+  it("opened directly on /crop-planner: expanded, Plants, Draft Plans then Plant Stages, only Draft Plans highlighted", () => {
     renderAt("/crop-planner");
     const button = trigger("Crop Planner");
     expect(button).toHaveAttribute("aria-expanded", "true");
@@ -56,9 +56,10 @@ describe("Sidebar Crop Planner menu", () => {
     const links = within(button.parentElement!).getAllByRole("link");
     expect(links.map((l) => [l.textContent, l.getAttribute("href")])).toEqual([
       ["Plants", "/crop-planner/plants"],
-      ["Draft Plans", "/crop-planner"]
+      ["Draft Plans", "/crop-planner"],
+      ["Plant Stages", "/crop-planner/stages"]
     ]);
-    expect(links.map((l) => l.classList.contains("active"))).toEqual([false, true]);
+    expect(links.map((l) => l.classList.contains("active"))).toEqual([false, true, false]);
   });
 
   it("opened directly on /crop-planner/plants: expanded, only Plants highlighted", () => {
@@ -66,7 +67,7 @@ describe("Sidebar Crop Planner menu", () => {
     const button = trigger("Crop Planner");
     expect(button).toHaveAttribute("aria-expanded", "true");
     const links = within(button.parentElement!).getAllByRole("link");
-    expect(links.map((l) => l.classList.contains("active"))).toEqual([true, false]);
+    expect(links.map((l) => l.classList.contains("active"))).toEqual([true, false, false]);
   });
 
   it("opened directly on /setup/varieties: Setup expanded with Varieties highlighted, Crop Planner collapsed", () => {
@@ -112,10 +113,20 @@ describe("Sidebar Crop Planner menu", () => {
     expect(within(trigger("Setup").parentElement!).queryByRole("link", { name: "Map" })).toBeNull();
   });
 
-  it("keeps the existing permission: hidden without greenhouse_setup:view", () => {
-    allowed = (k) => k !== "greenhouse_setup:view";
+  it("keeps the existing permission: hidden without greenhouse_setup:view (and no Plant Stages keys)", () => {
+    allowed = (k) => k !== "greenhouse_setup:view" && !k.includes("plant_stages");
     renderAt("/");
     expect(within(nav()).queryByRole("button", { name: /^Crop Planner/ })).toBeNull();
+  });
+
+  it("Plant Stages alone (plant_stages:view or mobile:plant_stages) shows Crop Planner with only Plant Stages", async () => {
+    for (const key of ["plant_stages:view", "mobile:plant_stages"]) {
+      allowed = (k) => k === key;
+      const { unmount } = renderAt("/");
+      await userEvent.setup().click(trigger("Crop Planner"));
+      expect(within(trigger("Crop Planner").parentElement!).getAllByRole("link").map((l) => l.textContent)).toEqual(["Plant Stages"]);
+      unmount();
+    }
   });
 });
 

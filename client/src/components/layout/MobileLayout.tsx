@@ -7,6 +7,7 @@ import { OfflineBanner } from "../mobile/OfflineBanner";
 import { SyncStatusBar } from "../mobile/SyncStatusBar";
 import { useOfflineQueue } from "../../hooks/useOfflineQueue";
 import { MAINTENANCE_ACCESS_PERMISSIONS } from "../../pages/maintenance/access";
+import { PLANT_STAGES_VIEW_PERMISSIONS } from "../../lib/plantStages";
 import { DESKTOP_HOME, MOBILE_HOME } from "../../config/platform";
 import { isNativeIos } from "../../native/platformIos";
 
@@ -27,7 +28,10 @@ const MOBILE_PERMISSIONS = [
   // grant mobile entry — sourced from the same constant the Maintenance
   // route guards and Mobile Home card use, so this list can't silently
   // drift out of sync with who can actually reach /mobile/maintenance.
-  ...MAINTENANCE_ACCESS_PERMISSIONS
+  ...MAINTENANCE_ACCESS_PERMISSIONS,
+  // Plant Stages: mobile:plant_stages, or the desktop plant_stages keys (like
+  // irrigation above), on the mobile website and in the native apps.
+  ...PLANT_STAGES_VIEW_PERMISSIONS
 ];
 
 function MobileLayoutInner() {

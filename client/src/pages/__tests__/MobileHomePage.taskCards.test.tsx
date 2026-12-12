@@ -4,7 +4,7 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-// Mobile Home's task cards: the same seven destinations and permission rules,
+// Mobile Home's task cards: the same eight destinations and permission rules,
 // no page heading or intro text, icons that stay out of the accessible names,
 // and styles scoped to this page. Drives the real permission chain (only
 // supabase is mocked), like MobileHomePage.maintenance.test.tsx.
@@ -35,7 +35,8 @@ const ALL_TASKS = [
   ["Pest Log", "/mobile/pest-log"],
   ["Food Safety", "/mobile/food-safety"],
   ["Calibration", "/mobile/calibration"],
-  ["Maintenance", "/mobile/maintenance"]
+  ["Maintenance", "/mobile/maintenance"],
+  ["Plant Stages", "/mobile/plant-stages"]
 ];
 
 function renderHome() {
@@ -60,15 +61,15 @@ beforeEach(() => Object.assign(platform, { native: false, name: "web" }));
 afterEach(() => vi.clearAllMocks());
 
 describe("Mobile Home task cards", () => {
-  it("lists all seven tasks in order, with their existing destinations, as a named list of links", async () => {
+  it("lists all eight tasks in order, with their existing destinations, as a named list of links", async () => {
     member("owner", {});
     renderHome();
     await screen.findByRole("navigation", { name: "Tasks" });
-    await waitFor(() => expect(taskLinks()).toHaveLength(7));
+    await waitFor(() => expect(taskLinks()).toHaveLength(8));
     expect(taskLinks().map((a) => [a.textContent, a.getAttribute("href")])).toEqual(ALL_TASKS);
     // Accessible names are exactly the labels: the icons are hidden from assistive tech.
     for (const [label] of ALL_TASKS) expect(within(tasks()).getByRole("link", { name: label })).toBeInTheDocument();
-    expect(within(tasks()).getAllByRole("listitem")).toHaveLength(7);
+    expect(within(tasks()).getAllByRole("listitem")).toHaveLength(8);
     for (const link of taskLinks()) {
       expect(link).toHaveClass("mobile-home-task");
       for (const svg of link.querySelectorAll("svg")) expect(svg.closest("[aria-hidden='true'], svg[aria-hidden='true']")).not.toBeNull();
