@@ -244,6 +244,13 @@ export function Sidebar({ mobileOpen, onCloseMobile }: SidebarProps) {
           <div className="sidebar-admin-section">
             <p className="sidebar-admin-label">Admin</p>
             <NavLink
+              to="/admin/access"
+              onClick={onCloseMobile}
+              className={({ isActive }) => `nav-link ${isActive ? "active" : ""}`}
+            >
+              Feature Access
+            </NavLink>
+            <NavLink
               to="/admin/customers"
               onClick={onCloseMobile}
               className={({ isActive }) => `nav-link ${isActive ? "active" : ""}`}
