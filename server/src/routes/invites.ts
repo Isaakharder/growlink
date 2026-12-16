@@ -3,6 +3,7 @@ import { Router, Request, Response } from "express";
 import { supabase } from "../config/supabase";
 import { sendSafeError } from "../utils/safeError";
 import { requirePermission } from "../middleware/requirePermission";
+import { isMemberRole, mergePermissions } from "../lib/membershipPolicy";
 
 // ── helpers ──────────────────────────────────────────────────────────────────
 
@@ -388,7 +389,23 @@ invitesRouter.post("/invites", async (req: Request, res: Response) => {
       ? position.trim()
       : null;
 
-  const safePermissions = isPlainObject(permissions) ? permissions : {};
+  // Same rules as editing a member (lib/membershipPolicy.ts): known keys only,
+  // and only an owner may hand out owner-only keys such as Invite Users.
+  const { data: actorRow } = await supabase
+    .from("memberships")
+    .select("role")
+    .eq("user_id", userId)
+    .eq("organization_id", organizationId)
+    .maybeSingle();
+  const actorRole = (actorRow as { role?: unknown } | null)?.role;
+  if (!isMemberRole(actorRole)) {
+    return res.status(403).json({ message: "You do not have permission to invite users." });
+  }
+  const merged = mergePermissions({ userId, role: actorRole }, {}, permissions == null ? {} : permissions);
+  if (!merged.ok) {
+    return res.status(merged.status).json({ message: merged.message, code: merged.code });
+  }
+  const safePermissions = merged.value;
 
   const token = generateToken();
   const tokenHash = hashToken(token);

@@ -438,7 +438,7 @@ export const appRouteConfig: RouteObject[] = [
           {
             path: "setup/food-safety",
             element: (
-              <RequirePermission permission="food_safety:view">
+              <RequirePermission permission="food_safety:edit">
                 <FoodSafetySetupPage />
               </RequirePermission>
             )
