@@ -94,7 +94,7 @@ const navItems: NavItem[] = [
       { label: "Irrigation Setup",   to: "/setup/irrigation",    permission: "irrigation:view" },
       { label: "Products Setup",     to: "/setup/products",      permission: "greenhouse_setup:view" },
       { label: "Varieties",          to: "/setup/varieties",     permission: "greenhouse_setup:view" },
-      { label: "Food Safety Setup",  to: "/setup/food-safety",   permission: "food_safety:view" },
+      { label: "Food Safety Setup",  to: "/setup/food-safety",   permission: "food_safety:edit" },
       { label: "Settings",           to: "/setup/settings" }, // visible to everyone
     ],
   },

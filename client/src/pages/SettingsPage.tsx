@@ -94,6 +94,9 @@ const PERMISSION_GROUPS: PermGroup[] = [
   },
 ];
 
+// Only the organization owner can grant or remove these (the server enforces it).
+const OWNER_ONLY_KEYS = new Set(["admin:invite_users"]);
+
 function initialChecked(): Record<string, boolean> {
   return Object.fromEntries(
     PERMISSION_GROUPS.flatMap(g => g.perms).map(p => [p.key, false])
@@ -147,6 +150,10 @@ export function SettingsPage() {
   const [editChecked, setEditChecked] = useState<Record<string, boolean>>(initialChecked);
   const [editSaving, setEditSaving] = useState(false);
   const [editError, setEditError] = useState<string | null>(null);
+
+  const [transferMembershipId, setTransferMembershipId] = useState<string | null>(null);
+  const [transferInProgress, setTransferInProgress] = useState(false);
+  const [transferError, setTransferError] = useState<string | null>(null);
 
   const [removingMembershipId, setRemovingMembershipId] = useState<string | null>(null);
   const [removeInProgress, setRemoveInProgress] = useState(false);
@@ -321,11 +328,13 @@ export function SettingsPage() {
     for (const [key, val] of Object.entries(editChecked)) {
       if (val) permissions[key] = true;
     }
+    const editingUser = users.find(u => u.membershipId === editingMembershipId);
     try {
       const res = await apiFetch(`/api/users/${editingMembershipId}`, {
         method: "PATCH",
         body: JSON.stringify({
-          role: editRole,
+          // Only send a role change; the server refuses role changes the editor can't make.
+          ...(editingUser && editRole !== editingUser.role ? { role: editRole } : {}),
           position: editPosition.trim() || null,
           permissions,
         }),
@@ -341,6 +350,28 @@ export function SettingsPage() {
       setEditError("Network error. Please try again.");
     } finally {
       setEditSaving(false);
+    }
+  }
+
+  async function handleTransferOwnership(membershipId: string) {
+    setTransferInProgress(true);
+    setTransferError(null);
+    try {
+      const res = await apiFetch(`/api/users/${membershipId}/transfer-ownership`, {
+        method: "POST",
+        body: JSON.stringify({ confirm: true }),
+      });
+      const body = (await res.json().catch(() => ({}))) as { message?: string };
+      if (!res.ok) {
+        setTransferError(getResponseMessage(body, "Failed to transfer ownership."));
+        return;
+      }
+      setTransferMembershipId(null);
+      void loadUsers();
+    } catch {
+      setTransferError("Network error. Please try again.");
+    } finally {
+      setTransferInProgress(false);
     }
   }
 
@@ -421,6 +452,17 @@ export function SettingsPage() {
   );
 
   const isOrgOwnerOrAdmin = currentUserRole === "owner" || currentUserRole === "admin";
+  const isOrgOwner = currentUserRole === "owner";
+
+  // Owners manage everyone else; admins and Invite Users members manage members only.
+  function canManageUser(user: UserRow): boolean {
+    if (user.userId === currentUserId) return false;
+    return isOrgOwner || user.role === "member";
+  }
+
+  function ownerOnlyLocked(key: string): boolean {
+    return OWNER_ONLY_KEYS.has(key) && !isOrgOwner;
+  }
 
   useEffect(() => {
     if (isOrgOwnerOrAdmin) void loadImportRuns();
@@ -571,6 +613,8 @@ export function SettingsPage() {
                           type="checkbox"
                           checked={checked[p.key] ?? false}
                           onChange={() => togglePermission(p.key)}
+                          disabled={ownerOnlyLocked(p.key)}
+                          title={ownerOnlyLocked(p.key) ? "Only the organization owner can grant this." : undefined}
                           style={{ marginRight: "0.4rem", accentColor: "var(--brand)" }}
                         />
                         {p.label}
@@ -640,15 +684,22 @@ export function SettingsPage() {
 
                 <div style={fieldRowStyle}>
                   <label style={labelStyle}>Role</label>
-                  <select
-                    value={editRole}
-                    onChange={e => setEditRole(e.target.value)}
-                    style={inputStyle}
-                  >
-                    <option value="member">Member</option>
-                    <option value="admin">Admin</option>
-                    <option value="owner">Owner</option>
-                  </select>
+                  {editingUser?.role === "owner" ? (
+                    <p style={roleNoteStyle}>Owner. Ownership changes only through Transfer ownership.</p>
+                  ) : isOrgOwner ? (
+                    <select
+                      value={editRole}
+                      onChange={e => setEditRole(e.target.value)}
+                      style={inputStyle}
+                    >
+                      <option value="member">Member</option>
+                      <option value="admin">Admin</option>
+                    </select>
+                  ) : (
+                    <p style={roleNoteStyle}>
+                      {editRole === "admin" ? "Admin" : "Member"}. Only the organization owner can grant admin access.
+                    </p>
+                  )}
                 </div>
 
                 <div style={fieldRowStyle}>
@@ -680,6 +731,8 @@ export function SettingsPage() {
                               type="checkbox"
                               checked={editChecked[p.key] ?? false}
                               onChange={() => toggleEditPermission(p.key)}
+                              disabled={ownerOnlyLocked(p.key)}
+                              title={ownerOnlyLocked(p.key) ? "Only the organization owner can change this." : undefined}
                               style={{ marginRight: "0.4rem", accentColor: "var(--brand)" }}
                             />
                             {p.label}
@@ -766,8 +819,32 @@ export function SettingsPage() {
                               {permissionsSummary(user.role, user.permissions)}
                             </td>
                             <td style={tdStyle}>
-                              {isMe ? (
+                              {!canManageUser(user) ? (
                                 <span style={{ color: "var(--text-muted)", fontSize: "0.78rem" }}>—</span>
+                              ) : transferMembershipId === user.membershipId ? (
+                                <div style={{ display: "flex", flexDirection: "column", gap: "0.35rem", maxWidth: "18rem" }}>
+                                  <span style={{ fontSize: "0.78rem", color: "#8f2d1f" }}>
+                                    Make {user.displayName ?? user.email ?? "this user"} the owner? You will become an admin.
+                                  </span>
+                                  {transferError && <span style={{ fontSize: "0.78rem", color: "#8f2d1f" }}>{transferError}</span>}
+                                  <div style={{ display: "flex", gap: "0.4rem" }}>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleTransferOwnership(user.membershipId)}
+                                      disabled={transferInProgress}
+                                      style={dangerButtonStyle}
+                                    >
+                                      {transferInProgress ? "..." : "Transfer ownership"}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => { setTransferMembershipId(null); setTransferError(null); }}
+                                      style={smallSecondaryButtonStyle}
+                                    >
+                                      Cancel
+                                    </button>
+                                  </div>
+                                </div>
                               ) : isConfirmingRemove ? (
                                 <div style={{ display: "flex", gap: "0.4rem", alignItems: "center", flexWrap: "wrap" }}>
                                   <span style={{ fontSize: "0.78rem", color: "#8f2d1f" }}>Remove?</span>
@@ -803,6 +880,15 @@ export function SettingsPage() {
                                   >
                                     Remove
                                   </button>
+                                  {isOrgOwner && user.role !== "owner" && (
+                                    <button
+                                      type="button"
+                                      onClick={() => { setTransferMembershipId(user.membershipId); setTransferError(null); setRemovingMembershipId(null); }}
+                                      style={smallSecondaryButtonStyle}
+                                    >
+                                      Transfer ownership
+                                    </button>
+                                  )}
                                 </div>
                               )}
                             </td>
@@ -1096,6 +1182,12 @@ const descriptionStyle: CSSProperties = {
   fontSize: "0.85rem",
   marginBottom: "0.8rem",
   marginTop: 0,
+};
+
+const roleNoteStyle: CSSProperties = {
+  margin: "0.2rem 0 0",
+  fontSize: "0.83rem",
+  color: "var(--text-muted)",
 };
 
 const cardStyle: CSSProperties = {
