@@ -1,3 +1,5 @@
+import type { OrganizationFeatures } from "../lib/featureAccess";
+
 export {};
 
 declare global {
@@ -11,6 +13,8 @@ declare global {
       integrationKeyId?: string;
       integrationName?: string;
       integrationScopes?: string[];
+      // Set once per request by lib/featureAccess.getRequestFeatures.
+      featureAccess?: Promise<OrganizationFeatures>;
     }
   }
 }
