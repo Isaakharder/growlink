@@ -1,4 +1,5 @@
 import { supabase } from "./supabase";
+import { FEATURE_ACCESS_CHANGED_EVENT, isFeatureNotEnabledBody } from "./features";
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || "http://localhost:8080";
 const FORECASTING_BASE_URL =
@@ -39,10 +40,27 @@ export async function apiFetch(path: string, options: RequestInit = {}) {
 
   const url = /^https?:\/\//i.test(path) ? path : apiUrl(path);
 
-  return fetch(url, {
+  const response = await fetch(url, {
     ...options,
     headers
   });
+
+  // GrowLink turned a feature off for this organization: tell the app to
+  // re-read its access now (menus, open pages, offline queue). The caller
+  // still gets the untouched response.
+  if (response.status === 403 && (response.headers.get("content-type") ?? "").includes("application/json")) {
+    void response
+      .clone()
+      .json()
+      .then((body: unknown) => {
+        if (isFeatureNotEnabledBody(body)) {
+          window.dispatchEvent(new CustomEvent(FEATURE_ACCESS_CHANGED_EVENT, { detail: { feature: body.feature ?? null } }));
+        }
+      })
+      .catch(() => undefined);
+  }
+
+  return response;
 }
 
 async function fetchJson(url: string): Promise<ApiResult> {

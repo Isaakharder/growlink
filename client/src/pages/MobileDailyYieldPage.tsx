@@ -182,7 +182,7 @@ function toLocalSample(sample: PersistedSample, rowRef?: LinkedRow): LocalSample
 export function MobileDailyYieldPage() {
   const { isOnline } = useOnlineStatus();
   const navigate = useNavigate();
-  const { role, permissions } = useMembership();
+  const { role, permissions, availableFeatures } = useMembership();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   // Distinct from `error` (used by save/validation actions below) --
@@ -418,7 +418,7 @@ export function MobileDailyYieldPage() {
   // get stuck showing a load error. Same pattern as
   // MobileIrrigationLogPage.tsx's fetchLogData().
   function redirectUnauthorized() {
-    navigate(getDefaultRoute(role, permissions), { replace: true });
+    navigate(getDefaultRoute(role, permissions, availableFeatures), { replace: true });
   }
 
   async function fetchData() {

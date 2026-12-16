@@ -1,11 +1,15 @@
 import {
   createContext,
+  useCallback,
   useContext,
   useEffect,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
 import { supabase } from "../lib/supabase";
+import { loadAccess, onFeatureAccessChanged } from "../lib/access";
+import type { FeatureKey } from "../lib/features";
 
 export type MembershipState = {
   loading: boolean;
@@ -13,7 +17,15 @@ export type MembershipState = {
   permissions: Record<string, boolean>;
   displayName: string | null;
   position: string | null;
+  organizationId: string | null;
+  // Features GrowLink has enabled for the organization (server-enforced; see
+  // lib/features.ts). Empty while loading.
+  availableFeatures: ReadonlySet<FeatureKey>;
+  // Re-read access now (e.g. after the server refused a feature).
+  refresh: () => Promise<void>;
 };
+
+const NO_FEATURES: ReadonlySet<FeatureKey> = new Set();
 
 const defaultState: MembershipState = {
   loading: true,
@@ -21,96 +33,89 @@ const defaultState: MembershipState = {
   permissions: {},
   displayName: null,
   position: null,
+  organizationId: null,
+  availableFeatures: NO_FEATURES,
+  refresh: async () => undefined,
 };
 
 const MembershipContext = createContext<MembershipState>(defaultState);
 
+// Access is re-read when the server refuses a feature, when the window or app
+// comes back to the foreground, and every few minutes while visible, so a
+// revoke from the GrowLink owner dashboard reaches open screens quickly. The
+// server blocks the very next request regardless.
+const PERIODIC_REFRESH_MS = 5 * 60 * 1000;
+const MIN_REFRESH_GAP_MS = 5 * 1000;
+
 export function MembershipProvider({ children }: { children: ReactNode }) {
-  const [state, setState] = useState<MembershipState>(defaultState);
+  const [state, setState] = useState<Omit<MembershipState, "refresh">>(defaultState);
+  const lastLoadRef = useRef(0);
+  const inFlightRef = useRef<Promise<void> | null>(null);
 
-  useEffect(() => {
-    void load();
-  }, []);
+  const load = useCallback(async (force = false) => {
+    if (inFlightRef.current) return inFlightRef.current;
+    if (!force && Date.now() - lastLoadRef.current < MIN_REFRESH_GAP_MS) return;
+    const run = (async () => {
+      try {
+        const {
+          data: { session },
+        } = await supabase.auth.getSession();
+        const user = session?.user ?? null;
+        // Prefer full_name from user_metadata (set on invite acceptance), fall back to email.
+        const displayName: string | null =
+          typeof user?.user_metadata?.full_name === "string" && user.user_metadata.full_name.trim().length > 0
+            ? user.user_metadata.full_name.trim()
+            : (user?.email ?? null);
 
-  async function load() {
-    try {
-      const {
-        data: { user },
-      } = await supabase.auth.getUser();
-
-      if (!user) {
-        setState({ loading: false, role: null, permissions: {}, displayName: null, position: null });
-        return;
-      }
-
-      // Prefer full_name from user_metadata (set on invite acceptance), fall back to email.
-      const displayName: string | null =
-        typeof user.user_metadata?.full_name === "string" &&
-        user.user_metadata.full_name.trim().length > 0
-          ? user.user_metadata.full_name.trim()
-          : (user.email ?? null);
-
-      // Attempt to fetch role + migration-0042 columns (position, permissions).
-      // If the migration hasn't been applied to the remote DB yet, PostgREST
-      // returns an error for the unknown columns; we fall back to role-only.
-      const { data, error } = await supabase
-        .from("memberships")
-        .select("role, position, permissions")
-        .eq("user_id", user.id)
-        .maybeSingle();
-
-      if (error || !data) {
-        // Fallback: query only role (guaranteed since migration 0017).
-        const { data: roleRow } = await supabase
-          .from("memberships")
-          .select("role")
-          .eq("user_id", user.id)
-          .maybeSingle();
-
+        const access = await loadAccess();
+        if (!access) {
+          setState({ ...defaultState, loading: false, displayName });
+          return;
+        }
         setState({
           loading: false,
-          role: roleRow ? (roleRow as { role: string }).role : null,
-          permissions: {},
+          role: access.role,
+          permissions: access.permissions,
           displayName,
-          position: null,
+          position: access.position,
+          organizationId: access.organizationId,
+          availableFeatures: new Set(access.availableFeatures),
         });
-        return;
+      } catch {
+        setState({ ...defaultState, loading: false });
+      } finally {
+        lastLoadRef.current = Date.now();
+        inFlightRef.current = null;
       }
+    })();
+    inFlightRef.current = run;
+    return run;
+  }, []);
 
-      const row = data as {
-        role: string;
-        position?: string | null;
-        permissions?: unknown;
-      };
+  useEffect(() => {
+    void load(true);
 
-      const rawPerms = row.permissions;
-      const permissions: Record<string, boolean> =
-        rawPerms !== null &&
-        typeof rawPerms === "object" &&
-        !Array.isArray(rawPerms)
-          ? (rawPerms as Record<string, boolean>)
-          : {};
+    const refreshNow = () => void load(true);
+    const refreshIfVisible = () => {
+      if (document.visibilityState === "visible") void load();
+    };
+    const offChanged = onFeatureAccessChanged(refreshNow);
+    window.addEventListener("focus", refreshIfVisible);
+    document.addEventListener("visibilitychange", refreshIfVisible);
+    const timer = window.setInterval(refreshIfVisible, PERIODIC_REFRESH_MS);
 
-      setState({
-        loading: false,
-        role: row.role,
-        permissions,
-        displayName,
-        position: row.position ?? null,
-      });
-    } catch {
-      setState({
-        loading: false,
-        role: null,
-        permissions: {},
-        displayName: null,
-        position: null,
-      });
-    }
-  }
+    return () => {
+      offChanged();
+      window.removeEventListener("focus", refreshIfVisible);
+      document.removeEventListener("visibilitychange", refreshIfVisible);
+      window.clearInterval(timer);
+    };
+  }, [load]);
+
+  const refresh = useCallback(() => load(true), [load]);
 
   return (
-    <MembershipContext.Provider value={state}>
+    <MembershipContext.Provider value={{ ...state, refresh }}>
       {children}
     </MembershipContext.Provider>
   );

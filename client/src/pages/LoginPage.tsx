@@ -1,6 +1,7 @@
 import { FormEvent, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { supabase } from "../lib/supabase";
+import { loadAccess } from "../lib/access";
 import { getDefaultRoute } from "../utils/getDefaultRoute";
 
 type View = "login" | "forgot";
@@ -42,27 +43,16 @@ export function LoginPage() {
         return;
       }
 
-      // Determine the correct landing page from the user's membership permissions.
+      // Determine the correct landing page from the user's access: role,
+      // permissions, and the features GrowLink has enabled for the organization.
       let route = "/";
       try {
-        const userId = authData.user?.id;
-        if (userId) {
-          const { data: row } = await supabase
-            .from("memberships")
-            .select("role, permissions")
-            .eq("user_id", userId)
-            .maybeSingle();
-          if (row) {
-            const rawPerms = (row as { role: string; permissions?: unknown }).permissions;
-            const perms: Record<string, boolean> =
-              rawPerms !== null && typeof rawPerms === "object" && !Array.isArray(rawPerms)
-                ? (rawPerms as Record<string, boolean>)
-                : {};
-            route = getDefaultRoute((row as { role: string }).role, perms);
-          }
+        const access = await loadAccess();
+        if (access) {
+          route = getDefaultRoute(access.role, access.permissions, new Set(access.availableFeatures));
         }
       } catch {
-        // Membership fetch failed — fall back to dashboard.
+        // Access lookup failed — fall back to dashboard.
       }
 
       navigate(route, { replace: true });

@@ -3,12 +3,31 @@ import type { SyncStatus } from "../../hooks/useOfflineQueue";
 type Props = {
   queuePending: number;
   queueFailed: number;
+  // Kept on the device because GrowLink turned the feature off for the
+  // organization (see services/offlineQueue.ts). Optional for older callers.
+  queueBlocked?: number;
   failureReasons: string[];
   syncStatus: SyncStatus;
   onClearFailed: () => void;
 };
 
-export function SyncStatusBar({ queuePending, queueFailed, failureReasons, syncStatus, onClearFailed }: Props) {
+export function SyncStatusBar(props: Props) {
+  const blocked = props.queueBlocked ?? 0;
+  const main = <MainStatus {...props} />;
+  if (blocked === 0) return main;
+  return (
+    <>
+      <div className="sync-status-bar sync-status-bar--failed" role="status">
+        {blocked} Food Safety entr{blocked !== 1 ? "ies" : "y"} not sent: this feature isn't enabled for your
+        organization. {blocked !== 1 ? "They're" : "It's"} kept on this device and will send automatically if
+        GrowLink restores access for you.
+      </div>
+      {main}
+    </>
+  );
+}
+
+function MainStatus({ queuePending, queueFailed, failureReasons, syncStatus, onClearFailed }: Props) {
   if (syncStatus === "syncing") {
     return (
       <div className="sync-status-bar sync-status-bar--syncing">

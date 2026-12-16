@@ -36,7 +36,7 @@ const MOBILE_PERMISSIONS = [
 
 function MobileLayoutInner() {
   const { loading, canAny } = usePermissions();
-  const { queuePending, queueFailed, failureReasons, syncStatus, clearFailed } = useOfflineQueue();
+  const { queuePending, queueFailed, queueBlocked, failureReasons, syncStatus, clearFailed } = useOfflineQueue();
   // The iOS/Android apps have no desktop: there the button isn't rendered at
   // all and the bar keeps its single-button layout.
   const showDesktop = !Capacitor.isNativePlatform();
@@ -94,6 +94,7 @@ function MobileLayoutInner() {
         <SyncStatusBar
           queuePending={queuePending}
           queueFailed={queueFailed}
+          queueBlocked={queueBlocked}
           failureReasons={failureReasons}
           syncStatus={syncStatus}
           onClearFailed={() => void clearFailed()}

@@ -9,12 +9,16 @@ import {
   type QueueItem,
   type QueueModule,
 } from "../services/offlineQueue";
+import { onAccessSnapshot } from "../lib/access";
 
 export type SyncStatus = "idle" | "syncing" | "error";
 
 export type OfflineQueueHook = {
   queuePending: number;
   queueFailed: number;
+  // Entries kept on the device because GrowLink turned their feature off for
+  // the organization; sent automatically if access comes back.
+  queueBlocked: number;
   // Distinct failure reasons currently reported by failed queue items (e.g.
   // "A report already exists for this location and date."), so the sync
   // status bar can show the user WHY a change couldn't sync instead of just
@@ -34,6 +38,7 @@ export type OfflineQueueHook = {
 export function useOfflineQueue(): OfflineQueueHook {
   const [queuePending, setQueuePending] = useState(0);
   const [queueFailed, setQueueFailed] = useState(0);
+  const [queueBlocked, setQueueBlocked] = useState(0);
   const [failureReasons, setFailureReasons] = useState<string[]>([]);
   const [syncStatus, setSyncStatus] = useState<SyncStatus>("idle");
   const syncingRef = useRef(false);
@@ -43,6 +48,7 @@ export function useOfflineQueue(): OfflineQueueHook {
       const counts = await getQueueCounts();
       setQueuePending(counts.pending);
       setQueueFailed(counts.failed);
+      setQueueBlocked(counts.blocked);
 
       if (counts.failed > 0) {
         const items = await getVisibleItems();
@@ -84,10 +90,16 @@ export function useOfflineQueue(): OfflineQueueHook {
 
     // Refresh counts whenever the queue changes (enqueues from any page)
     const unsubscribe = onQueueChange(() => void refreshCounts());
+    // Fresh access from the server (e.g. GrowLink re-enabled a feature):
+    // try again, which releases blocked entries the user may now send.
+    const offAccess = onAccessSnapshot(() => {
+      if (navigator.onLine) void triggerSync();
+    });
 
     return () => {
       window.removeEventListener("online", handleOnline);
       unsubscribe();
+      offAccess();
     };
   }, [triggerSync]);
 
@@ -107,6 +119,7 @@ export function useOfflineQueue(): OfflineQueueHook {
   return {
     queuePending,
     queueFailed,
+    queueBlocked,
     failureReasons,
     syncStatus,
     enqueue,

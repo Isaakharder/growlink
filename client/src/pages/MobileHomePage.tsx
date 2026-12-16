@@ -75,7 +75,11 @@ export function MobileHomePage() {
   // canAny is optimistically true while membership is loading (see
   // usePermissions.ts) so this card doesn't flash-appear/disappear for the
   // common (authorized) case -- it's simply present from first render.
-  const { canAny } = usePermissions();
+  const { canAny, hasFeature } = usePermissions();
+  // Food Safety appears only for organizations GrowLink has enabled it for.
+  // Unlike the permission checks above this is false while loading, so the
+  // card never flashes in for an organization that doesn't have it.
+  const hasFoodSafety = hasFeature("food_safety");
   const canUseIrrigation = canAny(IRRIGATION_PERMISSIONS);
   const canUseMaintenance = canAny(MAINTENANCE_ACCESS_PERMISSIONS);
   const canUsePlantStages = canAny(PLANT_STAGES_VIEW_PERMISSIONS);
@@ -88,7 +92,7 @@ export function MobileHomePage() {
         <TaskCard to={mobilePath("/quality-check")} tone="quality" label="Quality Check" />
         {canUseIrrigation ? <TaskCard to={mobilePath("/irrigation-log")} tone="irrigation" label="Irrigation Log" /> : null}
         <TaskCard to={mobilePath("/pest-log")} tone="pest" label="Pest Log" />
-        <TaskCard to={mobilePath("/food-safety")} tone="food-safety" label="Food Safety" />
+        {hasFoodSafety ? <TaskCard to={mobilePath("/food-safety")} tone="food-safety" label="Food Safety" /> : null}
         <TaskCard to={mobilePath("/calibration")} tone="calibration" label="Calibration" />
         {canUseMaintenance ? <TaskCard to={mobilePath("/maintenance")} tone="maintenance" label="Maintenance" /> : null}
         {canUsePlantStages ? <TaskCard to={mobilePath("/plant-stages")} tone="plant-stages" label="Plant Stages" /> : null}
