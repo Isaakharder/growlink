@@ -58,6 +58,9 @@ export default defineConfig({
       workbox: {
         // Precache only static build artifacts — no org/user data lives here
         globPatterns: ["**/*.{js,css,html,svg,png,ico}"],
+        // The main bundle is just over Workbox's 2 MiB default; above the limit the
+        // build fails. Keep precaching it (offline shell) with headroom.
+        maximumFileSizeToCacheInBytes: 3 * 1024 * 1024,
         // Serve index.html as the SPA shell for desktop navigation fallback.
         // The denylist ensures /mobile/* is never served index.html by the SW;
         // those requests fall through to the network so the server returns the
