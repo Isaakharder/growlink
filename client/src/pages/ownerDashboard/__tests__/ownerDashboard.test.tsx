@@ -16,7 +16,34 @@ let enforcement: "log" | "enforce" = "log";
 let wouldBlock: unknown[] = [];
 const puts: { url: string; body: unknown }[] = [];
 
-vi.mock("../../../hooks/usePlatformAdmin", () => ({ usePlatformAdmin: () => ({ loading: false, isPlatformAdmin: platformAdmin }) }));
+const requested: string[] = [];
+// The customer's own role in their organization; it never opens the dashboard.
+let customerRole: "owner" | "admin" | "member" = "member";
+
+vi.mock("../../../contexts/MembershipContext", () => ({
+  useMembership: () => ({
+    loading: false,
+    role: customerRole,
+    permissions: {},
+    displayName: null,
+    position: null,
+    organizationId: "org-x",
+    availableFeatures: new Set(["food_safety"]),
+    accessCheck: "ok",
+    refresh: async () => undefined
+  }),
+  MembershipProvider: ({ children }: { children: unknown }) => children
+}));
+vi.mock("../../../lib/supabase", () => ({
+  supabase: {
+    auth: {
+      signOut: async () => ({ error: null }),
+      getSession: async () => ({ data: { session: null }, error: null }),
+      getUser: async () => ({ data: { user: null }, error: null }),
+      onAuthStateChange: () => ({ data: { subscription: { unsubscribe: vi.fn() } } })
+    }
+  }
+}));
 
 const features = [
   { key: "food_safety", name: "Food Safety", description: "", status: "live" },
@@ -74,15 +101,24 @@ function respond(path: string, init?: RequestInit): unknown {
   throw new Error(`unexpected ${path}`);
 }
 
+// The real usePlatformAdmin asks /api/admin/check, which only accepts
+// ADMIN_USER_IDS; the admin API refuses everyone else the same way.
 vi.mock("../../../lib/api", () => ({
-  apiFetch: async (path: string, init?: RequestInit) =>
-    new Response(JSON.stringify(respond(path, init)), { status: 200, headers: { "content-type": "application/json" } })
+  apiFetch: async (path: string, init?: RequestInit) => {
+    requested.push(`${init?.method ?? "GET"} ${path}`);
+    const json = (status: number, body: unknown) =>
+      new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+    if (!platformAdmin) return json(403, { message: "Forbidden" });
+    if (path === "/api/admin/check") return json(200, { isPlatformAdmin: true });
+    return json(200, respond(path, init));
+  }
 }));
 
 import { OwnerCustomersPage } from "../OwnerCustomersPage";
 import { OwnerCustomerDetailPage } from "../OwnerCustomerDetailPage";
 import { OwnerFeaturePage } from "../OwnerFeaturePage";
 import { OwnerHistoryPage } from "../OwnerHistoryPage";
+import { Sidebar } from "../../../components/layout/Sidebar";
 
 function renderAt(path: string) {
   return render(
@@ -102,15 +138,47 @@ beforeEach(() => {
   enforcement = "log";
   wouldBlock = [];
   puts.length = 0;
+  requested.length = 0;
+  customerRole = "member";
 });
 afterEach(() => vi.clearAllMocks());
 
 describe("Owner dashboard", () => {
-  it("is only for platform admins", () => {
-    platformAdmin = false;
+  it("GrowLink platform admins see the dashboard and the Feature Access link", async () => {
     renderAt("/admin/access");
-    expect(screen.getByText("This page is only available to GrowLink platform admins.")).toBeInTheDocument();
-    expect(screen.queryByRole("table")).toBeNull();
+    expect(await screen.findByRole("heading", { name: "Customers" })).toBeInTheDocument();
+    render(
+      <MemoryRouter>
+        <Sidebar mobileOpen={false} onCloseMobile={() => {}} />
+      </MemoryRouter>
+    );
+    expect(await screen.findByRole("link", { name: "Feature Access" })).toHaveAttribute("href", "/admin/access");
+  });
+
+  it.each(["owner", "admin"] as const)("a customer %s can't open any dashboard page, and nothing is requested from the admin API", async (role) => {
+    platformAdmin = false;
+    customerRole = role;
+    for (const path of ["/admin/access", `/admin/access/customers/${FL}`, "/admin/access/features/food_safety", "/admin/access/features/ipm", "/admin/access/history"]) {
+      const view = renderAt(path);
+      expect(await screen.findByText("This page is only available to GrowLink platform admins.")).toBeInTheDocument();
+      expect(screen.queryByRole("table")).toBeNull();
+      expect(screen.queryByRole("button")).toBeNull();
+      view.unmount();
+    }
+    expect(requested.filter((r) => r.includes("/api/admin/feature-access"))).toEqual([]);
+    expect(puts).toEqual([]);
+  });
+
+  it.each(["owner", "admin"] as const)("a customer %s gets no Feature Access link in the sidebar", async (role) => {
+    platformAdmin = false;
+    customerRole = role;
+    render(
+      <MemoryRouter>
+        <Sidebar mobileOpen={false} onCloseMobile={() => {}} />
+      </MemoryRouter>
+    );
+    await waitFor(() => expect(requested).toContain("GET /api/admin/check"));
+    expect(screen.queryByRole("link", { name: "Feature Access" })).toBeNull();
   });
 
   it("lists every customer with their features, and search narrows by name or owner email", async () => {
@@ -146,6 +214,34 @@ describe("Owner dashboard", () => {
     expect(screen.getByRole("button", { name: "Coming soon" })).toBeDisabled();
     expect(screen.getByText("1,250 records")).toBeInTheDocument();
     expect(screen.getByText("Launch (kept existing use)")).toBeInTheDocument();
+  });
+
+  it("log-only mode: every grant/revoke control on the dashboard is disabled and does nothing", async () => {
+    const pages: [string, string][] = [
+      [`/admin/access/customers/${FL}`, "Revoke…"],
+      [`/admin/access/customers/${VALLEY}`, "Grant…"],
+      ["/admin/access/features/food_safety", "Grant…"]
+    ];
+    for (const [path, label] of pages) {
+      const view = renderAt(path);
+      const button = await screen.findByRole("button", { name: label });
+      expect(button).toBeDisabled();
+      await userEvent.click(button);
+      expect(screen.queryByRole("dialog")).toBeNull();
+      view.unmount();
+    }
+    expect(puts).toEqual([]);
+  });
+
+  it("IPM shows Coming soon on a customer's page and can't be granted, even with enforcement on", async () => {
+    enforcement = "enforce";
+    renderAt(`/admin/access/customers/${VALLEY}`);
+    expect(await screen.findByRole("button", { name: "Grant…" })).toBeEnabled(); // Food Safety: changes allowed
+    const ipm = screen.getByRole("button", { name: "Coming soon" });
+    expect(ipm).toBeDisabled();
+    await userEvent.click(ipm);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(puts).toEqual([]);
   });
 
   it("revoking a customer with saved data needs a reason and their typed name; nothing else is sent", async () => {

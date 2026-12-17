@@ -40,11 +40,13 @@ const TABS = [
 ];
 
 /**
- * Platform admins only. The server refuses everyone else regardless (every
- * /api/admin/feature-access route uses requireAdminUser); this keeps customer
- * owners and admins from seeing an empty shell.
+ * GrowLink platform admins only (ADMIN_USER_IDS, via /api/admin/check). A
+ * customer's owner or admin role doesn't count. The page isn't rendered, so
+ * it requests nothing, until the check passes. The server refuses everyone
+ * else regardless: every /api/admin/feature-access route uses
+ * requireAdminUser.
  */
-export function OwnerShell({ title, description, children }: { title: string; description?: string; children: ReactNode }) {
+export function PlatformAdminOnly({ children }: { children: ReactNode }) {
   const { loading, isPlatformAdmin } = usePlatformAdmin();
   if (loading) return null;
   if (!isPlatformAdmin) {
@@ -54,6 +56,11 @@ export function OwnerShell({ title, description, children }: { title: string; de
       </div>
     );
   }
+  return <>{children}</>;
+}
+
+/** Title, description and the dashboard's tabs. */
+export function OwnerShell({ title, description, children }: { title: string; description?: string; children: ReactNode }) {
   return (
     <div style={pageStyle}>
       <p style={{ ...descriptionStyle, margin: "0 0 0.2rem", fontWeight: 600, letterSpacing: "0.02em" }}>GrowLink Owner · Feature access</p>

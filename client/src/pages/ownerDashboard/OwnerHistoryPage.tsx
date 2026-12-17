@@ -1,10 +1,10 @@
 import { useEffect, useState } from "react";
 import { type AccessEvent, type CatalogFeature, type CustomerRow, ApiError, ownerApi } from "./api";
-import { HistoryTable, OwnerShell } from "./components";
+import { HistoryTable, OwnerShell, PlatformAdminOnly } from "./components";
 import { cardStyle, errorBannerStyle, inputStyle, mutedTextStyle } from "./styles";
 
 // Every access change: who, when, what and why. Filter by customer or feature.
-export function OwnerHistoryPage() {
+function OwnerHistoryView() {
   const [events, setEvents] = useState<AccessEvent[] | null>(null);
   const [customers, setCustomers] = useState<CustomerRow[]>([]);
   const [features, setFeatures] = useState<CatalogFeature[]>([]);
@@ -61,5 +61,13 @@ export function OwnerHistoryPage() {
         {events ? <HistoryTable events={events} featureNames={featureNames} showCustomer /> : null}
       </div>
     </OwnerShell>
+  );
+}
+
+export function OwnerHistoryPage() {
+  return (
+    <PlatformAdminOnly>
+      <OwnerHistoryView />
+    </PlatformAdminOnly>
   );
 }

@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { type CustomersResponse, ApiError, formatDate, ownerApi } from "./api";
-import { EnforcementBanner, FeaturePill, OwnerShell } from "./components";
+import { EnforcementBanner, FeaturePill, OwnerShell, PlatformAdminOnly } from "./components";
 import { cardStyle, errorBannerStyle, inputStyle, mutedTextStyle, tableStyle, tdStyle, thStyle } from "./styles";
 
 // Every customer organization and the features GrowLink has enabled for it.
-export function OwnerCustomersPage() {
+function OwnerCustomersView() {
   const [data, setData] = useState<CustomersResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [query, setQuery] = useState("");
@@ -79,5 +79,13 @@ export function OwnerCustomersPage() {
         )}
       </div>
     </OwnerShell>
+  );
+}
+
+export function OwnerCustomersPage() {
+  return (
+    <PlatformAdminOnly>
+      <OwnerCustomersView />
+    </PlatformAdminOnly>
   );
 }

@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useState } from "react";
 import { useParams } from "react-router-dom";
 import { type CustomerDetailResponse, ApiError, formatDate, ownerApi } from "./api";
-import { type AccessChange, AccessButton, AccessChangeDialog, EnforcementBanner, FeaturePill, HistoryTable, OwnerShell } from "./components";
+import { type AccessChange, AccessButton, AccessChangeDialog, EnforcementBanner, FeaturePill, HistoryTable, OwnerShell, PlatformAdminOnly } from "./components";
 import { cardStyle, errorBannerStyle, mutedTextStyle, sectionTitleStyle, tableStyle, tdStyle, thStyle } from "./styles";
 
 // One customer: its features (with who can use them and what data they hold),
 // grant/revoke, and the history of every change.
-export function OwnerCustomerDetailPage() {
+function OwnerCustomerDetailView() {
   const { organizationId = "" } = useParams();
   const [data, setData] = useState<CustomerDetailResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -100,5 +100,13 @@ export function OwnerCustomerDetailPage() {
         />
       ) : null}
     </OwnerShell>
+  );
+}
+
+export function OwnerCustomerDetailPage() {
+  return (
+    <PlatformAdminOnly>
+      <OwnerCustomerDetailView />
+    </PlatformAdminOnly>
   );
 }

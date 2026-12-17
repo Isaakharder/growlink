@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { type CustomerRow, type FeatureCustomersResponse, ApiError, CHANGES_DISABLED_REASON, formatDate, ownerApi } from "./api";
-import { type AccessChange, AccessChangeDialog, EnforcementBanner, OwnerShell } from "./components";
+import { type AccessChange, AccessChangeDialog, EnforcementBanner, OwnerShell, PlatformAdminOnly } from "./components";
 import {
   cardStyle,
   disabledStyle,
@@ -17,7 +17,7 @@ import {
 } from "./styles";
 
 // Feature-first: "Who has Food Safety?" / "Who has IPM?"
-export function OwnerFeaturePage() {
+function OwnerFeatureView() {
   const { featureKey = "" } = useParams();
   const [data, setData] = useState<FeatureCustomersResponse | null>(null);
   const [customers, setCustomers] = useState<CustomerRow[]>([]);
@@ -148,5 +148,13 @@ export function OwnerFeaturePage() {
         />
       ) : null}
     </OwnerShell>
+  );
+}
+
+export function OwnerFeaturePage() {
+  return (
+    <PlatformAdminOnly>
+      <OwnerFeatureView />
+    </PlatformAdminOnly>
   );
 }
