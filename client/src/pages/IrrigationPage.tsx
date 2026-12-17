@@ -9,6 +9,7 @@ import {
   YAxis
 } from "recharts";
 import { apiFetch, fetchClimateReadings, type ClimateReading } from "../lib/api";
+import { usePermissions } from "../hooks/usePermissions";
 
 type GroupType = "phase" | "zone" | "color";
 
@@ -282,6 +283,9 @@ function getDefaultTrendDateRange() {
 }
 
 export function IrrigationPage() {
+  const { can } = usePermissions();
+  // Adding or deleting daily light entries needs Irrigation — Edit.
+  const canEditLight = can("irrigation:edit");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [logs, setLogs] = useState<IrrigationLogRecord[]>([]);
@@ -1148,7 +1152,8 @@ export function IrrigationPage() {
             <button
               type="button"
               onClick={() => void handleSaveLight()}
-              disabled={lightSaving}
+              disabled={lightSaving || !canEditLight}
+              title={canEditLight ? undefined : "Requires the Irrigation — Edit permission"}
               style={{
                 marginTop: "0.75rem",
                 border: "1px solid var(--border)",
@@ -1452,7 +1457,8 @@ export function IrrigationPage() {
                           <button
                             type="button"
                             onClick={() => void handleDeleteLight(log.id)}
-                            title="Delete entry"
+                            disabled={!canEditLight}
+                            title={canEditLight ? "Delete entry" : "Requires the Irrigation — Edit permission"}
                             style={{
                               border: "1px solid var(--border)",
                               borderRadius: "8px",

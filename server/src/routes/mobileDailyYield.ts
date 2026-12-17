@@ -960,7 +960,7 @@ export async function computeTodayProjection(
   }
 }
 
-mobileDailyYieldRouter.get("/mobile/daily-yield/today-projection", async (req, res) => {
+mobileDailyYieldRouter.get("/mobile/daily-yield/today-projection", canView, async (req, res) => {
   try {
     return res.json(await computeTodayProjection(req.organizationId));
   } catch (error) {

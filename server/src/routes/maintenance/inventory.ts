@@ -18,6 +18,7 @@ import {
   parseOptionalString, parseRequiredIdempotencyKey, parseRequiredString, MaintenanceValidationError
 } from "./services/validation";
 import { ensurePartTypeExists, ensureLocationExists, MaintenanceNotFoundError } from "./services/ensureExists";
+import { ilikeAnyFilter } from "../../utils/postgrestSearch";
 
 const inventoryRouter = Router();
 
@@ -93,8 +94,8 @@ inventoryRouter.get("/maintenance/inventory/items", canView, async (req, res) =>
     .order("name", { ascending: true });
 
   if (typeof search === "string" && search.trim()) {
-    const term = search.trim();
-    query = query.or(`name.ilike.%${term}%,part_number.ilike.%${term}%`);
+    const filter = ilikeAnyFilter(["name", "part_number"], search);
+    if (filter) query = query.or(filter);
   }
   if (typeof location_id === "string" && location_id) query = query.eq("location_id", location_id);
   if (typeof part_type_id === "string" && part_type_id) query = query.eq("part_type_id", part_type_id);

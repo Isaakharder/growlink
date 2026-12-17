@@ -256,6 +256,7 @@ async function loadDeviceDetail(organizationId: string, deviceId: string) {
     .from("pest_calibration_templates")
     .select("*")
     .eq("device_id", deviceId)
+    .eq("organization_id", organizationId)
     .maybeSingle();
 
   if (templateError) throw templateError;
@@ -267,6 +268,7 @@ async function loadDeviceDetail(organizationId: string, deviceId: string) {
       .from("pest_calibration_tasks")
       .select("*")
       .eq("template_id", template.id)
+      .eq("organization_id", organizationId)
       .order("sort_order", { ascending: true });
     if (tasksError) throw tasksError;
     tasks = (taskRows ?? []) as Task[];
@@ -275,6 +277,7 @@ async function loadDeviceDetail(organizationId: string, deviceId: string) {
       const { data: fieldRows, error: fieldsError } = await supabase
         .from("pest_calibration_template_fields")
         .select("*")
+        .eq("organization_id", organizationId)
         .in("task_id", tasks.map((t) => t.id))
         .order("sort_order", { ascending: true });
       if (fieldsError) throw fieldsError;
@@ -580,13 +583,39 @@ devicesRouter.put("/pest/calibration/devices/:id/template", canEdit, async (req,
   const { data: existingTaskRows, error: existingTasksError } = await supabase
     .from("pest_calibration_tasks")
     .select("id")
-    .eq("template_id", template.id);
+    .eq("template_id", template.id)
+    .eq("organization_id", organizationId);
 
   if (existingTasksError) {
     return sendSafeError(res, 500, "Failed to load existing tasks.", "Calibration existing tasks error:", existingTasksError);
   }
 
   const existingTaskIds = new Set((existingTaskRows ?? []).map((t) => t.id as string));
+
+  // Every task and field id in the request must belong to this device's form
+  // (and each field to the task it is sent under). Checked before any write.
+  const existingFieldTask = new Map<string, string>();
+  if (existingTaskIds.size > 0) {
+    const { data: existingFieldRows, error: existingFieldsError } = await supabase
+      .from("pest_calibration_template_fields")
+      .select("id, task_id")
+      .eq("organization_id", organizationId)
+      .in("task_id", [...existingTaskIds]);
+    if (existingFieldsError) {
+      return sendSafeError(res, 500, "Failed to load existing fields.", "Calibration existing fields error:", existingFieldsError);
+    }
+    for (const f of existingFieldRows ?? []) existingFieldTask.set(f.id as string, f.task_id as string);
+  }
+  for (const t of tasksInput) {
+    if (t.id && !existingTaskIds.has(t.id)) {
+      return res.status(400).json({ message: `Task "${t.name}" is not part of this form. Reload the page and try again.` });
+    }
+    for (const f of t.fields) {
+      if (f.id && (!t.id || existingFieldTask.get(f.id) !== t.id)) {
+        return res.status(400).json({ message: `A field in "${t.name}" is not part of this task. Reload the page and try again.` });
+      }
+    }
+  }
   const incomingTaskIds = new Set(tasksInput.filter((t) => t.id).map((t) => t.id as string));
   const taskIdsToDelete = [...existingTaskIds].filter((id) => !incomingTaskIds.has(id));
 
@@ -597,6 +626,7 @@ devicesRouter.put("/pest/calibration/devices/:id/template", canEdit, async (req,
       .from("pest_calibration_tasks")
       .delete()
       .eq("template_id", template.id)
+      .eq("organization_id", organizationId)
       .in("id", taskIdsToDelete);
     if (deleteTasksError) {
       return sendSafeError(res, 500, "Failed to remove tasks.", "Calibration task delete error:", deleteTasksError);
@@ -612,7 +642,8 @@ devicesRouter.put("/pest/calibration/devices/:id/template", canEdit, async (req,
         min_rows: t.min_rows, max_rows: t.max_rows, updated_at: new Date().toISOString()
       })
       .eq("id", t.id as string)
-      .eq("template_id", template.id);
+      .eq("template_id", template.id)
+      .eq("organization_id", organizationId);
     if (updateTaskError) {
       return sendSafeError(res, 500, `Failed to update "${t.name}".`, "Calibration task update error:", updateTaskError);
     }
@@ -644,17 +675,7 @@ devicesRouter.put("/pest/calibration/devices/:id/template", canEdit, async (req,
   }
 
   // ── Step 2: diff fields (scoped within each task) ──
-  let existingFieldIds = new Set<string>();
-  if (existingTaskIds.size > 0) {
-    const { data: existingFieldRows, error: existingFieldsError } = await supabase
-      .from("pest_calibration_template_fields")
-      .select("id")
-      .in("task_id", [...existingTaskIds]);
-    if (existingFieldsError) {
-      return sendSafeError(res, 500, "Failed to load existing fields.", "Calibration existing fields error:", existingFieldsError);
-    }
-    existingFieldIds = new Set((existingFieldRows ?? []).map((f) => f.id as string));
-  }
+  const existingFieldIds = new Set(existingFieldTask.keys());
 
   const incomingFieldIds = new Set(tasksInput.flatMap((t) => t.fields).filter((f) => f.id).map((f) => f.id as string));
   const fieldIdsToDelete = [...existingFieldIds].filter((id) => !incomingFieldIds.has(id));
@@ -682,7 +703,8 @@ devicesRouter.put("/pest/calibration/devices/:id/template", canEdit, async (req,
             choice_options: f.choice_options, sort_order: f.sort_order, updated_at: new Date().toISOString()
           })
           .eq("id", f.id as string)
-          .eq("task_id", realTaskId);
+          .eq("task_id", realTaskId)
+          .eq("organization_id", organizationId);
         if (updateFieldError) throw updateFieldError;
       }
     }
@@ -723,7 +745,8 @@ devicesRouter.put("/pest/calibration/devices/:id/template", canEdit, async (req,
   const { error: templateUpdateError } = await supabase
     .from("pest_calibration_templates")
     .update({ updated_at: new Date().toISOString() })
-    .eq("id", template.id);
+    .eq("id", template.id)
+    .eq("organization_id", organizationId);
 
   if (templateUpdateError) {
     return sendSafeError(res, 500, "Failed to save calibration form settings.", "Calibration template update error:", templateUpdateError);
