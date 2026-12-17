@@ -269,7 +269,7 @@ function newClientKey(): string {
 export function MobilePestLogPage() {
   const { isOnline } = useOnlineStatus();
   const navigate = useNavigate();
-  const { role, permissions } = useMembership();
+  const { role, permissions, availableFeatures } = useMembership();
   const [todos, setTodos] = useState<PestTodo[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -325,7 +325,7 @@ export function MobilePestLogPage() {
   // get stuck showing a load error. Same pattern as
   // MobileIrrigationLogPage.tsx's fetchLogData().
   function redirectUnauthorized() {
-    navigate(getDefaultRoute(role, permissions), { replace: true });
+    navigate(getDefaultRoute(role, permissions, availableFeatures), { replace: true });
   }
 
   async function fetchTodos() {

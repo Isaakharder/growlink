@@ -1,10 +1,12 @@
 import { useNavigate } from "react-router-dom";
 import { supabase } from "../lib/supabase";
+import { confirmSignOut } from "../lib/signOut";
 
 export function NoAccessPage() {
   const navigate = useNavigate();
 
   async function handleSignOut() {
+    if (!(await confirmSignOut())) return;
     await supabase.auth.signOut();
     navigate("/login", { replace: true });
   }

@@ -179,7 +179,7 @@ function formatMetric(value: number | null, decimals = 2) {
 export function MobileIrrigationLogPage() {
   const { isOnline } = useOnlineStatus();
   const navigate = useNavigate();
-  const { role, permissions } = useMembership();
+  const { role, permissions, availableFeatures } = useMembership();
   const [pageState, setPageState] = useState<PageState>({ status: "loading" });
   // Save-time errors (validation, PUT failures) are a distinct concern from
   // the page's load state above -- kept separate so a save error can never
@@ -323,7 +323,7 @@ export function MobileIrrigationLogPage() {
         // refetch/invalidation mechanism in this app yet to attempt instead
         // -- see MembershipContext.tsx).
         setPageState({ status: "loading" });
-        navigate(getDefaultRoute(role, permissions), { replace: true });
+        navigate(getDefaultRoute(role, permissions, availableFeatures), { replace: true });
         return;
       }
 

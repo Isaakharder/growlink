@@ -16,7 +16,13 @@ const getUser = vi.fn();
 const maybeSingle = vi.fn();
 vi.mock("../../lib/supabase", () => ({
   supabase: {
-    auth: { getUser: () => getUser(), signOut: vi.fn() },
+    auth: { getUser: () => getUser(),
+      // The membership provider reads the local session (works offline);
+      // same signed-in user as getUser.
+      getSession: async () => {
+        const r = await getUser();
+        return { data: { session: r?.data?.user ? { user: r.data.user } : null }, error: null };
+      }, signOut: vi.fn() },
     from: () => ({ select: () => ({ eq: () => ({ maybeSingle: () => maybeSingle() }) }) })
   }
 }));

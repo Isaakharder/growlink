@@ -2,7 +2,7 @@ import { Link, NavLink, Outlet } from "react-router-dom";
 import { Capacitor } from "@capacitor/core";
 import { MembershipProvider } from "../../contexts/MembershipContext";
 import { usePermissions } from "../../hooks/usePermissions";
-import { Unauthorized } from "../auth/RequirePermission";
+import { AccessCheckFailed, Unauthorized } from "../auth/RequirePermission";
 import { OfflineBanner } from "../mobile/OfflineBanner";
 import { SyncStatusBar } from "../mobile/SyncStatusBar";
 import { useOfflineQueue } from "../../hooks/useOfflineQueue";
@@ -35,8 +35,8 @@ const MOBILE_PERMISSIONS = [
 ];
 
 function MobileLayoutInner() {
-  const { loading, canAny } = usePermissions();
-  const { queuePending, queueFailed, failureReasons, syncStatus, clearFailed } = useOfflineQueue();
+  const { loading, canAny, accessCheck } = usePermissions();
+  const { queuePending, queueFailed, queueBlocked, failureReasons, syncStatus, clearFailed } = useOfflineQueue();
   // The iOS/Android apps have no desktop: there the button isn't rendered at
   // all and the bar keeps its single-button layout.
   const showDesktop = !Capacitor.isNativePlatform();
@@ -94,13 +94,21 @@ function MobileLayoutInner() {
         <SyncStatusBar
           queuePending={queuePending}
           queueFailed={queueFailed}
+          queueBlocked={queueBlocked}
           failureReasons={failureReasons}
           syncStatus={syncStatus}
           onClearFailed={() => void clearFailed()}
         />
         {/* Show nothing while loading (avoids flash of restricted content).
             Deny access unless the user has mobile:access or any mobile feature permission. */}
-        {!loading && !canAny(MOBILE_PERMISSIONS) ? <Unauthorized /> : loading ? null : <Outlet />}
+        {loading ? null : accessCheck === "unavailable" ? (
+          // The server failed: offer a retry, not "no access".
+          <AccessCheckFailed />
+        ) : !canAny(MOBILE_PERMISSIONS) ? (
+          <Unauthorized />
+        ) : (
+          <Outlet />
+        )}
       </main>
 
       {nav}

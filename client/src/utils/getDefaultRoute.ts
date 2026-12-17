@@ -1,4 +1,5 @@
 import { MAINTENANCE_ACCESS_PERMISSIONS } from "../pages/maintenance/access";
+import { type FeatureKey, LEGACY_AVAILABLE_FEATURES, withoutUnavailableFeatureKeys } from "../lib/features";
 
 // Desktop permission keys — any one of these means the user has web/dashboard access.
 const DESKTOP_PERMISSIONS = [
@@ -54,13 +55,20 @@ const MOBILE_PERMISSIONS = [
  * "/mobile", since there's no desktop dashboard to send them to natively.
  * That redirect lives in the router, not here, so this function doesn't
  * need to know which build it's running under.
+ *
+ * Keys of features GrowLink hasn't enabled for the organization don't count
+ * (a member holding only Food Safety keys while Food Safety is off has no
+ * access). Without availableFeatures, every live feature is assumed.
  */
 export function getDefaultRoute(
   role: string | null,
-  permissions: Record<string, boolean>
+  rawPermissions: Record<string, boolean>,
+  availableFeatures: ReadonlySet<FeatureKey> = new Set(LEGACY_AVAILABLE_FEATURES)
 ): string {
   // Owners and admins bypass all permission checks; always send to dashboard.
   if (role === "owner" || role === "admin") return "/";
+
+  const permissions = withoutUnavailableFeatureKeys(rawPermissions, availableFeatures);
 
   // Any desktop permission → dashboard.
   if (DESKTOP_PERMISSIONS.some((k) => permissions[k] === true)) return "/";

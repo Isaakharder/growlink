@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link, NavLink, useLocation } from "react-router-dom";
 import { supabase } from "../../lib/supabase";
+import { confirmSignOut } from "../../lib/signOut";
 import { usePermissions } from "../../hooks/usePermissions";
 import { usePlatformAdmin } from "../../hooks/usePlatformAdmin";
 import { PLANT_STAGES_VIEW_PERMISSIONS } from "../../lib/plantStages";
@@ -157,6 +158,7 @@ export function Sidebar({ mobileOpen, onCloseMobile }: SidebarProps) {
   }, [can, canAny]);
 
   async function handleLogout() {
+    if (!(await confirmSignOut())) return;
     setIsLoggingOut(true);
     await supabase.auth.signOut();
     setIsLoggingOut(false);

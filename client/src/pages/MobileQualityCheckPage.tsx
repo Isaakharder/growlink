@@ -78,7 +78,7 @@ function safeNum(v: unknown): number {
 export function MobileQualityCheckPage() {
   const { isOnline } = useOnlineStatus();
   const navigate = useNavigate();
-  const { role, permissions } = useMembership();
+  const { role, permissions, availableFeatures } = useMembership();
   const [groups, setGroups] = useState<SetupGroup[]>([]);
   const [allRows, setAllRows] = useState<SetupRow[]>([]);
   const [employees, setEmployees] = useState<QualityEmployee[]>([]);
@@ -114,7 +114,7 @@ export function MobileQualityCheckPage() {
   // get stuck showing a load error. Same pattern as
   // MobileIrrigationLogPage.tsx's fetchLogData().
   function redirectUnauthorized() {
-    navigate(getDefaultRoute(role, permissions), { replace: true });
+    navigate(getDefaultRoute(role, permissions, availableFeatures), { replace: true });
   }
 
   async function load() {

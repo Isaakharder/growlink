@@ -1,6 +1,8 @@
 import { FormEvent, useEffect, useMemo, useState, type CSSProperties } from "react";
 import { apiFetch } from "../lib/api";
 import { supabase } from "../lib/supabase";
+import { usePermissions } from "../hooks/usePermissions";
+import { featureForPermissionKey } from "../lib/features";
 
 // ── types ────────────────────────────────────────────────────────────────────
 
@@ -126,6 +128,23 @@ function formatDate(value: string | null): string {
 // ── component ─────────────────────────────────────────────────────────────────
 
 export function SettingsPage() {
+  // Permissions of features GrowLink hasn't enabled for the organization are
+  // hidden and never sent; the server keeps any a member already holds, so
+  // they work again if GrowLink re-enables the feature.
+  const { hasFeature } = usePermissions();
+  const permissionGroups = useMemo(
+    () =>
+      PERMISSION_GROUPS.map((group) => ({
+        ...group,
+        perms: group.perms.filter((p) => {
+          const feature = featureForPermissionKey(p.key);
+          return !feature || hasFeature(feature);
+        }),
+      })).filter((group) => group.perms.length > 0),
+    [hasFeature]
+  );
+  const shownKeys = useMemo(() => new Set(permissionGroups.flatMap((g) => g.perms.map((p) => p.key))), [permissionGroups]);
+
   const [accessState, setAccessState] = useState<AccessState>("loading");
   const [invites, setInvites] = useState<InviteRow[]>([]);
   const [listError, setListError] = useState<string | null>(null);
@@ -217,7 +236,7 @@ export function SettingsPage() {
   function buildPermissionsObject(): Record<string, boolean> {
     const out: Record<string, boolean> = {};
     for (const [key, val] of Object.entries(checked)) {
-      if (val) out[key] = true;
+      if (val && shownKeys.has(key)) out[key] = true;
     }
     return out;
   }
@@ -326,7 +345,7 @@ export function SettingsPage() {
     setEditError(null);
     const permissions: Record<string, boolean> = {};
     for (const [key, val] of Object.entries(editChecked)) {
-      if (val) permissions[key] = true;
+      if (val && shownKeys.has(key)) permissions[key] = true;
     }
     const editingUser = users.find(u => u.membershipId === editingMembershipId);
     try {
@@ -603,7 +622,7 @@ export function SettingsPage() {
 
             <div style={{ marginBottom: "1rem" }}>
               <span style={labelStyle}>Permissions</span>
-              {PERMISSION_GROUPS.map(group => (
+              {permissionGroups.map(group => (
                 <div key={group.label} style={permGroupStyle}>
                   <span style={permGroupLabelStyle}>{group.label}</span>
                   <div style={permGridStyle}>
@@ -721,7 +740,7 @@ export function SettingsPage() {
                   <p style={{ margin: "0.2rem 0 0.5rem", fontSize: "0.78rem", color: "var(--text-muted)" }}>
                     Ignored for owner and admin — they have full access.
                   </p>
-                  {PERMISSION_GROUPS.map(group => (
+                  {permissionGroups.map(group => (
                     <div key={group.label} style={permGroupStyle}>
                       <span style={permGroupLabelStyle}>{group.label}</span>
                       <div style={permGridStyle}>
