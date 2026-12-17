@@ -31,6 +31,10 @@ import { AdminIntegrationsPage } from "../pages/AdminIntegrationsPage";
 import { ImportTemplateMappingPage } from "../pages/ImportTemplateMappingPage";
 import { AdminOrganizationsPage } from "../pages/AdminOrganizationsPage";
 import { PlatformCustomersPage } from "../pages/PlatformCustomersPage";
+import { OwnerCustomersPage } from "../pages/ownerDashboard/OwnerCustomersPage";
+import { OwnerCustomerDetailPage } from "../pages/ownerDashboard/OwnerCustomerDetailPage";
+import { OwnerFeaturePage } from "../pages/ownerDashboard/OwnerFeaturePage";
+import { OwnerHistoryPage } from "../pages/ownerDashboard/OwnerHistoryPage";
 import { AcceptInvitePage } from "../pages/AcceptInvitePage";
 import { NoAccessPage } from "../pages/NoAccessPage";
 import { SettingsPage } from "../pages/SettingsPage";
@@ -461,6 +465,24 @@ export const appRouteConfig: RouteObject[] = [
           {
             path: "admin/customers",
             element: <PlatformCustomersPage />
+          },
+          // GrowLink Owner dashboard: feature access per customer. Platform
+          // admins only (OwnerShell + every /api/admin/feature-access route).
+          {
+            path: "admin/access",
+            element: <OwnerCustomersPage />
+          },
+          {
+            path: "admin/access/customers/:organizationId",
+            element: <OwnerCustomerDetailPage />
+          },
+          {
+            path: "admin/access/features/:featureKey",
+            element: <OwnerFeaturePage />
+          },
+          {
+            path: "admin/access/history",
+            element: <OwnerHistoryPage />
           },
           {
             path: "admin/docklink",
