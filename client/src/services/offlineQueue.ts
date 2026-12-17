@@ -64,13 +64,12 @@ async function getCurrentUserId(): Promise<string | null> {
   return session?.user?.id ?? null;
 }
 
-// Old queue rows written before ownerUserId existed have it unset --
-// treated as belonging to whoever is currently signed in (the same
-// device/session that queued them, before this fix shipped), not silently
-// hidden or blocked.
+// Entries queued before ownerUserId existed (before 2026-07-25) have no owner.
+// Nobody can tell whose they are, so they belong to no one: they stay on the
+// device (never deleted), but are not shown to, counted for, cleared by or
+// sent as whoever signs in next. getUnownedItems() lists them for recovery.
 function belongsToCurrentUser(item: QueueItem, currentUserId: string | null): boolean {
-  if (!item.ownerUserId) return true;
-  return item.ownerUserId === currentUserId;
+  return !!currentUserId && !!item.ownerUserId && item.ownerUserId === currentUserId;
 }
 
 // ── IndexedDB helpers ────────────────────────────────────────────────────────
@@ -112,6 +111,10 @@ export async function enqueue(
   item: Pick<QueueItem, "module" | "url" | "method" | "body">
 ): Promise<QueueItem> {
   const userId = await getCurrentUserId();
+  // An entry without an owner could never be sent (see belongsToCurrentUser),
+  // so refuse it now, while the person can still act, rather than keep it
+  // where nobody will see it.
+  if (!userId) throw new Error("You're signed out. Sign in again to save this entry.");
   const organizationId = getAccessSnapshot(userId)?.organizationId ?? undefined;
   const db = await openDB();
   const full: QueueItem = {
@@ -119,7 +122,7 @@ export async function enqueue(
     createdAt: new Date().toISOString(),
     status: "pending",
     attempts: 0,
-    ownerUserId: userId ?? undefined,
+    ownerUserId: userId,
     organizationId,
     ...item,
   };
@@ -143,6 +146,15 @@ export async function getVisibleItems(): Promise<QueueItem[]> {
   const userId = await getCurrentUserId();
   const items = await getAllItems();
   return items.filter((item) => belongsToCurrentUser(item, userId));
+}
+
+/**
+ * Entries with no owner (queued before entries were tagged with their
+ * account). Not shown to anyone in the app; for support to export and review
+ * with the organization. Never sent automatically.
+ */
+export async function getUnownedItems(): Promise<QueueItem[]> {
+  return (await getAllItems()).filter((item) => !item.ownerUserId);
 }
 
 export async function getQueueCounts(): Promise<{ pending: number; failed: number; blocked: number }> {
@@ -178,7 +190,7 @@ export function canReleaseBlocked(
   if (item.status !== "blocked" || !access || access.source !== "server") return false;
   if (item.blockedAt && now - new Date(item.blockedAt).getTime() < BLOCKED_RELEASE_DELAY_MS) return false;
   if (!currentUserId || access.userId !== currentUserId) return false;
-  if (item.ownerUserId && item.ownerUserId !== currentUserId) return false;
+  if (!item.ownerUserId || item.ownerUserId !== currentUserId) return false;
   if (item.organizationId && item.organizationId !== access.organizationId) return false;
   const rule = MODULE_FEATURE[item.module];
   if (!rule) return true;

@@ -3,13 +3,14 @@ import { Outlet } from "react-router-dom";
 import { Sidebar } from "./Sidebar";
 import { getOrganizationName } from "../../lib/api";
 import { MembershipProvider, useMembership } from "../../contexts/MembershipContext";
+import { AccessCheckFailed } from "../auth/RequirePermission";
 
 // Inner component: can safely call useMembership() because MembershipProvider
 // is its ancestor (rendered by the exported AppLayout below).
 function AppLayoutInner() {
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [orgName, setOrgName] = useState<string | null | undefined>(undefined);
-  const { displayName, position } = useMembership();
+  const { displayName, position, accessCheck } = useMembership();
 
   useEffect(() => {
     getOrganizationName().then(setOrgName);
@@ -107,7 +108,9 @@ function AppLayoutInner() {
         </header>
 
         <main className="content-area">
-          <Outlet />
+          {/* The server failed before anything about the membership could be
+              read: a retry, rather than pages that look like access is gone. */}
+          {accessCheck === "unavailable" ? <AccessCheckFailed /> : <Outlet />}
         </main>
       </div>
     </div>

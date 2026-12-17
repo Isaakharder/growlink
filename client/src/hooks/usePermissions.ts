@@ -1,5 +1,5 @@
 import { useCallback } from "react";
-import { useMembership } from "../contexts/MembershipContext";
+import { type AccessCheck, useMembership } from "../contexts/MembershipContext";
 import { type FeatureKey, featureForPermissionKey } from "../lib/features";
 
 export type PermissionsHook = {
@@ -9,10 +9,12 @@ export type PermissionsHook = {
   canAny: (permissions: string[]) => boolean;
   // GrowLink has enabled the feature for the organization (lib/features.ts).
   hasFeature: (feature: FeatureKey) => boolean;
+  // Whether the server could be asked (see MembershipContext).
+  accessCheck: AccessCheck;
 };
 
 export function usePermissions(): PermissionsHook {
-  const { loading, role, permissions, availableFeatures } = useMembership();
+  const { loading, role, permissions, availableFeatures, accessCheck } = useMembership();
 
   const isOwnerOrAdmin = role === "owner" || role === "admin";
 
@@ -38,5 +40,5 @@ export function usePermissions(): PermissionsHook {
 
   const canAny = useCallback((keys: string[]): boolean => keys.some((k) => can(k)), [can]);
 
-  return { loading, isOwnerOrAdmin, can, canAny, hasFeature };
+  return { loading, isOwnerOrAdmin, can, canAny, hasFeature, accessCheck: accessCheck ?? "ok" };
 }

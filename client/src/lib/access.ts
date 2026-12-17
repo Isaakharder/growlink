@@ -6,6 +6,8 @@ import { apiFetch } from "./api";
 import { supabase } from "./supabase";
 import { type FeatureKey, FEATURE_ACCESS_CHANGED_EVENT, isFeatureKey, LEGACY_AVAILABLE_FEATURES, featureForPermissionKey } from "./features";
 
+export type EnforcementMode = "log" | "enforce";
+
 export type AccessSnapshot = {
   userId: string;
   organizationId: string | null;
@@ -14,13 +16,28 @@ export type AccessSnapshot = {
   position: string | null;
   permissions: Record<string, boolean>;
   availableFeatures: FeatureKey[];
+  // The server's FEATURE_ACCESS_ENFORCEMENT when it answered; null if unknown.
+  enforcement: EnforcementMode | null;
   // "server": fresh from /me/access. "cached": last copy on this device.
-  // "legacy": the server couldn't say (older server); every live feature.
-  source: "server" | "cached" | "legacy";
+  // "legacy": as before feature access existed (every live feature): an older
+  //   server, offline with no saved copy, or a server error in known log-only
+  //   mode.
+  // "unverified": a server error with the mode not known to be log-only and
+  //   no saved result for this account and organization. Role and permissions
+  //   come from the membership; feature pages show a retry state rather than
+  //   "not enabled", because an error is not a revocation. Menus still list
+  //   live features, and the server still decides every request.
+  source: "server" | "cached" | "legacy" | "unverified";
   loadedAt: string;
 };
 
+// Whether a load produced nothing usable because the server failed, as
+// opposed to nobody being signed in (null snapshot either way).
+export type AccessState = { snapshot: AccessSnapshot | null; unavailable: boolean };
+
 const STORAGE_PREFIX = "growlink:access:";
+// The enforcement mode the server last reported to this device (any account).
+const MODE_KEY = "growlink:access-mode";
 const ACCESS_SNAPSHOT_EVENT = "growlink:access-snapshot";
 
 let current: AccessSnapshot | null = null;
@@ -36,7 +53,12 @@ function readStored(userId: string): AccessSnapshot | null {
     if (!raw) return null;
     const parsed = JSON.parse(raw) as AccessSnapshot;
     if (parsed?.userId !== userId) return null;
-    return { ...parsed, availableFeatures: (parsed.availableFeatures ?? []).filter(isFeatureKey), source: "cached" };
+    return {
+      ...parsed,
+      availableFeatures: (parsed.availableFeatures ?? []).filter(isFeatureKey),
+      enforcement: parseMode(parsed.enforcement),
+      source: "cached"
+    };
   } catch {
     return null;
   }
@@ -51,6 +73,32 @@ function store(snapshot: AccessSnapshot) {
       // storage full or unavailable: the in-memory copy still works
     }
   }
+  window.dispatchEvent(new CustomEvent(ACCESS_SNAPSHOT_EVENT));
+}
+
+function parseMode(value: unknown): EnforcementMode | null {
+  return value === "log" || value === "enforce" ? value : null;
+}
+
+function rememberMode(mode: EnforcementMode) {
+  try {
+    localStorage.setItem(MODE_KEY, mode);
+  } catch {
+    // storage unavailable: the mode just stays unknown
+  }
+}
+
+/** The enforcement mode the server last reported on this device, if any. */
+export function knownEnforcementMode(): EnforcementMode | null {
+  try {
+    return parseMode(localStorage.getItem(MODE_KEY));
+  } catch {
+    return null;
+  }
+}
+
+function setCurrent(snapshot: AccessSnapshot | null) {
+  current = snapshot;
   window.dispatchEvent(new CustomEvent(ACCESS_SNAPSHOT_EVENT));
 }
 
@@ -99,25 +147,26 @@ async function legacyLoad(userId: string): Promise<AccessSnapshot | null> {
     position: row.position ?? null,
     permissions: toPermissions(row.permissions),
     availableFeatures: [...LEGACY_AVAILABLE_FEATURES],
+    enforcement: null,
     source: "legacy",
     loadedAt: new Date().toISOString()
   };
 }
 
 /**
- * Loads the user's access from the server. Falls back to the copy on this
- * device when offline, and to the old direct membership read when the
- * server has no /me/access (all live features, as before). Returns null when
- * nobody is signed in or nothing can be determined.
+ * Loads the user's access from the server. Offline, it uses the copy saved on
+ * this device; with a server that has no /me/access, the old direct
+ * membership read (all live features, as before). A server error is never
+ * treated as a revocation; see AccessSnapshot.source.
  */
-export async function loadAccess(): Promise<AccessSnapshot | null> {
+export async function loadAccessState(): Promise<AccessState> {
   const {
     data: { session }
   } = await supabase.auth.getSession();
   const userId = session?.user?.id ?? null;
   if (!userId) {
     current = null;
-    return null;
+    return { snapshot: null, unavailable: false };
   }
 
   let res: Response | null = null;
@@ -138,6 +187,8 @@ export async function loadAccess(): Promise<AccessSnapshot | null> {
         : null;
     notAnAccessResponse = body === null;
     if (body) {
+      const enforcement = parseMode(body.enforcement);
+      if (enforcement) rememberMode(enforcement);
       const snapshot: AccessSnapshot = {
         userId,
         organizationId: typeof body.organizationId === "string" ? body.organizationId : null,
@@ -146,11 +197,12 @@ export async function loadAccess(): Promise<AccessSnapshot | null> {
         position: typeof body.position === "string" ? body.position : null,
         permissions: toPermissions(body.permissions),
         availableFeatures: Array.isArray(body.availableFeatures) ? body.availableFeatures.filter(isFeatureKey) : [],
+        enforcement,
         source: "server",
         loadedAt: new Date().toISOString()
       };
       store(snapshot);
-      return snapshot;
+      return { snapshot, unavailable: false };
     }
   }
 
@@ -158,29 +210,55 @@ export async function loadAccess(): Promise<AccessSnapshot | null> {
     // Server without /me/access: behave as before feature access existed.
     const legacy = await legacyLoad(userId).catch(() => null);
     if (legacy) store(legacy);
-    return legacy;
+    return { snapshot: legacy, unavailable: false };
   }
 
   if (res && (res.status === 401 || res.status === 403)) {
     // Signed out, or not in an organization: nothing to show.
     current = null;
-    return null;
+    return { snapshot: null, unavailable: false };
   }
 
-  // Offline, or the server couldn't check (5xx): last known access on this
-  // device, so features the organization doesn't have stay hidden.
-  const cached = readStored(userId);
-  if (cached) {
-    current = cached;
-    return cached;
+  if (!res) {
+    // Offline: the last copy on this device, else as before feature access
+    // existed (the server still refuses what the organization doesn't have).
+    const cached = readStored(userId);
+    if (cached) {
+      setCurrent(cached);
+      return { snapshot: cached, unavailable: false };
+    }
+    const legacy = await legacyLoad(userId).catch(() => null);
+    setCurrent(legacy);
+    return { snapshot: legacy, unavailable: false };
   }
+
+  // The server failed (5xx). Only enforce mode answers FEATURE_CHECK_FAILED.
+  const errorBody = (await res.json().catch(() => null)) as { code?: unknown } | null;
+  if (errorBody && errorBody.code === "FEATURE_CHECK_FAILED") rememberMode("enforce");
+
   const legacy = await legacyLoad(userId).catch(() => null);
-  if (!legacy) return null;
-  // Offline with no saved copy: as before feature access existed (the server
-  // still refuses what the organization doesn't have). Server error: keep
-  // role and permissions but hide every gated feature until it answers.
-  const fallback = res ? { ...legacy, availableFeatures: [] } : legacy;
-  current = fallback;
-  window.dispatchEvent(new CustomEvent(ACCESS_SNAPSHOT_EVENT));
-  return fallback;
+  // A saved result counts only for the same account and organization.
+  const cached = readStored(userId);
+  if (cached && (!legacy || cached.organizationId === legacy.organizationId)) {
+    setCurrent(cached);
+    return { snapshot: cached, unavailable: false };
+  }
+  if (!legacy) {
+    setCurrent(null);
+    return { snapshot: null, unavailable: true };
+  }
+  if (knownEnforcementMode() === "log") {
+    // Nothing is blocked in log-only mode: keep navigation as it is today.
+    const snapshot: AccessSnapshot = { ...legacy, enforcement: "log" };
+    setCurrent(snapshot);
+    return { snapshot, unavailable: false };
+  }
+  const snapshot: AccessSnapshot = { ...legacy, enforcement: knownEnforcementMode(), source: "unverified" };
+  setCurrent(snapshot);
+  return { snapshot, unavailable: false };
+}
+
+/** loadAccessState() for callers that only need the snapshot (e.g. the landing route). */
+export async function loadAccess(): Promise<AccessSnapshot | null> {
+  return (await loadAccessState()).snapshot;
 }

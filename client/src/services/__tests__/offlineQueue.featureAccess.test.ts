@@ -229,3 +229,111 @@ describe("signing out with unsent work", () => {
     expect(confirm).toHaveBeenCalledTimes(1);
   });
 });
+
+// Two accounts on one device: each sees and sends only their own entries.
+describe("shared device", () => {
+  const B = "user-b";
+  const accessB = () => access({ userId: B });
+  const yieldEntry = (url: string) => ({ module: "daily_yield" as const, url, method: "POST" as const, body: "{}" });
+
+  it("B can't see A's pending or blocked entries in counts, lists or the sign-out summary", async () => {
+    const q = await import("../offlineQueue");
+    await queueFoodSafetyEntry();
+    await blockOne();
+    sessionUser = B;
+    snapshot = accessB();
+    expect(await q.getVisibleItems()).toEqual([]);
+    expect(await q.getQueueCounts()).toEqual({ pending: 0, failed: 0, blocked: 0 });
+    expect(await q.getUnsentSummary()).toMatchObject({ pending: 0, failed: 0, blocked: 0 });
+    expect((await q.getAllItems()).length).toBe(2); // still on the device, for A
+  });
+
+  it("B's sync sends only B's entries and doesn't release A's blocked one; A's are sent when A is back", async () => {
+    const q = await import("../offlineQueue");
+    await blockOne();
+    respond = () => new Response("{}", { status: 503 }); // A's yield entry stays queued
+    snapshot = access();
+    await q.enqueue(yieldEntry("/api/yield/from-a"));
+    await q.syncQueue();
+
+    sessionUser = B;
+    snapshot = accessB();
+    ageBlocked();
+    respond = () => new Response("{}", { status: 200 });
+    await q.enqueue(yieldEntry("/api/yield/from-b"));
+    sent.length = 0;
+    await q.syncQueue();
+    expect(sent).toEqual(["/api/yield/from-b"]);
+    expect((await q.getAllItems()).map((i) => i.status).sort()).toEqual(["blocked", "pending"]);
+
+    sessionUser = USER;
+    snapshot = access();
+    sent.length = 0;
+    await q.syncQueue(); // releases A's blocked entry, sends A's yield entry
+    await q.syncQueue(); // sends the released one
+    expect(sent.sort()).toEqual(["/api/food-safety/mobile/cleaning-checklist/items/i1/check", "/api/yield/from-a"]);
+  });
+
+  it("B clearing failed entries leaves A's", async () => {
+    const q = await import("../offlineQueue");
+    await queueFoodSafetyEntry();
+    respond = () => new Response("{}", { status: 400 });
+    await q.syncQueue();
+    sessionUser = B;
+    await q.clearFailed();
+    expect((await q.getAllItems()).map((i) => i.status)).toEqual(["failed"]);
+  });
+});
+
+// Entries queued before entries were tagged with their account have no owner.
+// Nobody can tell whose they are, so they are kept but belong to no one.
+describe("entries without an owner", () => {
+  const unowned = (id: string, status: "pending" | "failed" | "blocked") =>
+    rows.set(id, {
+      id,
+      module: "food_safety",
+      url: `/api/food-safety/legacy/${id}`,
+      method: "POST",
+      body: "{}",
+      createdAt: "2026-07-01T08:00:00.000Z",
+      status,
+      attempts: status === "pending" ? 0 : 1,
+      ...(status === "blocked" ? { blockedFeature: "food_safety", blockedAt: "2026-07-01T09:00:00.000Z" } : {})
+    });
+
+  it("aren't shown, counted, cleared, released or sent for whoever signs in", async () => {
+    const q = await import("../offlineQueue");
+    unowned("old-pending", "pending");
+    unowned("old-failed", "failed");
+    unowned("old-blocked", "blocked");
+    for (const who of [USER, "user-b"]) {
+      sessionUser = who;
+      snapshot = access({ userId: who });
+      expect(await q.getVisibleItems()).toEqual([]);
+      expect(await q.getQueueCounts()).toEqual({ pending: 0, failed: 0, blocked: 0 });
+      expect(await q.getUnsentSummary()).toMatchObject({ pending: 0, failed: 0, blocked: 0 });
+      await q.clearFailed();
+      await q.syncQueue();
+    }
+    expect(sent).toEqual([]);
+    expect((await q.getAllItems()).map((i) => [i.id, i.status]).sort()).toEqual([
+      ["old-blocked", "blocked"],
+      ["old-failed", "failed"],
+      ["old-pending", "pending"]
+    ]);
+  });
+
+  it("stay on the device and can be listed for recovery", async () => {
+    const q = await import("../offlineQueue");
+    unowned("old-pending", "pending");
+    await queueFoodSafetyEntry();
+    expect((await q.getUnownedItems()).map((i) => i.id)).toEqual(["old-pending"]);
+  });
+
+  it("can't be created: queueing while signed out is refused instead of saved where nobody would see it", async () => {
+    const q = await import("../offlineQueue");
+    sessionUser = null;
+    await expect(queueFoodSafetyEntry()).rejects.toThrow("Sign in again to save this entry");
+    expect(await q.getAllItems()).toEqual([]);
+  });
+});

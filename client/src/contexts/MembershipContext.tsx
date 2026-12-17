@@ -8,8 +8,15 @@ import {
   type ReactNode,
 } from "react";
 import { supabase } from "../lib/supabase";
-import { loadAccess, onFeatureAccessChanged } from "../lib/access";
+import { loadAccessState, onFeatureAccessChanged } from "../lib/access";
 import type { FeatureKey } from "../lib/features";
+
+// "ok": access is known (from the server, or a saved copy for this account).
+// "unverified": the server failed and access to features couldn't be
+//   confirmed; feature pages offer a retry (never "not enabled").
+// "unavailable": the server failed and nothing about the membership could be
+//   read; pages offer a retry instead of "no access".
+export type AccessCheck = "ok" | "unverified" | "unavailable";
 
 export type MembershipState = {
   loading: boolean;
@@ -21,6 +28,7 @@ export type MembershipState = {
   // Features GrowLink has enabled for the organization (server-enforced; see
   // lib/features.ts). Empty while loading.
   availableFeatures: ReadonlySet<FeatureKey>;
+  accessCheck: AccessCheck;
   // Re-read access now (e.g. after the server refused a feature).
   refresh: () => Promise<void>;
 };
@@ -35,6 +43,7 @@ const defaultState: MembershipState = {
   position: null,
   organizationId: null,
   availableFeatures: NO_FEATURES,
+  accessCheck: "ok",
   refresh: async () => undefined,
 };
 
@@ -67,9 +76,9 @@ export function MembershipProvider({ children }: { children: ReactNode }) {
             ? user.user_metadata.full_name.trim()
             : (user?.email ?? null);
 
-        const access = await loadAccess();
+        const { snapshot: access, unavailable } = await loadAccessState();
         if (!access) {
-          setState({ ...defaultState, loading: false, displayName });
+          setState({ ...defaultState, loading: false, displayName, accessCheck: unavailable ? "unavailable" : "ok" });
           return;
         }
         setState({
@@ -80,9 +89,10 @@ export function MembershipProvider({ children }: { children: ReactNode }) {
           position: access.position,
           organizationId: access.organizationId,
           availableFeatures: new Set(access.availableFeatures),
+          accessCheck: access.source === "unverified" ? "unverified" : "ok",
         });
       } catch {
-        setState({ ...defaultState, loading: false });
+        setState({ ...defaultState, loading: false, accessCheck: "unavailable" });
       } finally {
         lastLoadRef.current = Date.now();
         inFlightRef.current = null;

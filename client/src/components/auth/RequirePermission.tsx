@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { usePermissions } from "../../hooks/usePermissions";
 import { useMembership } from "../../contexts/MembershipContext";
@@ -18,12 +18,19 @@ type Props = {
 // Returns null while membership is loading to avoid a flash of restricted
 // content; once loaded, shows FeatureNotEnabled when every required key
 // belongs to a feature GrowLink hasn't enabled for the organization (e.g. an
-// old Food Safety link), else Unauthorized if access is denied.
+// old Food Safety link), else Unauthorized if access is denied. When the
+// server couldn't be asked (MembershipContext accessCheck), shows a retry
+// state instead, so a server error never looks like lost access.
 export function RequirePermission({ permission, children }: Props) {
   const { loading, can, canAny, hasFeature } = usePermissions();
+  const { accessCheck } = useMembership();
 
   if (loading) return null;
+  if (accessCheck === "unavailable") return <AccessCheckFailed />;
   const keys = Array.isArray(permission) ? permission : [permission];
+  if (accessCheck === "unverified" && keys.every((key) => featureForPermissionKey(key) !== null)) {
+    return <AccessCheckFailed />;
+  }
   const allowed = Array.isArray(permission) ? canAny(permission) : can(permission);
   if (!allowed) {
     const featureOff = keys.every((key) => {
@@ -54,6 +61,30 @@ export function FeatureNotEnabled() {
   );
 }
 
+// The server couldn't confirm access (an error, not a decision). Nothing is
+// taken away; the user can retry, and access is also re-read on focus.
+export function AccessCheckFailed() {
+  const { refresh } = useMembership();
+  const [retrying, setRetrying] = useState(false);
+  async function retry() {
+    setRetrying(true);
+    try {
+      await refresh();
+    } finally {
+      setRetrying(false);
+    }
+  }
+  return (
+    <div role="alert" style={noticeStyle}>
+      <p style={noticeTitleStyle}>We couldn't check your access right now.</p>
+      <p style={noticeTextStyle}>Nothing has changed on your account. Please try again in a moment.</p>
+      <button type="button" onClick={() => void retry()} disabled={retrying} style={{ ...homeLinkStyle, border: "none", cursor: "pointer" }}>
+        {retrying ? "Trying again…" : "Try again"}
+      </button>
+    </div>
+  );
+}
+
 const noticeStyle = {
   display: "flex",
   flexDirection: "column",
@@ -69,6 +100,12 @@ const noticeTitleStyle = {
   fontSize: "1.05rem",
   fontWeight: 600,
   color: "var(--text)",
+} as const;
+
+const noticeTextStyle = {
+  margin: 0,
+  fontSize: "0.88rem",
+  color: "var(--text-muted)",
 } as const;
 
 const homeLinkStyle = {

@@ -17,6 +17,7 @@ const setMembership = (role: string, permissions: Record<string, boolean>, featu
     position: null,
     organizationId: "org-1",
     availableFeatures: new Set(features),
+    accessCheck: "ok",
     refresh: async () => undefined
   };
 };
