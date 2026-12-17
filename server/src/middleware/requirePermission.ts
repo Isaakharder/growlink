@@ -1,5 +1,8 @@
 import { type NextFunction, type Request, type Response } from "express";
 import { supabase } from "../config/supabase";
+import { type FeatureKey, featureForPermissionKey } from "../config/features";
+import { decideFeature } from "../lib/featureAccess";
+import { featureCheckFailed, featureNotEnabled } from "./requireFeature";
 
 // ── internal helpers ──────────────────────────────────────────────────────────
 
@@ -54,20 +57,51 @@ async function fetchPermissions(
   return isPlainObject(raw) ? raw : {};
 }
 
-// Core check: owner/admin bypass → then permissions[key] === true for any key.
-async function hasPermission(
-  userId: string,
-  organizationId: string,
-  permissionKeys: string[]
-): Promise<boolean> {
+type PermissionDecision =
+  | { kind: "allow" }
+  | { kind: "deny" }
+  | { kind: "feature_off"; feature: FeatureKey }
+  | { kind: "error" };
+
+// Core check.
+//  1. Feature gate: a key that belongs to a feature the organization doesn't
+//     have (config/features.ts) is dropped, for every role. If nothing is
+//     left, the answer is "feature not enabled". In log mode nothing is
+//     dropped; would-be blocks are recorded instead.
+//  2. Owner/admin bypass for the keys that remain.
+//  3. Members: permissions[key] === true for any remaining key.
+async function decide(req: Request, permissionKeys: string[]): Promise<PermissionDecision> {
+  const userId = req.userId as string;
+  const organizationId = req.organizationId;
   const role = await fetchRole(userId, organizationId);
 
-  if (!role) return false;
-  if (role === "owner" || role === "admin") return true;
+  if (!role) return { kind: "deny" };
+
+  const usable: string[] = [];
+  let offFeature: FeatureKey | null = null;
+  let lookupFailed = false;
+  for (const key of permissionKeys) {
+    const feature = featureForPermissionKey(key);
+    if (!feature) {
+      usable.push(key);
+      continue;
+    }
+    const decision = await decideFeature(req, feature, role);
+    if (decision === "allow") usable.push(key);
+    else if (decision === "error") lookupFailed = true;
+    else offFeature ??= feature;
+  }
+  if (usable.length === 0) {
+    if (lookupFailed) return { kind: "error" };
+    if (offFeature) return { kind: "feature_off", feature: offFeature };
+    return { kind: "deny" };
+  }
+
+  if (role === "owner" || role === "admin") return { kind: "allow" };
 
   // Only hit the DB a second time for regular members.
   const permissions = await fetchPermissions(userId, organizationId);
-  const granted = permissionKeys.some((key) => permissions[key] === true);
+  const granted = usable.some((key) => permissions[key] === true);
 
   console.log(
     "requirePermission: uid=%s org=%s role=%s keys=%s granted=%s",
@@ -78,7 +112,14 @@ async function hasPermission(
     granted
   );
 
-  return granted;
+  return granted ? { kind: "allow" } : { kind: "deny" };
+}
+
+function respond(decision: PermissionDecision, res: Response, next: NextFunction) {
+  if (decision.kind === "allow") return next();
+  if (decision.kind === "feature_off") return featureNotEnabled(res, decision.feature);
+  if (decision.kind === "error") return featureCheckFailed(res);
+  return res.status(403).json({ message: "You do not have permission to access this resource." });
 }
 
 // ── exported middleware factories ─────────────────────────────────────────────
@@ -87,8 +128,9 @@ async function hasPermission(
  * Express middleware factory. Must run after requireOrganizationContext so
  * req.userId and req.organizationId are already set.
  *
- * Owners and admins pass unconditionally.
- * Members must have memberships.permissions[permissionKey] === true.
+ * The key's feature (if any) must be enabled for the organization — this
+ * applies to everyone. Then owners and admins pass; members need
+ * memberships.permissions[permissionKey] === true.
  *
  * Usage in a route file:
  *   router.get("/foo", requirePermission("yield:view"), handler);
@@ -103,13 +145,7 @@ export function requirePermission(permissionKey: string) {
       return res.status(401).json({ message: "Authentication required." });
     }
 
-    const allowed = await hasPermission(req.userId, req.organizationId, [permissionKey]);
-
-    if (!allowed) {
-      return res.status(403).json({ message: "You do not have permission to access this resource." });
-    }
-
-    return next();
+    return respond(await decide(req, [permissionKey]), res, next);
   };
 }
 
@@ -131,12 +167,6 @@ export function requireAnyPermission(permissionKeys: string[]) {
       return res.status(401).json({ message: "Authentication required." });
     }
 
-    const allowed = await hasPermission(req.userId, req.organizationId, permissionKeys);
-
-    if (!allowed) {
-      return res.status(403).json({ message: "You do not have permission to access this resource." });
-    }
-
-    return next();
+    return respond(await decide(req, permissionKeys), res, next);
   };
 }

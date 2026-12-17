@@ -2,6 +2,7 @@ import { Router, Request, Response } from "express";
 import { supabase } from "../config/supabase";
 import { sendSafeError } from "../utils/safeError";
 import { requirePermission } from "../middleware/requirePermission";
+import { featurePermissionLock } from "../lib/featureAccess";
 import {
   type Actor,
   type TargetMembership,
@@ -153,7 +154,7 @@ usersRouter.patch("/users/:membershipId", canManageUsers, async (req: Request, r
   }
 
   if ("permissions" in body) {
-    const merged = mergePermissions(actor, storedPermissions, body.permissions);
+    const merged = mergePermissions(actor, storedPermissions, body.permissions, await featurePermissionLock(req));
     if (!merged.ok) return res.status(merged.status).json({ message: merged.message, code: merged.code });
     if (actor.userId === target.userId && !samePermissions(merged.value, storedPermissions)) {
       return res.status(403).json({ message: "You can't change your own permissions.", code: "self_change" });

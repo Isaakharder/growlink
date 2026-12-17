@@ -3,6 +3,10 @@ import express from "express";
 import { createApiLimiter, createStrictLimiter, createPreviewLimiter } from "./middleware/rateLimiters";
 import { requireOrganizationContext } from "./middleware/requireOrganizationContext";
 import { adminCustomersRouter } from "./routes/adminCustomers";
+import { adminFeatureAccessRouter } from "./routes/adminFeatureAccess";
+import { accessRouter } from "./routes/access";
+import { requireFeature } from "./middleware/requireFeature";
+import { FEATURES, FEATURE_KEYS } from "./config/features";
 import { adminDocklinkIntegrationsRouter } from "./routes/adminDocklinkIntegrations";
 import { adminOrganizationsRouter } from "./routes/adminOrganizations";
 import { adminFlowMasterImportRunsRouter } from "./routes/adminFlowMasterImportRuns";
@@ -120,6 +124,7 @@ app.use("/api/csv-templates", strictLimiter);
 
 app.use("/api", healthRouter);
 app.use("/api", adminCustomersRouter);
+app.use("/api", adminFeatureAccessRouter);
 app.use("/api", adminDocklinkIntegrationsRouter);
 app.use("/api", adminOrganizationsRouter);
 app.use("/api", adminFlowMasterImportRunsRouter);
@@ -132,6 +137,15 @@ app.use("/api", agentRouter);
 app.use("/api", climateImportRouter);
 app.use("/api", invitesPublicRouter);
 app.use("/api", requireOrganizationContext);
+// Feature access (config/features.ts): every API path of a feature GrowLink
+// hasn't enabled for the organization is refused, for every role, before any
+// route below runs. Log-only until FEATURE_ACCESS_ENFORCEMENT=enforce.
+for (const key of FEATURE_KEYS) {
+  for (const prefix of FEATURES[key].apiPrefixes) {
+    app.use(`/api${prefix}`, requireFeature(key));
+  }
+}
+app.use("/api", accessRouter);
 app.use("/api", agentPendingImportsRouter);
 app.use("/api", invitesRouter);
 app.use("/api", usersRouter);

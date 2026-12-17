@@ -4,6 +4,7 @@ import { supabase } from "../config/supabase";
 import { sendSafeError } from "../utils/safeError";
 import { requirePermission } from "../middleware/requirePermission";
 import { isMemberRole, mergePermissions } from "../lib/membershipPolicy";
+import { featurePermissionLock } from "../lib/featureAccess";
 
 // ── helpers ──────────────────────────────────────────────────────────────────
 
@@ -401,7 +402,12 @@ invitesRouter.post("/invites", async (req: Request, res: Response) => {
   if (!isMemberRole(actorRole)) {
     return res.status(403).json({ message: "You do not have permission to invite users." });
   }
-  const merged = mergePermissions({ userId, role: actorRole }, {}, permissions == null ? {} : permissions);
+  const merged = mergePermissions(
+    { userId, role: actorRole },
+    {},
+    permissions == null ? {} : permissions,
+    await featurePermissionLock(req)
+  );
   if (!merged.ok) {
     return res.status(merged.status).json({ message: merged.message, code: merged.code });
   }
