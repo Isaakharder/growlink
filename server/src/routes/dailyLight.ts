@@ -1,12 +1,14 @@
 import { Router } from "express";
 import { supabase } from "../config/supabase";
 import { sendSafeError } from "../utils/safeError";
-import { requireAnyPermission } from "../middleware/requirePermission";
+import { requireAnyPermission, requirePermission } from "../middleware/requirePermission";
 
 const router = Router();
 
-// Requires the same permission as the Environment page gate.
-const canAccess = requireAnyPermission(["irrigation:view"]);
+// Reading needs the Environment page's permission; adding or deleting
+// entries needs Irrigation — Edit.
+const canAccess = requireAnyPermission(["irrigation:view", "irrigation:edit"]);
+const canEdit = requirePermission("irrigation:edit");
 
 function isValidDateString(value: string): boolean {
   return /^\d{4}-\d{2}-\d{2}$/.test(value);
@@ -40,7 +42,7 @@ router.get("/daily-light", canAccess, async (req, res) => {
 
 // POST /api/daily-light
 // Upserts one entry per organization per date.
-router.post("/daily-light", canAccess, async (req, res) => {
+router.post("/daily-light", canEdit, async (req, res) => {
   const orgId = req.organizationId;
   const body = req.body as Record<string, unknown>;
 
@@ -83,7 +85,7 @@ router.post("/daily-light", canAccess, async (req, res) => {
 
 // DELETE /api/daily-light/:id
 // Deletes by id scoped to the caller's organization.
-router.delete("/daily-light/:id", canAccess, async (req, res) => {
+router.delete("/daily-light/:id", canEdit, async (req, res) => {
   const orgId = req.organizationId;
   const { id } = req.params;
 

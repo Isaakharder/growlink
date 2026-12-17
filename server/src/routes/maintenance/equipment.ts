@@ -15,6 +15,7 @@ import { parseOptionalString, parseRequiredString, parseEnum, MaintenanceValidat
 import { ensureCategoryExists, ensureLocationExists, MaintenanceNotFoundError } from "./services/ensureExists";
 import { todayInOrgTimezone } from "../foodSafety/services/checklistPeriod";
 import { compareDateStrings } from "./services/dueDateCalc";
+import { ilikeAnyFilter } from "../../utils/postgrestSearch";
 
 const equipmentRouter = Router();
 
@@ -123,8 +124,8 @@ equipmentRouter.get("/maintenance/equipment", canView, async (req, res) => {
     .order("name", { ascending: true });
 
   if (typeof search === "string" && search.trim()) {
-    const term = search.trim();
-    query = query.or(`name.ilike.%${term}%,asset_code.ilike.%${term}%`);
+    const filter = ilikeAnyFilter(["name", "asset_code"], search);
+    if (filter) query = query.or(filter);
   }
   if (typeof category_id === "string" && category_id) query = query.eq("category_id", category_id);
   if (typeof location_id === "string" && location_id) query = query.eq("location_id", location_id);

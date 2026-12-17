@@ -47,58 +47,45 @@ function firstConfiguredCorsOrigin(): string | null {
   return null;
 }
 
-function appBaseUrl(req: Request): string {
-  const candidates = [
-    normalizedOrigin(process.env.APP_URL),
-    normalizedOrigin(process.env.SUPABASE_INVITE_REDIRECT_TO),
-    normalizedOrigin(req.get("origin") ?? undefined),
-    firstConfiguredCorsOrigin(),
-    "http://localhost:5173",
-  ];
-
-  for (const candidate of candidates) {
-    if (candidate) return candidate;
-  }
-
-  return "http://localhost:5173";
+export function isProductionEnvironment(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.NODE_ENV === "production" || env.RAILWAY_ENVIRONMENT_NAME === "production";
 }
 
-function buildInviteUrl(req: Request, token: string): string {
-  return `${appBaseUrl(req)}/invite/accept?token=${encodeURIComponent(token)}`;
+/**
+ * The app address invite links point at. Only server configuration is
+ * trusted, never anything from the request. In production APP_URL (or
+ * SUPABASE_INVITE_REDIRECT_TO) must be set; without it invites are refused.
+ */
+export function inviteAppBaseUrl(env: NodeJS.ProcessEnv = process.env): string | null {
+  const configured = normalizedOrigin(env.APP_URL) ?? normalizedOrigin(env.SUPABASE_INVITE_REDIRECT_TO);
+  if (configured) return configured;
+  if (isProductionEnvironment(env)) return null;
+  return firstConfiguredCorsOrigin() ?? "http://localhost:5173";
+}
+
+function buildInviteUrl(baseUrl: string, token: string): string {
+  return `${baseUrl}/invite/accept?token=${encodeURIComponent(token)}`;
+}
+
+function inviteLinksNotConfigured(res: Response) {
+  console.error("[invite] APP_URL is not configured; refusing to create invite links.");
+  return res.status(503).json({ message: "Invites are not available right now. Please contact GrowLink support." });
+}
+
+function bearerToken(req: Request): string | null {
+  const match = /^Bearer\s+(.+)$/i.exec(req.get("authorization") ?? "");
+  return match ? match[1].trim() : null;
+}
+
+/** Supabase Auth says this email already has an account. */
+function isAlreadyRegisteredError(error: { message?: string; code?: string; status?: number } | null): boolean {
+  if (!error) return false;
+  if (error.code === "email_exists" || error.code === "user_already_exists") return true;
+  const msg = (error.message ?? "").toLowerCase();
+  return msg.includes("already been registered") || msg.includes("already registered") || msg.includes("already exists");
 }
 
 const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
-
-async function findAuthUserIdByEmail(email: string): Promise<string | null> {
-  const normalized = email.trim().toLowerCase();
-
-  // Auth user lists are paginated; walk a bounded set of pages to find a match.
-  for (let page = 1; page <= 10; page += 1) {
-    const { data, error } = await supabase.auth.admin.listUsers({
-      page,
-      perPage: 200,
-    });
-
-    if (error) {
-      console.warn("findAuthUserIdByEmail: listUsers failed", {
-        page,
-        code: error.code,
-        message: error.message,
-      });
-      return null;
-    }
-
-    const users = data?.users ?? [];
-    const match = users.find((u) => (u.email ?? "").trim().toLowerCase() === normalized);
-    if (match?.id) return match.id;
-
-    if (users.length < 200) {
-      break;
-    }
-  }
-
-  return null;
-}
 
 // ── authorization ─────────────────────────────────────────────────────────────
 
@@ -212,133 +199,78 @@ invitesPublicRouter.get("/invites/validate", async (req: Request, res: Response)
 });
 
 // POST /api/invites/accept
-// Creates a Supabase Auth user, creates their membership, and marks the invite accepted.
+// The caller must be signed in (Authorization: Bearer) as the account whose
+// confirmed email address the invite was sent to. Proving that is Supabase
+// Auth's job (the invite email's link, an emailed sign-in link, or a password
+// sign-in); this route never creates, confirms or changes an account. The
+// invite is consumed and the membership created in one transaction
+// (accept_organization_invite, migration 0172).
+const ACCEPT_ERRORS: Record<string, { status: number; code: string; message: string }> = {
+  invite_not_found: { status: 404, code: "invite_not_found", message: "Invite not found or already used." },
+  invite_already_accepted: { status: 409, code: "invite_already_accepted", message: "This invite has already been accepted." },
+  invite_expired: { status: 410, code: "invite_expired", message: "This invite has expired. Ask your administrator to send a new one." },
+  invite_email_mismatch: {
+    status: 403,
+    code: "invite_email_mismatch",
+    message: "This invite was sent to a different email address. Sign in with the invited email address."
+  },
+  already_member: {
+    status: 409,
+    code: "already_member",
+    message: "This account already belongs to an organization on GrowLink."
+  }
+};
+
 invitesPublicRouter.post("/invites/accept", async (req: Request, res: Response) => {
-  const body = req.body as Record<string, unknown>;
-  const { token, name, password } = body;
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const token = body.token;
 
   if (typeof token !== "string" || token.trim().length === 0) {
     return res.status(400).json({ message: "token is required." });
   }
 
-  if (typeof password !== "string" || password.length < 8) {
-    return res.status(400).json({ message: "password must be at least 8 characters." });
+  const jwt = bearerToken(req);
+  if (!jwt) {
+    return res.status(401).json({
+      code: "sign_in_required",
+      message: "Please reload this page and confirm your email address to accept the invite."
+    });
   }
 
-  const tokenHash = hashToken(token.trim());
-
-  const { data: invite, error: inviteError } = await supabase
-    .from("organization_invites")
-    .select("id, email, position, permissions, expires_at, accepted_at, organization_id")
-    .eq("token_hash", tokenHash)
-    .maybeSingle();
-
-  if (inviteError) {
-    return sendSafeError(res, 500, "Failed to look up invite.", "Invite accept lookup error:", inviteError);
+  const { data: authData, error: authError } = await supabase.auth.getUser(jwt);
+  const user = authData?.user;
+  if (authError || !user) {
+    return res.status(401).json({
+      code: "sign_in_required",
+      message: "Your sign-in has expired. Please reload this page and try again."
+    });
   }
 
-  if (!invite) {
-    return res.status(404).json({ message: "Invite not found or already used." });
+  if (!user.email || !user.email_confirmed_at) {
+    return res.status(403).json({
+      code: "email_not_confirmed",
+      message: "Confirm your email address before accepting the invite."
+    });
   }
 
-  const inv = invite as {
-    id: string;
-    email: string;
-    position: string | null;
-    permissions: unknown;
-    expires_at: string;
-    accepted_at: string | null;
-    organization_id: string;
-  };
-
-  if (inv.accepted_at) {
-    return res.status(409).json({ message: "This invite has already been accepted." });
-  }
-
-  if (new Date(inv.expires_at) < new Date()) {
-    return res.status(410).json({ message: "This invite has expired." });
-  }
-
-  const fullName =
-    typeof name === "string" && name.trim().length > 0 ? name.trim() : undefined;
-
-  let userId: string;
-  let createdAuthUser = false;
-
-  const { data: authData, error: createError } = await supabase.auth.admin.createUser({
-    email: inv.email,
-    password,
-    user_metadata: fullName ? { full_name: fullName } : {},
-    email_confirm: true,
+  const { data, error } = await supabase.rpc("accept_organization_invite", {
+    p_token_hash: hashToken(token.trim()),
+    p_user_id: user.id,
+    p_user_email: user.email
   });
 
-  if (!createError && authData?.user) {
-    createdAuthUser = true;
-    userId = authData.user.id;
-  } else {
-    const msg = (createError?.message ?? "").toLowerCase();
-    if (msg.includes("already") || msg.includes("exists") || msg.includes("registered")) {
-      const existingUserId = await findAuthUserIdByEmail(inv.email);
-      if (!existingUserId) {
-        return res.status(409).json({
-          message: "An account with this email already exists. Please sign in instead.",
-        });
-      }
-
-      const { data: updatedInviteUser, error: updateInviteUserError } = await supabase.auth.admin.updateUserById(
-        existingUserId,
-        {
-          password,
-          email_confirm: true,
-          user_metadata: fullName ? { full_name: fullName } : undefined,
-        }
-      );
-
-      if (updateInviteUserError) {
-        return sendSafeError(
-          res,
-          500,
-          "Failed to prepare invited account.",
-          "Invite accept updateUserById error:",
-          updateInviteUserError
-        );
-      }
-
-      userId = updatedInviteUser.user?.id ?? existingUserId;
-    } else {
-      return sendSafeError(res, 500, "Failed to create account.", "Invite accept createUser error:", createError);
+  if (error) {
+    const known = ACCEPT_ERRORS[(error.message ?? "").trim()];
+    if (known) {
+      return res.status(known.status).json({ code: known.code, message: known.message });
     }
+    return sendSafeError(res, 500, "Failed to accept invite.", "Invite accept error:", error);
   }
 
-  const safePermissions = isPlainObject(inv.permissions) ? inv.permissions : {};
+  const row = (Array.isArray(data) ? data[0] : data) as { invite_id?: string; organization_id?: string } | null;
+  console.log(`Invite accepted: inviteId=${row?.invite_id ?? "?"} org=${row?.organization_id ?? "?"} userId=${user.id}`);
 
-  const { error: membershipError } = await supabase.from("memberships").insert({
-    organization_id: inv.organization_id,
-    user_id: userId,
-    role: "member",
-    position: inv.position,
-    permissions: safePermissions,
-  });
-
-  if (membershipError) {
-    // Roll back only users created by this request; never delete pre-invited users.
-    if (createdAuthUser) {
-      await supabase.auth.admin.deleteUser(userId);
-    }
-    return sendSafeError(res, 500, "Failed to create membership.", "Invite accept membership error:", membershipError);
-  }
-
-  // Best-effort — if this fails the user is already a valid member.
-  await supabase
-    .from("organization_invites")
-    .update({ accepted_at: new Date().toISOString() })
-    .eq("id", inv.id);
-
-  console.log(
-    `Invite accepted: inviteId=${inv.id} org=${inv.organization_id} userId=${userId} email=${inv.email}`
-  );
-
-  return res.status(201).json({ success: true, message: "Account created successfully." });
+  return res.status(201).json({ success: true });
 });
 
 // ── protected router ──────────────────────────────────────────────────────────
@@ -413,10 +345,13 @@ invitesRouter.post("/invites", async (req: Request, res: Response) => {
   }
   const safePermissions = merged.value;
 
+  const baseUrl = inviteAppBaseUrl();
+  if (!baseUrl) return inviteLinksNotConfigured(res);
+
   const token = generateToken();
   const tokenHash = hashToken(token);
   const expiresAt = new Date(Date.now() + SEVEN_DAYS_MS).toISOString();
-  const inviteUrl = buildInviteUrl(req, token);
+  const inviteUrl = buildInviteUrl(baseUrl, token);
 
   console.log("[invite:create] normalized payload", {
     organizationId,
@@ -426,14 +361,11 @@ invitesRouter.post("/invites", async (req: Request, res: Response) => {
     hasPosition: safePosition !== null,
     permissionCount: Object.keys(safePermissions).length,
     expiresAt,
-    inviteUrl,
   });
 
+  // Never put the invite token (or link) in account metadata or logs.
   const inviteDataPayload = {
     growlinkInviteType: "organization",
-    organizationId,
-    invitedBy: userId,
-    inviteToken: token,
     mustSetPassword: true,
   };
 
@@ -441,7 +373,6 @@ invitesRouter.post("/invites", async (req: Request, res: Response) => {
     provider: "supabase.auth.admin.inviteUserByEmail",
     attempted: true,
     email: normalizedEmail,
-    inviteUrl,
   });
 
   const { data: emailInviteData, error: emailInviteError } = await supabase.auth.admin.inviteUserByEmail(
@@ -452,7 +383,12 @@ invitesRouter.post("/invites", async (req: Request, res: Response) => {
     }
   );
 
-  if (emailInviteError || !emailInviteData?.user) {
+  // An address that already has a GrowLink account gets no Supabase invite
+  // email; the inviter shares the link, and the person signs in with their
+  // existing account to accept it.
+  const existingAccount = Boolean(emailInviteError) && isAlreadyRegisteredError(emailInviteError);
+
+  if (!existingAccount && (emailInviteError || !emailInviteData?.user)) {
     console.error("[invite:create] email provider failed", {
       organizationId,
       userId,
@@ -471,7 +407,8 @@ invitesRouter.post("/invites", async (req: Request, res: Response) => {
     );
   }
 
-  const invitedUserId = emailInviteData.user.id;
+  const invitedUserId = emailInviteData?.user?.id ?? null;
+  const emailSent = !existingAccount;
 
   const { data: invite, error } = await supabase
     .from("organization_invites")
@@ -519,7 +456,7 @@ invitesRouter.post("/invites", async (req: Request, res: Response) => {
     `Invite created: org=${organizationId} email=${normalizedEmail} by=${userId} expires=${expiresAt}`
   );
 
-  return res.status(201).json({ success: true, invite, inviteUrl, emailSent: true });
+  return res.status(201).json({ success: true, invite, inviteUrl, emailSent });
 });
 
 // GET /api/invites — list all invites for the current organization.
@@ -601,10 +538,13 @@ invitesRouter.post("/invites/:id/resend", requirePermission("admin:invite_users"
     return res.status(409).json({ message: "Cannot resend an already accepted invite." });
   }
 
+  const baseUrl = inviteAppBaseUrl();
+  if (!baseUrl) return inviteLinksNotConfigured(res);
+
   const token = generateToken();
   const tokenHash = hashToken(token);
   const expiresAt = new Date(Date.now() + SEVEN_DAYS_MS).toISOString();
-  const inviteUrl = buildInviteUrl(req, token);
+  const inviteUrl = buildInviteUrl(baseUrl, token);
 
   const { error: updateError } = await supabase
     .from("organization_invites")
@@ -620,19 +560,17 @@ invitesRouter.post("/invites/:id/resend", requirePermission("admin:invite_users"
     redirectTo: inviteUrl,
     data: {
       growlinkInviteType: "organization",
-      organizationId,
-      invitedBy: req.userId,
-      inviteToken: token,
       mustSetPassword: true,
     },
   });
 
-  if (emailError) {
+  const existingAccount = Boolean(emailError) && isAlreadyRegisteredError(emailError);
+  if (emailError && !existingAccount) {
     return sendSafeError(res, 500, "Failed to resend invite email.", "Invite resend email error:", emailError);
   }
 
-  console.log(`Invite resent: inviteId=${id} org=${organizationId} email=${inv.email} by=${req.userId ?? "unknown"}`);
-  return res.json({ success: true });
+  console.log(`Invite resent: inviteId=${id} org=${organizationId} by=${req.userId ?? "unknown"} emailSent=${!existingAccount}`);
+  return res.json({ success: true, inviteUrl, emailSent: !existingAccount });
 });
 
 export { invitesPublicRouter, invitesRouter };

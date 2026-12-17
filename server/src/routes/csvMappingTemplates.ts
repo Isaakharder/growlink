@@ -2502,7 +2502,8 @@ function requireUserId(req: import("express").Request, res: import("express").Re
   return req.userId;
 }
 
-csvMappingTemplatesRouter.post("/csv-templates/parse-grid", canView, upload.single("file"), async (req, res) => {
+// Parsing stores the uploaded file for reuse, so it needs edit access.
+csvMappingTemplatesRouter.post("/csv-templates/parse-grid", canEdit, upload.single("file"), async (req, res) => {
   if (!req.file) {
     return res.status(400).json({ message: "No CSV file was uploaded." });
   }
@@ -2739,6 +2740,23 @@ csvMappingTemplatesRouter.post("/csv-templates/pending", canEdit, async (req, re
 
     if (!sourceFileId || !sourceFilename) {
       return res.status(400).json({ message: "sourceFileId and sourceFilename are required." });
+    }
+
+    // Both references must belong to this organization.
+    const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    if (!UUID.test(sourceFileId) || (templateId !== null && !UUID.test(templateId))) {
+      return res.status(400).json({ message: "Invalid source file or template." });
+    }
+    const { data: sourceFile, error: sourceFileError } = await supabase
+      .from("csv_import_source_files")
+      .select("id")
+      .eq("id", sourceFileId)
+      .eq("organization_id", req.organizationId)
+      .maybeSingle();
+    if (sourceFileError) throw sourceFileError;
+    if (!sourceFile) return res.status(404).json({ message: "Source file not found." });
+    if (templateId !== null && !(await getTemplateById(req.organizationId, templateId))) {
+      return res.status(404).json({ message: "Template not found." });
     }
 
     const row = await createPendingCsvTemplateImport(req.organizationId, sourceFileId, sourceFilename, templateId, needsTemplate);

@@ -155,6 +155,7 @@ export function SettingsPage() {
   const [formState, setFormState] = useState<FormState>("idle");
   const [formError, setFormError] = useState<string | null>(null);
   const [inviteUrl, setInviteUrl] = useState<string | null>(null);
+  const [inviteEmailSent, setInviteEmailSent] = useState(true);
   const [copied, setCopied] = useState(false);
 
   // ── users management state ────────────────────────────────────────────────
@@ -259,6 +260,7 @@ export function SettingsPage() {
       const body = (await res.json().catch(() => ({}))) as {
         message?: string;
         inviteUrl?: string;
+        emailSent?: boolean;
       };
 
       if (res.status === 401 || res.status === 403) {
@@ -274,6 +276,7 @@ export function SettingsPage() {
       }
 
       setInviteUrl(typeof body.inviteUrl === "string" ? body.inviteUrl : null);
+      setInviteEmailSent(body.emailSent !== false);
       setFormState("success");
       void loadInvites();
     } catch {
@@ -661,10 +664,12 @@ export function SettingsPage() {
         {accessState === "allowed" && formState === "success" && inviteUrl && (
           <div style={successCardStyle}>
             <p style={{ margin: "0 0 0.4rem", fontWeight: 600, color: "var(--brand)" }}>
-              Invite email sent
+              {inviteEmailSent ? "Invite email sent" : "Invite created"}
             </p>
             <p style={{ margin: "0 0 0.6rem", fontSize: "0.83rem", color: "var(--text-muted)" }}>
-              A GrowLink invite email was sent. Keep this link as a backup in case delivery fails.
+              {inviteEmailSent
+                ? "A GrowLink invite email was sent. You can also share this link; to join, the person confirms the invited email address."
+                : "This email address already has a GrowLink account, so no email was sent. Share this link; the person signs in with that account to join."}
             </p>
             <div style={monoBoxStyle}>{inviteUrl}</div>
             <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap", marginTop: "0.6rem" }}>
