@@ -549,3 +549,19 @@ test("0159: mix tables keep organization-scoped read for members and full access
   // Re-running 0159 is harmless.
   await db.exec(migration("0159_pest_job_mixes_tighten_grants.sql"));
 });
+
+test("an inventory unit typed as 'mL' (the Pest Inventory placeholder) still deducts on completion", async () => {
+  await db.query(`update pest_chemicals set inventory_unit = 'mL', inventory_qty = 5000 where id = $1`, [CHEM]);
+  try {
+    const job = await createJob({ rows: 2 });
+    const { key } = await startMix(job.id, 1, 600, 264);
+    markRows(job.progress, 1, 2, [1]);
+    await saveProgress(job.id, job.progress);
+    await closeMix(job.id, key, 600, 264, 0);
+    const done = await call("POST", `/pest/todos/${job.id}/complete`, {});
+    assert.equal(done.status, 200, JSON.stringify(done.body));
+    close(await inventory(), 5000 - 264);
+  } finally {
+    await db.query(`update pest_chemicals set inventory_unit = 'L', inventory_qty = 20 where id = $1`, [CHEM]);
+  }
+});

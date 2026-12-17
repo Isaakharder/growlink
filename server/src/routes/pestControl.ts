@@ -467,6 +467,8 @@ type ChemicalPayload = {
   pest_target: string;
   notes: string | null;
   phi: string | null;
+  // Re-entry interval, free text like phi (e.g. "12 hours"); 0171.
+  rei: string | null;
   chemical_group: string | null;
   chemical_type: ChemicalType | null;
   active_ingredients: string | null;
@@ -532,6 +534,7 @@ function validateChemicalPayload(input: unknown): ChemicalPayload {
     pest_target: typeof body.pest_target === "string" ? body.pest_target.trim() : "",
     notes: parseOptionalText(body.notes),
     phi: parseOptionalText(body.phi),
+    rei: parseOptionalText(body.rei),
     chemical_group: parseOptionalText(body.chemical_group),
     chemical_type: chemical_type_raw as ChemicalType | null,
     active_ingredients: parseOptionalText(body.active_ingredients),
@@ -1604,14 +1607,29 @@ function plannedChemicalBaseUnits(todo: Record<string, unknown>): { totalBaseUni
   return { totalBaseUnits: null, isDry: false };
 }
 
+// Inventory units are free text typed on the Pest Inventory page (its own
+// placeholder suggests "mL"), so match them without regard to case, spacing
+// or spelling of the common words.
+const INVENTORY_UNIT_ALIASES: Record<string, "ml" | "L" | "g" | "kg"> = {
+  ml: "ml", millilitre: "ml", millilitres: "ml", milliliter: "ml", milliliters: "ml",
+  l: "L", litre: "L", litres: "L", liter: "L", liters: "L",
+  g: "g", gram: "g", grams: "g",
+  kg: "kg", kilogram: "kg", kilograms: "kg"
+};
+
+export function normalizeInventoryUnit(invUnit: string): "ml" | "L" | "g" | "kg" | null {
+  return INVENTORY_UNIT_ALIASES[invUnit.trim().toLowerCase().replace(/\.$/, "")] ?? null;
+}
+
 /** Base units (g dry, ml wet) to the chemical's stored inventory unit; null on a unit mismatch. */
-function toInventoryUnits(base: number, isDry: boolean, invUnit: string): number | null {
+export function toInventoryUnits(base: number, isDry: boolean, invUnit: string): number | null {
+  const unit = normalizeInventoryUnit(invUnit);
   if (!isDry) {
-    if (invUnit === "ml") return base;
-    if (invUnit === "L") return base / 1000;
+    if (unit === "ml") return base;
+    if (unit === "L") return base / 1000;
   } else {
-    if (invUnit === "g") return base;
-    if (invUnit === "kg") return base / 1000;
+    if (unit === "g") return base;
+    if (unit === "kg") return base / 1000;
   }
   return null;
 }
