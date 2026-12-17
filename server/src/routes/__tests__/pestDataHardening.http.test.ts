@@ -21,6 +21,7 @@ const ORG = "11111111-1111-4111-8111-111111111111";
 const OTHER_ORG = "22222222-2222-4222-8222-222222222222";
 const OWNER = "aaaaaaaa-0000-4000-8000-00000000000a";
 
+// Jobs, chemicals and equipment: customers keep SELECT only.
 const TABLES = [
   "pest_sprayers",
   "pest_sprayer_calibrations",
@@ -31,26 +32,43 @@ const TABLES = [
   "pest_bogaerts_robots",
   "pest_bogaerts_nozzle_types"
 ];
+// Mix tables (0158/0159): customers keep SELECT only.
+const MIX_TABLES = ["pest_job_mixes", "pest_job_mix_revisions"];
+// Pest Calibration: server only.
+const CALIBRATION_TABLES = [
+  "pest_calibration_devices",
+  "pest_calibration_tasks",
+  "pest_calibration_templates",
+  "pest_calibration_template_fields",
+  "pest_calibration_records",
+  "pest_calibration_record_answers",
+  "pest_calibration_record_repeating_rows",
+  "pest_calibration_record_repeating_answers"
+];
 const migration = (name: string) => readFileSync(path.resolve(__dirname, "../../../../supabase/migrations", name), "utf8");
 
 let db: PGlite;
 let server: Server;
 let baseUrl: string;
 
-async function privileges(role: string) {
+// Every table privilege the database knows (MAINTAIN exists from Postgres 17).
+let PRIVS = ["SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER"];
+
+async function privileges(role: string, tables = TABLES) {
   const out: Record<string, string> = {};
-  for (const t of TABLES) {
+  for (const t of tables) {
     const { rows } = await db.query<{ p: string | null }>(
-      `select string_agg(p, ',' order by p) p from unnest(array['SELECT','INSERT','UPDATE','DELETE','TRUNCATE']) p
+      `select string_agg(p, ',' order by p) p from unnest($3::text[]) p
         where has_table_privilege($1, ('public.' || $2)::regclass, p)`,
-      [role, t]
+      [role, t, PRIVS]
     );
     out[t] = rows[0].p ?? "";
   }
   return out;
 }
 
-const every = (value: string) => Object.fromEntries(TABLES.map((t) => [t, value]));
+const every = (value: string, tables = TABLES) => Object.fromEntries(tables.map((t) => [t, value]));
+const ALL_BEFORE = () => [...PRIVS].sort().join(",");
 
 async function asAuthenticated<T>(sql: string): Promise<T[]> {
   await db.exec("set role authenticated");
@@ -83,6 +101,17 @@ before(async () => {
     "0034_pest_control_records.sql", "0039_pest_sprayer_calibrations.sql", "0048_pest_todos_application_date.sql",
     "0126_pest_bogaerts_schema.sql"
   ]) await db.exec(migration(name));
+  // Stand-ins for the calibration and mix tables, with production's broad
+  // default privileges (the real ones only differ by having fewer grants).
+  for (const t of [...MIX_TABLES, ...CALIBRATION_TABLES]) {
+    await db.exec(`create table ${t} (id uuid primary key default gen_random_uuid(), organization_id uuid)`);
+  }
+  try {
+    await db.query(`select has_table_privilege('anon', 'public.pest_tanks', 'MAINTAIN')`);
+    PRIVS = [...PRIVS, "MAINTAIN"];
+  } catch {
+    // older Postgres: no MAINTAIN privilege
+  }
 
   const client = createPgliteSupabase(db, { role: "service_role" });
   const id = require.resolve("../../config/supabase");
@@ -114,7 +143,8 @@ async function call(method: string, url: string, body?: unknown, org = ORG) {
 }
 
 test("before 0171 any signed-in member could write Pest Control tables directly", async () => {
-  assert.deepEqual(await privileges("authenticated"), every("DELETE,INSERT,SELECT,TRUNCATE,UPDATE"));
+  assert.deepEqual(await privileges("authenticated"), every(ALL_BEFORE()));
+  assert.deepEqual(await privileges("anon", CALIBRATION_TABLES), every(ALL_BEFORE(), CALIBRATION_TABLES));
   const rows = await asAuthenticated<{ id: string }>(
     `insert into pest_chemicals (organization_id, name) values ('${ORG}', 'Written directly') returning id`
   );
@@ -122,10 +152,19 @@ test("before 0171 any signed-in member could write Pest Control tables directly"
   await db.query(`delete from pest_chemicals where id = $1`, [rows[0].id]);
 });
 
-test("after 0171: signed-in members can only read, anon has nothing, the server keeps full access", async () => {
+test("after 0171: signed-in members can only read, anon has nothing (no TRUNCATE either), the server keeps its access", async () => {
+  const serverBefore = await privileges("service_role", [...MIX_TABLES, ...CALIBRATION_TABLES]);
   await db.exec(migration("0171_pest_data_hardening.sql"));
   assert.deepEqual(await privileges("authenticated"), every("SELECT"));
   assert.deepEqual(await privileges("anon"), every(""));
+  assert.deepEqual(await privileges("authenticated", MIX_TABLES), every("SELECT", MIX_TABLES));
+  assert.deepEqual(await privileges("anon", MIX_TABLES), every("", MIX_TABLES));
+  assert.deepEqual(await privileges("authenticated", CALIBRATION_TABLES), every("", CALIBRATION_TABLES));
+  assert.deepEqual(await privileges("anon", CALIBRATION_TABLES), every("", CALIBRATION_TABLES));
+  // The server's own privileges on calibration and mix tables are left as they were.
+  assert.deepEqual(await privileges("service_role", [...MIX_TABLES, ...CALIBRATION_TABLES]), serverBefore);
+  await assert.rejects(asAuthenticated(`truncate pest_calibration_records`), /permission denied/);
+  await assert.rejects(asAuthenticated(`truncate pest_control_records`), /permission denied/);
   for (const [t, p] of Object.entries(await privileges("service_role"))) {
     for (const needed of ["SELECT", "INSERT", "UPDATE", "DELETE"]) assert.ok(p.split(",").includes(needed), `${t}: ${p}`);
   }
@@ -149,6 +188,7 @@ test("after 0171: signed-in members can only read, anon has nothing, the server 
 test("0171 is safe to re-run", async () => {
   await db.exec(migration("0171_pest_data_hardening.sql"));
   assert.deepEqual(await privileges("authenticated"), every("SELECT"));
+  assert.deepEqual(await privileges("authenticated", CALIBRATION_TABLES), every("", CALIBRATION_TABLES));
   const { rows } = await db.query<{ n: number }>(
     `select count(*)::int n from information_schema.columns where table_name = 'pest_chemicals' and column_name = 'rei'`
   );
