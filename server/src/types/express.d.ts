@@ -11,7 +11,6 @@ declare global {
       uploadKeyId?: string;
       dataSourceType?: string;
       integrationKeyId?: string;
-      displayKeyId?: string;
       integrationName?: string;
       integrationScopes?: string[];
       // Set once per request by lib/featureAccess.getRequestFeatures.
