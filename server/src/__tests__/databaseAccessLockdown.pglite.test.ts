@@ -16,6 +16,9 @@
 //   - RLS still limits the two directly read tables to the caller's own rows;
 //   - the migration is safe to re-run and its own assertions catch leftovers.
 //
+// Finally it applies 0174 (display keys) and 0175, which removes the quality
+// display's anonymous access, and checks anon then holds nothing at all.
+//
 // No network access and no real Supabase project are involved.
 
 import assert from "node:assert/strict";
@@ -31,6 +34,8 @@ const { pgcrypto } = require("@electric-sql/pglite/contrib/pgcrypto") as { pgcry
 
 const MIGRATIONS_DIR = path.resolve(__dirname, "../../../supabase/migrations");
 const LOCKDOWN = "0173_database_access_lockdown.sql";
+const DISPLAY_KEYS = "0174_display_keys.sql";
+const REMOVE_DISPLAY_ANON = "0175_remove_display_anon_access.sql";
 // Organization-specific data imports (no schema changes, except 0139's two tables).
 const DATA_ONLY = new Set([
   "0135_import_mainlink_equipment_history.sql",
@@ -238,18 +243,31 @@ test("0173 applies and leaves customers only the allowlisted access", async () =
   assert.deepEqual(openPolicies, []);
 });
 
-test("the production audit script reports no violations after 0173", async () => {
-  const script = readFileSync(path.resolve(__dirname, "../../../scripts/security/db-access-audit.sql"), "utf8");
-  const results = await db.exec(script);
+const AUDIT_SCRIPT = path.resolve(__dirname, "../../../scripts/security/db-access-audit.sql");
+
+async function audit() {
+  const results = await db.exec(readFileSync(AUDIT_SCRIPT, "utf8"));
   const report = results.find((r) => r.fields.some((f) => f.name === "category"));
   assert.ok(report, "audit query returned no result set");
-  assert.deepEqual(report.rows, []);
+  return (report.rows as { category: string; object: string; detail: string }[])
+    .map((r) => `${r.category}|${r.object}|${r.detail}`)
+    .sort();
+}
+
+// What 0173 kept for the quality display, which 0175 removes.
+const DISPLAY_FINDINGS = [
+  ...Object.entries(TV_COLUMNS).flatMap(([t, cols]) => cols.map((c) => `column privilege|${t}.${c}|anon has SELECT`)),
+  "anon policy|quality_checks.quality_checks_display_read|policy applies to anon",
+  "anon policy|quality_employees.quality_employees_display_read|policy applies to anon"
+].sort();
+
+test("after 0173 the audit script reports only the quality display access that 0175 removes", async () => {
+  assert.deepEqual(await audit(), DISPLAY_FINDINGS);
 
   // ...and it does notice a regression.
   await db.exec(`grant insert on table public.varieties to authenticated`);
   try {
-    const again = (await db.exec(script)).find((r) => r.fields.some((f) => f.name === "category"));
-    assert.deepEqual(again?.rows, [{ category: "table privilege", object: "varieties", detail: "authenticated has INSERT" }]);
+    assert.deepEqual(await audit(), [...DISPLAY_FINDINGS, "table privilege|varieties|authenticated has INSERT"].sort());
   } finally {
     await db.exec(`revoke insert on table public.varieties from authenticated`);
   }
@@ -420,4 +438,53 @@ test("0173's own assertions abort when a customer write policy it does not know 
     }),
     /customer write policies remain: varieties\.zz_new_write/
   );
+});
+
+test("0174 and 0175 leave anon nothing: the display reads through the server only", async () => {
+  await db.exec(readMigration(DISPLAY_KEYS));
+  await db.exec(readMigration(REMOVE_DISPLAY_ANON));
+
+  assert.deepEqual(await columnGrants("anon"), []);
+  for (const [t, p] of Object.entries(await tablePrivileges("anon"))) assert.equal(p, "", `anon on ${t}`);
+  assert.deepEqual(await executableFunctions("anon"), []);
+  const { rows: anonPolicies } = await db.query<{ p: string }>(
+    `select pol.polname p from pg_policy pol join pg_class c on c.oid = pol.polrelid
+      where c.relnamespace = 'public'::regnamespace and ('anon'::regrole = any(pol.polroles) or 0::oid = any(pol.polroles))`
+  );
+  assert.deepEqual(anonPolicies, []);
+  assert.deepEqual(await audit(), []);
+
+  for (const sql of [
+    `select employee_id, stems_checked, total_issues, checked_at, organization_id from public.quality_checks`,
+    `select id, name, organization_id, active from public.quality_employees`,
+    `select * from public.quality_display_summary('${ORG_A}', current_date - 1, current_date + 1)`,
+    `select id from public.organization_display_keys`
+  ]) {
+    await assert.rejects(as("anon", sql), /permission denied/, sql);
+  }
+
+  // The server path still works, with exact totals.
+  const summary = await as<{ employee_name: string; stems_checked: string; total_issues: string }>(
+    "service_role",
+    `select * from public.quality_display_summary('${ORG_A}', current_date - 1, current_date + 1)`
+  );
+  assert.deepEqual(summary.map((r) => [r.employee_name, Number(r.stems_checked), Number(r.total_issues)]), [["Scout A", 10, 2]]);
+
+  // Authenticated access is unchanged.
+  assert.equal((await tablePrivileges("authenticated")).memberships, "SELECT");
+  assert.deepEqual(await executableFunctions("authenticated"), ["is_org_member(uuid)"]);
+
+  // Safe to re-run.
+  await db.exec(readMigration(REMOVE_DISPLAY_ANON));
+  assert.deepEqual(await audit(), []);
+});
+
+test("0175 also removes an anonymous policy or column grant it does not know by name", async () => {
+  await db.exec(`
+    create policy zz_anon_read on public.varieties for select to anon using (organization_id is not null);
+    grant select (name) on table public.varieties to anon;
+  `);
+  await db.exec(readMigration(REMOVE_DISPLAY_ANON));
+  assert.deepEqual(await columnGrants("anon"), []);
+  assert.deepEqual(await audit(), []);
 });

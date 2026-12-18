@@ -1,9 +1,8 @@
 -- Read-only database access audit. Returns one row per violation of the
--- access model set by migration 0173; an empty result means none were found.
+-- access model set by migrations 0173 and 0175; an empty result means none were found.
 --
 -- Access model (public schema):
---   anon           nothing, except column-level SELECT for the quality display
---                  (quality_checks / quality_employees, listed below)
+--   anon           nothing (displays use the server with a display key, 0174/0175)
 --   authenticated  SELECT on memberships and organizations; EXECUTE on
 --                  is_org_member(uuid)
 --   PUBLIC         nothing
@@ -20,13 +19,6 @@ customer_roles(role_name, role_oid) as (
   values ('anon', 'anon'::regrole::oid),
          ('authenticated', 'authenticated'::regrole::oid),
          ('PUBLIC', 0::oid)
-),
-tv_columns(table_name, column_name) as (
-  values ('quality_checks', 'employee_id'), ('quality_checks', 'stems_checked'),
-         ('quality_checks', 'total_issues'), ('quality_checks', 'checked_at'),
-         ('quality_checks', 'organization_id'),
-         ('quality_employees', 'id'), ('quality_employees', 'name'),
-         ('quality_employees', 'organization_id'), ('quality_employees', 'active')
 ),
 history_tables(table_name) as (
   values ('food_safety_cleaning_reports'), ('food_safety_cleaning_report_items'),
@@ -57,8 +49,6 @@ violations(category, object, detail) as (
     cross join lateral aclexplode(att.attacl) a
     join customer_roles r on r.role_oid = a.grantee
    where c.relnamespace = 'public'::regnamespace
-     and not (r.role_name = 'anon' and a.privilege_type = 'SELECT'
-              and (c.relname::text, att.attname::text) in (select table_name, column_name from tv_columns))
 
   union all
   -- Sequences.
@@ -102,13 +92,12 @@ violations(category, object, detail) as (
      and (pol.polcmd <> 'r' or coalesce(pg_get_expr(pol.polqual, pol.polrelid), 'true') = 'true')
 
   union all
-  -- Anonymous policies other than the quality display's.
+  -- Any policy that applies to anon or PUBLIC.
   select 'anon policy', c.relname || '.' || pol.polname, 'policy applies to anon'
     from pg_policy pol
     join pg_class c on c.oid = pol.polrelid
    where c.relnamespace = 'public'::regnamespace
      and ('anon'::regrole = any(pol.polroles) or 0::oid = any(pol.polroles))
-     and c.relname not in ('quality_checks', 'quality_employees')
 
   union all
   -- Views that bypass RLS for their callers.
