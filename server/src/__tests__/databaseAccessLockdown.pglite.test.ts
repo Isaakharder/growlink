@@ -1,0 +1,423 @@
+// Database access regression test for migration 0173.
+//
+// Builds the real schema by applying every migration in supabase/migrations
+// to PGlite, starting from the hosted database's default privileges (every new
+// table and sequence granted to anon, authenticated and service_role). Three
+// migrations are organization-specific data imports that cannot run on an
+// empty database; their schema statements (0139 only) are applied on their own.
+//
+// It then applies 0173 and checks:
+//   - customers (anon, authenticated, PUBLIC) hold only the allowlisted access;
+//   - service_role keeps every table privilege and function it had before,
+//     apart from TRUNCATE on append-only history tables;
+//   - server functions still run as service_role, including nested calls;
+//   - append-only history tables refuse TRUNCATE for every role;
+//   - future tables, sequences and functions give customers nothing;
+//   - RLS still limits the two directly read tables to the caller's own rows;
+//   - the migration is safe to re-run and its own assertions catch leftovers.
+//
+// No network access and no real Supabase project are involved.
+
+import assert from "node:assert/strict";
+import { readFileSync, readdirSync } from "node:fs";
+import path from "node:path";
+import { before, test } from "node:test";
+import { PGlite, type Extension } from "@electric-sql/pglite";
+
+// The package exports this path, but the server's module resolution setting
+// can't see subpath exports at type-check time.
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const { pgcrypto } = require("@electric-sql/pglite/contrib/pgcrypto") as { pgcrypto: Extension };
+
+const MIGRATIONS_DIR = path.resolve(__dirname, "../../../supabase/migrations");
+const LOCKDOWN = "0173_database_access_lockdown.sql";
+// Organization-specific data imports (no schema changes, except 0139's two tables).
+const DATA_ONLY = new Set([
+  "0135_import_mainlink_equipment_history.sql",
+  "0136_import_mainlink_skyjack_tractor_history.sql",
+  "0139_convert_legacy_levente.sql"
+]);
+
+const ORG_A = "0a0a0a0a-0000-4000-8000-00000000000a";
+const ORG_B = "0b0b0b0b-0000-4000-8000-00000000000b";
+const USER_A = "aaaaaaaa-0000-4000-8000-0000000000a1";
+const USER_B = "bbbbbbbb-0000-4000-8000-0000000000b1";
+
+const TV_COLUMNS: Record<string, string[]> = {
+  quality_checks: ["checked_at", "employee_id", "organization_id", "stems_checked", "total_issues"],
+  quality_employees: ["active", "id", "name", "organization_id"]
+};
+
+const HISTORY_TABLES = [
+  "food_safety_cleaning_reports",
+  "food_safety_cleaning_report_items",
+  "food_safety_report_deletions",
+  "maintenance_inventory_transactions",
+  "maintenance_meter_readings",
+  "maintenance_schedule_completions",
+  "maintenance_work_logs",
+  "maintenance_stock_count_lines",
+  "pest_calibration_records",
+  "pest_calibration_record_answers",
+  "pest_calibration_record_repeating_rows",
+  "pest_calibration_record_repeating_answers",
+  "pest_control_records",
+  "pest_job_mix_revisions",
+  "organization_feature_events",
+  "yield_entry_revisions"
+];
+
+const PRIVS = ["SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER", "MAINTAIN"];
+
+let db: PGlite;
+let serviceTablesBefore: Record<string, string>;
+let serviceFunctionsBefore: string[];
+
+const readMigration = (name: string) => readFileSync(path.join(MIGRATIONS_DIR, name), "utf8");
+
+async function tablePrivileges(role: string) {
+  const { rows } = await db.query<{ t: string; p: string | null }>(
+    `select c.relname t,
+            (select string_agg(p, ',' order by p) from unnest($2::text[]) p where has_table_privilege($1, c.oid, p)) p
+       from pg_class c
+      where c.relnamespace = 'public'::regnamespace and c.relkind in ('r','p','v','m','f')
+      order by 1`,
+    [role, PRIVS]
+  );
+  return Object.fromEntries(rows.map((r) => [r.t, r.p ?? ""]));
+}
+
+async function executableFunctions(role: string) {
+  const { rows } = await db.query<{ f: string }>(
+    `select p.oid::regprocedure::text f from pg_proc p
+      where p.pronamespace = 'public'::regnamespace and has_function_privilege($1, p.oid, 'EXECUTE')
+      order by 1`,
+    [role]
+  );
+  return rows.map((r) => r.f);
+}
+
+async function columnGrants(role: string) {
+  const { rows } = await db.query<{ t: string; c: string; p: string }>(
+    `select c.relname t, a.attname c, x.privilege_type p
+       from pg_class c
+       join pg_attribute a on a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped and a.attacl is not null
+       cross join lateral aclexplode(a.attacl) x
+      where c.relnamespace = 'public'::regnamespace and x.grantee = $1::regrole
+      order by 1, 2, 3`,
+    [role]
+  );
+  return rows;
+}
+
+/** Runs sql as `role` (with optional JWT subject) inside a transaction that is always rolled back. */
+async function as<T>(role: string, sql: string, sub?: string): Promise<T[]> {
+  return db.transaction(async (tx) => {
+    await tx.query(`set local role ${role}`);
+    if (sub) await tx.query(`select set_config('request.jwt.claim.sub', $1, true)`, [sub]);
+    try {
+      return (await tx.query<T>(sql)).rows;
+    } finally {
+      await tx.rollback();
+    }
+  }) as Promise<T[]>;
+}
+
+before(async () => {
+  db = new PGlite({ extensions: { pgcrypto } });
+  // What the hosted platform provides before any migration runs.
+  await db.exec(`
+    create role anon nologin;
+    create role authenticated nologin;
+    create role service_role nologin bypassrls;
+    create schema auth;
+    create table auth.users (id uuid primary key, email text, raw_user_meta_data jsonb, created_at timestamptz default now());
+    create function auth.uid() returns uuid language sql stable as
+      $$ select nullif(current_setting('request.jwt.claim.sub', true), '')::uuid $$;
+    create function auth.role() returns text language sql stable as
+      $$ select current_setting('request.jwt.claim.role', true) $$;
+    create function auth.jwt() returns jsonb language sql stable as
+      $$ select coalesce(nullif(current_setting('request.jwt.claims', true), ''), '{}')::jsonb $$;
+    grant usage on schema auth to anon, authenticated, service_role;
+    grant execute on all functions in schema auth to anon, authenticated, service_role;
+    create schema storage;
+    create table storage.buckets (id text primary key, name text, public boolean, file_size_limit bigint,
+      allowed_mime_types text[], owner uuid, created_at timestamptz, updated_at timestamptz);
+    create table storage.objects (id uuid primary key default gen_random_uuid(), bucket_id text, name text,
+      owner uuid, metadata jsonb);
+    create schema extensions;
+    grant usage on schema public to anon, authenticated, service_role;
+    alter default privileges in schema public grant all on tables to anon, authenticated, service_role;
+    alter default privileges in schema public grant all on sequences to anon, authenticated, service_role;
+  `);
+
+  const files = readdirSync(MIGRATIONS_DIR).filter((f) => /^\d{4}_.*\.sql$/.test(f)).sort();
+  for (const file of files) {
+    if (file === LOCKDOWN) break;
+    if (DATA_ONLY.has(file)) {
+      if (file.startsWith("0139_")) {
+        const sql = readMigration(file);
+        const start = sql.indexOf("create table if not exists public.variety_conversions");
+        const endMarker = "grant select, insert, update, delete on table public.variety_conversion_rows to service_role;";
+        await db.exec(sql.slice(start, sql.indexOf(endMarker) + endMarker.length));
+      }
+      continue;
+    }
+    await db.exec(readMigration(file));
+  }
+
+  // Production also has a quality display policy that was created outside the
+  // migrations; reproduce its shape with a made-up organization.
+  await db.exec(`
+    insert into auth.users (id, email) values ('${USER_A}', 'a@example.test'), ('${USER_B}', 'b@example.test');
+    insert into public.organizations (id, name) values ('${ORG_A}', 'Northfield'), ('${ORG_B}', 'Harbor Demo');
+    insert into public.memberships (organization_id, user_id, role) values ('${ORG_A}', '${USER_A}', 'owner'), ('${ORG_B}', '${USER_B}', 'owner');
+    insert into public.quality_employees (id, organization_id, name) values
+      ('e0000000-0000-4000-8000-00000000000a', '${ORG_A}', 'Scout A'),
+      ('e0000000-0000-4000-8000-00000000000b', '${ORG_B}', 'Scout B');
+    insert into public.quality_checks (organization_id, employee_id, phase_name, row_number, stems_checked, total_issues, notes) values
+      ('${ORG_A}', 'e0000000-0000-4000-8000-00000000000a', 'P1', 1, 10, 2, 'private note A'),
+      ('${ORG_B}', 'e0000000-0000-4000-8000-00000000000b', 'P1', 1, 10, 3, 'private note B');
+    create policy quality_checks_display_read on public.quality_checks for select to anon
+      using (organization_id = '${ORG_A}'::uuid);
+    create policy quality_employees_display_read on public.quality_employees for select to anon
+      using (organization_id = '${ORG_A}'::uuid);
+  `);
+
+  serviceTablesBefore = await tablePrivileges("service_role");
+  serviceFunctionsBefore = await executableFunctions("service_role");
+});
+
+test("before 0173, customers hold broad privileges (the starting point is realistic)", async () => {
+  const auth = await tablePrivileges("authenticated");
+  assert.ok(auth.varieties.includes("INSERT"), auth.varieties);
+  assert.ok((await tablePrivileges("anon")).yield_entries.includes("TRUNCATE"));
+  const written = await as<{ id: string }>(
+    "authenticated",
+    `insert into public.irrigation_groups (organization_id, type, name) values ('${ORG_A}', 'zone', 'Direct') returning id`,
+    USER_A
+  );
+  assert.equal(written.length, 1);
+});
+
+test("0173 applies and leaves customers only the allowlisted access", async () => {
+  await db.exec(readMigration(LOCKDOWN));
+
+  for (const [t, p] of Object.entries(await tablePrivileges("anon"))) assert.equal(p, "", `anon on ${t}`);
+  for (const [t, p] of Object.entries(await tablePrivileges("public"))) assert.equal(p, "", `PUBLIC on ${t}`);
+  for (const [t, p] of Object.entries(await tablePrivileges("authenticated"))) {
+    assert.equal(p, ["memberships", "organizations"].includes(t) ? "SELECT" : "", `authenticated on ${t}`);
+  }
+
+  const anonColumns = await columnGrants("anon");
+  assert.deepEqual(
+    anonColumns.map((r) => `${r.t}.${r.c}:${r.p}`),
+    Object.entries(TV_COLUMNS).flatMap(([t, cols]) => cols.map((c) => `${t}.${c}:SELECT`))
+  );
+  assert.deepEqual(await columnGrants("authenticated"), []);
+
+  assert.deepEqual(await executableFunctions("anon"), []);
+  assert.deepEqual(await executableFunctions("authenticated"), ["is_org_member(uuid)"]);
+
+  const { rows: seqs } = await db.query<{ s: string }>(
+    `select c.relname s from pg_class c where c.relnamespace = 'public'::regnamespace and c.relkind = 'S'
+       and (has_sequence_privilege('anon', c.oid, 'USAGE') or has_sequence_privilege('anon', c.oid, 'UPDATE')
+         or has_sequence_privilege('authenticated', c.oid, 'USAGE') or has_sequence_privilege('authenticated', c.oid, 'UPDATE'))`
+  );
+  assert.deepEqual(seqs, []);
+
+  const { rows: writePolicies } = await db.query<{ p: string }>(
+    `select c.relname || '.' || pol.polname p from pg_policy pol join pg_class c on c.oid = pol.polrelid
+      where c.relnamespace = 'public'::regnamespace and pol.polcmd <> 'r'`
+  );
+  assert.deepEqual(writePolicies, []);
+  const { rows: openPolicies } = await db.query<{ p: string }>(
+    `select pol.polname p from pg_policy pol join pg_class c on c.oid = pol.polrelid
+      where c.relnamespace = 'public'::regnamespace and pg_get_expr(pol.polqual, pol.polrelid) = 'true'`
+  );
+  assert.deepEqual(openPolicies, []);
+});
+
+test("the production audit script reports no violations after 0173", async () => {
+  const script = readFileSync(path.resolve(__dirname, "../../../scripts/security/db-access-audit.sql"), "utf8");
+  const results = await db.exec(script);
+  const report = results.find((r) => r.fields.some((f) => f.name === "category"));
+  assert.ok(report, "audit query returned no result set");
+  assert.deepEqual(report.rows, []);
+
+  // ...and it does notice a regression.
+  await db.exec(`grant insert on table public.varieties to authenticated`);
+  try {
+    const again = (await db.exec(script)).find((r) => r.fields.some((f) => f.name === "category"));
+    assert.deepEqual(again?.rows, [{ category: "table privilege", object: "varieties", detail: "authenticated has INSERT" }]);
+  } finally {
+    await db.exec(`revoke insert on table public.varieties from authenticated`);
+  }
+});
+
+test("service_role keeps every table privilege except TRUNCATE on history tables", async () => {
+  const after = await tablePrivileges("service_role");
+  for (const [t, before] of Object.entries(serviceTablesBefore)) {
+    const expected = HISTORY_TABLES.includes(t)
+      ? before.split(",").filter((p) => p !== "TRUNCATE").join(",")
+      : before;
+    assert.equal(after[t], expected, `service_role on ${t}`);
+    if (!HISTORY_TABLES.includes(t)) continue;
+    for (const p of ["SELECT", "INSERT"]) assert.ok(after[t].split(",").includes(p), `${t} still ${p}`);
+  }
+});
+
+test("service_role can still run every function it could before, including nested calls", async () => {
+  const after = await executableFunctions("service_role");
+  for (const f of serviceFunctionsBefore) assert.ok(after.includes(f), `service_role lost ${f}`);
+
+  // A non-SECURITY DEFINER function runs nested calls as service_role, so each
+  // public function it calls must be executable by service_role too.
+  const { rows: broken } = await db.query<{ caller: string; callee: string }>(
+    `select p.oid::regprocedure::text caller, q.oid::regprocedure::text callee
+       from pg_proc p join pg_proc q on q.pronamespace = 'public'::regnamespace and q.oid <> p.oid
+      where p.pronamespace = 'public'::regnamespace and not p.prosecdef
+        and has_function_privilege('service_role', p.oid, 'EXECUTE')
+        and p.prosrc ~ ('\\m' || q.proname || '\\s*\\(')
+        and not has_function_privilege('service_role', q.oid, 'EXECUTE')`
+  );
+  assert.deepEqual(broken, []);
+
+  // Real calls as service_role, the way the server makes them.
+  const calls = [
+    `select public.is_org_member('${ORG_A}')`,
+    `select public.iso_week_end_local(2026, 10, 'America/Toronto')`,
+    `select public.yield_week_is_settled(2026, 10, now(), now())`,
+    `select public.plantings_on('${ORG_A}', current_date)`,
+    `select public.row_measurements_on('${ORG_A}', current_date)`,
+    `select public.pest_job_mixes_load('${ORG_A}', gen_random_uuid())`,
+    `select * from public.food_safety_latest_reports_for_locations('${ORG_A}', array[]::uuid[])`,
+    `insert into public.organizations (id, name) values (gen_random_uuid(), 'Valley Growers')`,
+    `insert into public.irrigation_groups (organization_id, type, name) values ('${ORG_A}', 'zone', 'Server write')`,
+    `update public.quality_checks set notes = 'server edit' where organization_id = '${ORG_A}'`,
+    `delete from public.irrigation_groups where organization_id = '${ORG_A}'`
+  ];
+  for (const sql of calls) {
+    try {
+      await as("service_role", sql);
+    } catch (error) {
+      assert.doesNotMatch(String((error as Error).message), /permission denied/i, sql);
+    }
+  }
+});
+
+test("append-only history tables refuse TRUNCATE for every role", async () => {
+  for (const t of HISTORY_TABLES) {
+    await assert.rejects(as("service_role", `truncate public.${t}`), /permission denied|not allowed/, `service_role ${t}`);
+    await assert.rejects(as("authenticated", `truncate public.${t}`), /permission denied/, `authenticated ${t}`);
+    await assert.rejects(as("anon", `truncate public.${t}`), /permission denied/, `anon ${t}`);
+    // The table owner (and a superuser) is stopped by the trigger.
+    await assert.rejects(
+      db.transaction(async (tx) => {
+        try {
+          await tx.query(`truncate public.${t} cascade`);
+        } finally {
+          await tx.rollback();
+        }
+      }),
+      /TRUNCATE is not allowed/,
+      `owner ${t}`
+    );
+  }
+});
+
+test("customers cannot write directly; reads are limited to their own membership and organization", async () => {
+  for (const sql of [
+    `insert into public.irrigation_groups (organization_id, type, name) values ('${ORG_A}', 'zone', 'Direct')`,
+    `update public.yield_entries set total_kg = 0`,
+    `delete from public.varieties`,
+    `select * from public.varieties`,
+    `select * from public.organization_invites`,
+    `truncate public.yield_entries`
+  ]) {
+    await assert.rejects(as("authenticated", sql, USER_A), /permission denied/, sql);
+  }
+  const memberships = await as<{ organization_id: string }>(
+    "authenticated", `select organization_id from public.memberships`, USER_A
+  );
+  assert.deepEqual(memberships.map((r) => r.organization_id), [ORG_A]);
+  const orgs = await as<{ id: string }>("authenticated", `select id from public.organizations`, USER_A);
+  assert.deepEqual(orgs.map((r) => r.id), [ORG_A]);
+  const orgsB = await as<{ id: string }>("authenticated", `select id from public.organizations`, USER_B);
+  assert.deepEqual(orgsB.map((r) => r.id), [ORG_B]);
+
+  await assert.rejects(as("anon", `select id from public.organizations`), /permission denied/);
+  await assert.rejects(as("anon", `select * from public.memberships`), /permission denied/);
+  await assert.rejects(as("anon", `select public.is_org_member('${ORG_A}')`), /permission denied/);
+});
+
+test("the quality display reads only its columns, only for its organization", async () => {
+  const checks = await as<{ total_issues: number; organization_id: string }>(
+    "anon",
+    `select employee_id, stems_checked, total_issues, checked_at, organization_id from public.quality_checks
+      where checked_at >= now() - interval '1 day' and organization_id = '${ORG_A}'`
+  );
+  assert.deepEqual(checks.map((r) => r.total_issues), [2]);
+  const all = await as<{ organization_id: string }>("anon", `select organization_id from public.quality_checks`);
+  assert.deepEqual(all.map((r) => r.organization_id), [ORG_A]);
+  const employees = await as<{ name: string }>("anon", `select id, name, organization_id, active from public.quality_employees`);
+  assert.deepEqual(employees.map((r) => r.name), ["Scout A"]);
+
+  for (const sql of [
+    `select notes from public.quality_checks`,
+    `select * from public.quality_checks`,
+    `select created_at from public.quality_employees`,
+    `update public.quality_checks set total_issues = 0`,
+    `insert into public.quality_employees (organization_id, name) values ('${ORG_A}', 'x')`
+  ]) {
+    await assert.rejects(as("anon", sql), /permission denied/, sql);
+  }
+});
+
+test("future tables, sequences and functions give customers nothing and the server what it needs", async () => {
+  await db.exec(`
+    create table public.zz_future_table (id bigserial primary key, organization_id uuid);
+    create sequence public.zz_future_seq;
+    create function public.zz_future_fn() returns int language sql as $$ select 1 $$;
+  `);
+  const table = (role: string) => tablePrivileges(role).then((t) => t.zz_future_table);
+  assert.equal(await table("anon"), "");
+  assert.equal(await table("authenticated"), "");
+  for (const p of ["SELECT", "INSERT", "UPDATE", "DELETE"]) assert.ok((await table("service_role")).includes(p));
+
+  const { rows } = await db.query<Record<string, boolean>>(`
+    select has_sequence_privilege('anon', 'public.zz_future_seq', 'USAGE') anon_seq,
+           has_sequence_privilege('authenticated', 'public.zz_future_seq', 'UPDATE') auth_seq,
+           has_sequence_privilege('service_role', 'public.zz_future_seq', 'USAGE') svc_seq,
+           has_sequence_privilege('service_role', 'public.zz_future_table_id_seq', 'USAGE') svc_serial,
+           has_function_privilege('anon', 'public.zz_future_fn()', 'EXECUTE') anon_fn,
+           has_function_privilege('authenticated', 'public.zz_future_fn()', 'EXECUTE') auth_fn,
+           has_function_privilege('service_role', 'public.zz_future_fn()', 'EXECUTE') svc_fn`);
+  assert.deepEqual(rows[0], {
+    anon_seq: false, auth_seq: false, svc_seq: true, svc_serial: true, anon_fn: false, auth_fn: false, svc_fn: true
+  });
+  await as("service_role", `insert into public.zz_future_table (organization_id) values (null)`);
+  await db.exec(`drop table public.zz_future_table; drop sequence public.zz_future_seq; drop function public.zz_future_fn();`);
+});
+
+test("0173 is safe to re-run and repairs a later broad grant", async () => {
+  await db.exec(`grant all on table public.varieties to authenticated, anon;`);
+  await db.exec(readMigration(LOCKDOWN));
+  assert.equal((await tablePrivileges("authenticated")).varieties, "");
+  assert.equal((await tablePrivileges("anon")).varieties, "");
+  assert.equal((await tablePrivileges("authenticated")).memberships, "SELECT");
+});
+
+test("0173's own assertions abort when a customer write policy it does not know about exists", async () => {
+  await assert.rejects(
+    db.transaction(async (tx) => {
+      try {
+        await tx.exec(`create policy zz_new_write on public.varieties for insert to authenticated with check (true);`);
+        await tx.exec(readMigration(LOCKDOWN));
+      } finally {
+        await tx.rollback();
+      }
+    }),
+    /customer write policies remain: varieties\.zz_new_write/
+  );
+});
