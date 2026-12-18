@@ -1,4 +1,5 @@
 import type { OrganizationFeatures } from "../lib/featureAccess";
+import type { PlatformAccess } from "../config/platformAccess";
 
 export {};
 
@@ -15,6 +16,8 @@ declare global {
       integrationScopes?: string[];
       // Set once per request by lib/featureAccess.getRequestFeatures.
       featureAccess?: Promise<OrganizationFeatures>;
+      // Set by middleware/requirePlatformAccess on /api/platform routes only.
+      platform?: PlatformAccess;
     }
   }
 }

@@ -31,6 +31,7 @@ import { pestControlRouter } from "./routes/pestControl";
 import { pestCalibrationRouter } from "./routes/pestCalibration";
 import { foodSafetyRouter } from "./routes/foodSafety";
 import { ipmRouter } from "./routes/ipm";
+import { platformRouter } from "./routes/platform";
 import { qualityRouter } from "./routes/quality";
 import { qualityBonusesRouter } from "./routes/qualityBonuses";
 import { qualityBonusPdfImportRouter } from "./routes/qualityBonusPdfImport";
@@ -137,6 +138,9 @@ app.use("/api", adminClimateImportsRouter);
 app.use("/api", agentRouter);
 app.use("/api", climateImportRouter);
 app.use("/api", invitesPublicRouter);
+// GrowLink Owner and platform staff. Before requireOrganizationContext on purpose:
+// platform access never comes from (or needs) an organization membership.
+app.use("/api", platformRouter);
 app.use("/api", requireOrganizationContext);
 // Feature access (config/features.ts): every API path of a feature GrowLink
 // hasn't enabled for the organization is refused, for every role, before any

@@ -35,6 +35,7 @@ import { OwnerCustomersPage } from "../pages/ownerDashboard/OwnerCustomersPage";
 import { OwnerCustomerDetailPage } from "../pages/ownerDashboard/OwnerCustomerDetailPage";
 import { OwnerFeaturePage } from "../pages/ownerDashboard/OwnerFeaturePage";
 import { OwnerHistoryPage } from "../pages/ownerDashboard/OwnerHistoryPage";
+import { PlatformStaffPage } from "../pages/ownerDashboard/PlatformStaffPage";
 import { AcceptInvitePage } from "../pages/AcceptInvitePage";
 import { NoAccessPage } from "../pages/NoAccessPage";
 import { SettingsPage } from "../pages/SettingsPage";
@@ -483,6 +484,12 @@ export const appRouteConfig: RouteObject[] = [
           {
             path: "admin/access/history",
             element: <OwnerHistoryPage />
+          },
+          // GrowLink Owner only (PLATFORM_OWNER_USER_IDS), with MFA: platform staff
+          // and their catalog permissions. Every /api/platform/staff route checks both.
+          {
+            path: "admin/staff",
+            element: <PlatformStaffPage />
           },
           {
             path: "admin/docklink",

@@ -4,6 +4,7 @@ import { supabase } from "../../lib/supabase";
 import { confirmSignOut } from "../../lib/signOut";
 import { usePermissions } from "../../hooks/usePermissions";
 import { usePlatformAdmin } from "../../hooks/usePlatformAdmin";
+import { usePlatformAccess } from "../../hooks/usePlatformAccess";
 import { PLANT_STAGES_VIEW_PERMISSIONS } from "../../lib/plantStages";
 
 type SidebarProps = {
@@ -106,6 +107,8 @@ export function Sidebar({ mobileOpen, onCloseMobile }: SidebarProps) {
   const [isLoggingOut, setIsLoggingOut] = useState(false);
   const { can, canAny } = usePermissions();
   const { isPlatformAdmin } = usePlatformAdmin();
+  // Owner status is only looked up for platform admins, so customers make no extra request.
+  const { isOwner: isPlatformOwner } = usePlatformAccess(isPlatformAdmin);
 
   // All groups (used to initialise expandedGroups — runs over full navItems, not
   // filtered, so expansion state is preserved even for temporarily-hidden groups).
@@ -285,6 +288,15 @@ export function Sidebar({ mobileOpen, onCloseMobile }: SidebarProps) {
             >
               Integrations
             </NavLink>
+            {isPlatformOwner && (
+              <NavLink
+                to="/admin/staff"
+                onClick={onCloseMobile}
+                className={({ isActive }) => `nav-link ${isActive ? "active" : ""}`}
+              >
+                Staff &amp; Delegation
+              </NavLink>
+            )}
           </div>
         )}
 
