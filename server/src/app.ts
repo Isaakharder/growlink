@@ -12,6 +12,8 @@ import { adminOrganizationsRouter } from "./routes/adminOrganizations";
 import { adminFlowMasterImportRunsRouter } from "./routes/adminFlowMasterImportRuns";
 import { adminUploadKeysRouter } from "./routes/adminUploadKeys";
 import { adminIntegrationKeysRouter } from "./routes/adminIntegrationKeys";
+import { adminDisplayKeysRouter } from "./routes/adminDisplayKeys";
+import { displayRouter } from "./routes/displayQuality";
 import { croplinkIntegrationRouter } from "./routes/croplinkIntegration";
 import { importSourceTemplatesRouter } from "./routes/importSourceTemplates";
 import { adminClimateImportsRouter } from "./routes/adminClimateImports";
@@ -130,12 +132,15 @@ app.use("/api", adminOrganizationsRouter);
 app.use("/api", adminFlowMasterImportRunsRouter);
 app.use("/api", adminUploadKeysRouter);
 app.use("/api", adminIntegrationKeysRouter);
+app.use("/api", adminDisplayKeysRouter);
 app.use("/api", croplinkIntegrationRouter);
 app.use("/api", importSourceTemplatesRouter);
 app.use("/api", adminClimateImportsRouter);
 app.use("/api", agentRouter);
 app.use("/api", climateImportRouter);
 app.use("/api", invitesPublicRouter);
+// TV displays: display-key auth only (organization comes from the key).
+app.use("/api", displayRouter);
 app.use("/api", requireOrganizationContext);
 // Feature access (config/features.ts): every API path of a feature GrowLink
 // hasn't enabled for the organization is refused, for every role, before any
