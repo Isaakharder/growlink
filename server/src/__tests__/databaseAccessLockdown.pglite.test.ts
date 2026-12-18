@@ -16,8 +16,9 @@
 //   - RLS still limits the two directly read tables to the caller's own rows;
 //   - the migration is safe to re-run and its own assertions catch leftovers.
 //
-// Finally it applies 0174 (display keys) and 0175, which removes the quality
-// display's anonymous access, and checks anon then holds nothing at all.
+// Finally it applies 0174-0176: 0175 removes the quality display's anonymous
+// access and 0176 removes 0174's display keys, and checks anon then holds
+// nothing at all while the quality data itself is untouched.
 //
 // No network access and no real Supabase project are involved.
 
@@ -36,6 +37,7 @@ const MIGRATIONS_DIR = path.resolve(__dirname, "../../../supabase/migrations");
 const LOCKDOWN = "0173_database_access_lockdown.sql";
 const DISPLAY_KEYS = "0174_display_keys.sql";
 const REMOVE_DISPLAY_ANON = "0175_remove_display_anon_access.sql";
+const REMOVE_DISPLAY_KEYS = "0176_remove_display_keys.sql";
 // Organization-specific data imports (no schema changes, except 0139's two tables).
 const DATA_ONLY = new Set([
   "0135_import_mainlink_equipment_history.sql",
@@ -440,9 +442,10 @@ test("0173's own assertions abort when a customer write policy it does not know 
   );
 });
 
-test("0174 and 0175 leave anon nothing: the display reads through the server only", async () => {
+test("0174-0176 leave anon nothing and remove the display keys, keeping the quality data", async () => {
   await db.exec(readMigration(DISPLAY_KEYS));
   await db.exec(readMigration(REMOVE_DISPLAY_ANON));
+  await db.exec(readMigration(REMOVE_DISPLAY_KEYS));
 
   assert.deepEqual(await columnGrants("anon"), []);
   for (const [t, p] of Object.entries(await tablePrivileges("anon"))) assert.equal(p, "", `anon on ${t}`);
@@ -456,19 +459,19 @@ test("0174 and 0175 leave anon nothing: the display reads through the server onl
 
   for (const sql of [
     `select employee_id, stems_checked, total_issues, checked_at, organization_id from public.quality_checks`,
-    `select id, name, organization_id, active from public.quality_employees`,
-    `select * from public.quality_display_summary('${ORG_A}', current_date - 1, current_date + 1)`,
-    `select id from public.organization_display_keys`
+    `select id, name, organization_id, active from public.quality_employees`
   ]) {
     await assert.rejects(as("anon", sql), /permission denied/, sql);
   }
 
-  // The server path still works, with exact totals.
-  const summary = await as<{ employee_name: string; stems_checked: string; total_issues: string }>(
-    "service_role",
-    `select * from public.quality_display_summary('${ORG_A}', current_date - 1, current_date + 1)`
+  // 0176 removed 0174's objects; the quality data and the server's access to it remain.
+  const { rows: gone } = await db.query<{ t: string | null; f: number }>(
+    `select to_regclass('public.organization_display_keys')::text t,
+            (select count(*)::int from pg_proc where proname = 'quality_display_summary') f`
   );
-  assert.deepEqual(summary.map((r) => [r.employee_name, Number(r.stems_checked), Number(r.total_issues)]), [["Scout A", 10, 2]]);
+  assert.deepEqual(gone, [{ t: null, f: 0 }]);
+  const quality = await as<{ stems_checked: number }>("service_role", `select stems_checked from public.quality_checks where organization_id = '${ORG_A}'`);
+  assert.deepEqual(quality.map((r) => r.stems_checked), [10]);
 
   // Authenticated access is unchanged.
   assert.equal((await tablePrivileges("authenticated")).memberships, "SELECT");
@@ -476,6 +479,7 @@ test("0174 and 0175 leave anon nothing: the display reads through the server onl
 
   // Safe to re-run.
   await db.exec(readMigration(REMOVE_DISPLAY_ANON));
+  await db.exec(readMigration(REMOVE_DISPLAY_KEYS));
   assert.deepEqual(await audit(), []);
 });
 

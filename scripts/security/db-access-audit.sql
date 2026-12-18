@@ -2,7 +2,7 @@
 -- access model set by migrations 0173 and 0175; an empty result means none were found.
 --
 -- Access model (public schema):
---   anon           nothing (displays use the server with a display key, 0174/0175)
+--   anon           nothing (since 0175)
 --   authenticated  SELECT on memberships and organizations; EXECUTE on
 --                  is_org_member(uuid)
 --   PUBLIC         nothing

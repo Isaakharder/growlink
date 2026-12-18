@@ -184,17 +184,7 @@ export function createPgliteSupabase(db: PGlite, options: { role?: "service_role
   async function rpc(fn: string, args: Record<string, unknown>): Promise<Result> {
     const keys = Object.keys(args);
     try {
-      const call = `public.${fn}(${keys.map((k, i) => `${k} => $${i + 1}`).join(", ")})`;
-      const params = keys.map((k) => toParam(args[k]));
-      // Set-returning functions come back as an array of rows, as from PostgREST.
-      const { rows: kind } = await query<{ set: boolean }>(
-        `select bool_or(proretset) "set" from pg_proc where proname = $1 and pronamespace = 'public'::regnamespace`, [fn]
-      );
-      if (kind[0]?.set) {
-        const res = await query<{ r: unknown }>(`select coalesce(jsonb_agg(to_jsonb(t)), '[]'::jsonb) r from ${call} t`, params);
-        return { data: res.rows[0]?.r ?? [], error: null };
-      }
-      const res = await query<{ r: unknown }>(`select ${call} r`, params);
+      const res = await query<{ r: unknown }>(`select public.${fn}(${keys.map((k, i) => `${k} => $${i + 1}`).join(", ")}) r`, keys.map((k) => toParam(args[k])));
       return { data: res.rows[0]?.r ?? null, error: null };
     } catch (e) {
       const err = e as { message: string; code?: string };
