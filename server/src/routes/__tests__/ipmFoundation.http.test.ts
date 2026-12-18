@@ -428,3 +428,48 @@ test("existing phases, rows and plantings are unchanged, and a phase can still b
   assert.deepEqual(await rows(`select 1 from greenhouse_phase_entrances union all select 1 from greenhouse_row_entrances`), []);
   assert.equal((await get("/api/ipm/layout", FL_VIEW)).body.sites.length, 1);
 });
+
+test("a row's variety is the one planted on the requested date, not the current one", async () => {
+  // Row 1 of Phase 2: Cadalora in 2030, then a second variety from 2031.
+  await db.exec(`
+    insert into varieties (id, organization_id, name) values ('b0000000-0000-4000-8000-000000000002', '${FL}', 'Later Red');
+    insert into plantings (id, organization_id, variety_id, planting_date, pull_out_date) values
+      ('e0000000-0000-4000-8000-000000000002', '${FL}', '${CAD}', '2030-01-10', '2030-11-30'),
+      ('e0000000-0000-4000-8000-000000000003', '${FL}', 'b0000000-0000-4000-8000-000000000002', '2031-01-05', null);
+    insert into planting_rows (planting_id, organization_id, group_id, row_number) values
+      ('e0000000-0000-4000-8000-000000000002', '${FL}', '${P2}', 1),
+      ('e0000000-0000-4000-8000-000000000003', '${FL}', '${P2}', 1);
+  `);
+  const on = async (date: string) =>
+    (await get(`/api/ipm/locations?date=${date}&group_id=${P2}&row_number=1`, FL_VIEW)).body.locations[0].planting?.variety_name ?? null;
+  assert.equal(await on("2030-06-15"), "Cadalora");
+  assert.equal(await on("2030-12-15"), null); // between crops
+  assert.equal(await on("2031-06-15"), "Later Red");
+  assert.equal(await on("2030-01-09"), null);
+});
+
+test("deleting or reassigning a site never removes phases or rows; unassigned phases get no invented site or entrance", async () => {
+  const north = (await post("/api/ipm/sites", FL_OWNER, { name: "North" })).body.site.id as string;
+  const south = (await post("/api/ipm/sites", FL_OWNER, { name: "South" })).body.site.id as string;
+  await put(`/api/ipm/phases/${P1}/site`, FL_OWNER, { site_id: north });
+  const counts = `select (select count(*)::int from greenhouse_groups) g, (select count(*)::int from greenhouse_rows) r, (select count(*)::int from planting_rows) p`;
+  const before = await rows(counts);
+
+  // A site with phases can't be deleted, even directly in the database; nothing cascades.
+  await assert.rejects(db.exec(`delete from organization_sites where id = '${north}'`), /foreign key/);
+  assert.deepEqual(await rows(counts), before);
+  // Reassigning moves only the phase's site.
+  assert.equal((await put(`/api/ipm/phases/${P1}/site`, FL_OWNER, { site_id: south })).status, 200);
+  assert.equal((await put(`/api/ipm/phases/${P1}/site`, FL_OWNER, { site_id: null })).status, 200);
+  // An empty site can be deleted without touching anything else.
+  await db.exec(`delete from organization_sites where id in ('${north}', '${south}')`);
+  assert.deepEqual(await rows(counts), before);
+
+  // Nothing configured: no site and no entrance, never a guessed default.
+  const all = (await get(`/api/ipm/locations?date=2030-05-01`, FL_VIEW)).body.locations;
+  assert.ok(all.length > 0);
+  assert.ok(all.every((l: any) => l.site === null && l.entrance_end === null && l.entrance_source === null));
+  const layout = (await get("/api/ipm/layout", FL_VIEW)).body;
+  assert.deepEqual(layout.sites, []);
+  assert.ok(layout.phases.every((p: any) => p.site_id === null && p.entrance_end === null && p.row_entrances.length === 0));
+});
