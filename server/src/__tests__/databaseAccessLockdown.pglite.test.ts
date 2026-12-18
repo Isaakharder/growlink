@@ -16,9 +16,10 @@
 //   - RLS still limits the two directly read tables to the caller's own rows;
 //   - the migration is safe to re-run and its own assertions catch leftovers.
 //
-// Finally it applies 0174-0176: 0175 removes the quality display's anonymous
+// It then applies 0174-0176: 0175 removes the quality display's anonymous
 // access and 0176 removes 0174's display keys, and checks anon then holds
-// nothing at all while the quality data itself is untouched.
+// nothing at all while the quality data itself is untouched. 0177 (IPM
+// foundation) and 0178 (platform staff delegation) follow, each audited.
 //
 // No network access and no real Supabase project are involved.
 
@@ -39,6 +40,7 @@ const DISPLAY_KEYS = "0174_display_keys.sql";
 const REMOVE_DISPLAY_ANON = "0175_remove_display_anon_access.sql";
 const REMOVE_DISPLAY_KEYS = "0176_remove_display_keys.sql";
 const IPM_FOUNDATION = "0177_ipm_foundation.sql";
+const PLATFORM_STAFF = "0178_platform_staff_delegation.sql";
 // Organization-specific data imports (no schema changes, except 0139's two tables).
 const DATA_ONLY = new Set([
   "0135_import_mainlink_equipment_history.sql",
@@ -584,4 +586,103 @@ test("0177 (IPM foundation) gives customers nothing, keeps settings history appe
   // Safe to re-run.
   await db.exec(readMigration(IPM_FOUNDATION));
   assert.deepEqual(await audit(), []);
+});
+
+const PLATFORM_TABLES = ["platform_permissions", "platform_staff", "platform_staff_events"];
+const SET_STAFF = "public.platform_staff_set(uuid, text, uuid, text[], timestamptz, integer, text)";
+
+/** Calls platform_staff_set as service_role (rolled back unless keep). */
+function setStaff(args: { actor: string; aal: string; staff: string; perms: string[]; expires?: string | null; version: number | null; reason?: string }) {
+  const perms = `array[${args.perms.map((p) => `'${p}'`).join(", ")}]::text[]`;
+  return `select public.platform_staff_set('${args.actor}', '${args.aal}', '${args.staff}', ${perms},
+            ${args.expires ? `'${args.expires}'` : "null"}, ${args.version ?? "null"}, '${args.reason ?? "Catalog work"}') r`;
+}
+
+test("0178 (platform staff) gives customers nothing, lets the server change staff only through platform_staff_set, and keeps history append-only", async () => {
+  await db.exec(readMigration(PLATFORM_STAFF));
+  assert.deepEqual(await audit(), []);
+
+  const anon = await tablePrivileges("anon");
+  const authenticated = await tablePrivileges("authenticated");
+  const service = await tablePrivileges("service_role");
+  for (const t of PLATFORM_TABLES) {
+    assert.equal(anon[t], "", `anon on ${t}`);
+    assert.equal(authenticated[t], "", `authenticated on ${t}`);
+    assert.equal(service[t], "SELECT", `service_role on ${t}`);
+    await assert.rejects(as("authenticated", `select * from public.${t}`, USER_A), /permission denied/, `authenticated read ${t}`);
+    await assert.rejects(as("anon", `select * from public.${t}`), /permission denied/, `anon read ${t}`);
+  }
+  assert.deepEqual(await executableFunctions("anon"), []);
+  assert.deepEqual(await executableFunctions("authenticated"), ["is_org_member(uuid)"]);
+  await assert.rejects(as("authenticated", setStaff({ actor: USER_A, aal: "aal2", staff: USER_B, perms: ["catalog:view_drafts"], version: null }), USER_A), /permission denied/);
+  await assert.rejects(as("authenticated", `select public.platform_staff_effective_permissions('${USER_A}')`, USER_A), /permission denied/);
+
+  // The server can't write the tables directly, so no change can skip validation or its event.
+  await assert.rejects(
+    as("service_role", `insert into public.platform_staff (user_id, status, permissions, granted_by, updated_by)
+                        values ('${USER_B}', 'active', '{catalog:view_drafts}', '${USER_A}', '${USER_A}')`),
+    /permission denied/
+  );
+  await assert.rejects(
+    as("service_role", `insert into public.platform_staff_events (staff_user_id, actor_user_id, actor_aal, action, new_status, previous_permissions, new_permissions, staff_version, reason)
+                        values ('${USER_B}', '${USER_A}', 'aal2', 'grant', 'active', '{}', '{catalog:view_drafts}', 1, 'forged')`),
+    /permission denied/
+  );
+
+  // The writer refuses what the rules forbid.
+  const refused: [Parameters<typeof setStaff>[0], RegExp][] = [
+    [{ actor: USER_A, aal: "aal1", staff: USER_B, perms: ["catalog:view_drafts"], version: null }, /Multi-factor authentication is required/],
+    [{ actor: USER_A, aal: "aal2", staff: USER_A, perms: ["catalog:view_drafts"], version: null }, /can't change your own/],
+    [{ actor: USER_A, aal: "aal2", staff: USER_B, perms: ["platform:manage_staff"], version: null }, /Unknown platform permission/],
+    [{ actor: USER_A, aal: "aal2", staff: USER_B, perms: ["catalog:publish"], version: null }, /missing what it requires/],
+    [{ actor: USER_A, aal: "aal2", staff: USER_B, perms: ["catalog:view_drafts"], version: null, reason: "x" }, /A reason is required/],
+    [{ actor: USER_A, aal: "aal2", staff: USER_B, perms: ["catalog:view_drafts"], version: null, expires: "2000-01-01T00:00:00Z" }, /expiry must be in the future/],
+    [{ actor: USER_A, aal: "aal2", staff: USER_B, perms: ["catalog:view_drafts"], version: 3 }, /changed since you loaded them/],
+    [{ actor: USER_A, aal: "aal2", staff: "cccccccc-0000-4000-8000-0000000000c1", perms: ["catalog:view_drafts"], version: null }, /User not found/]
+  ];
+  for (const [args, expected] of refused) {
+    await assert.rejects(as("service_role", setStaff(args)), expected, JSON.stringify(args));
+  }
+
+  // A valid grant writes the staff row and its event together.
+  await db.exec(`set role service_role; ${setStaff({ actor: USER_A, aal: "aal2", staff: USER_B, perms: ["catalog:publish", "catalog:view_drafts"], version: null })}; reset role;`);
+  const staff = (await db.query<{ status: string; permissions: string[]; version: number }>(`select status, permissions, version from public.platform_staff`)).rows;
+  assert.deepEqual(staff, [{ status: "active", permissions: ["catalog:publish", "catalog:view_drafts"], version: 1 }]);
+  const events = (await db.query<{ action: string; actor_user_id: string; previous_permissions: string[]; new_permissions: string[]; reason: string }>(
+    `select action, actor_user_id, previous_permissions, new_permissions, reason from public.platform_staff_events`
+  )).rows;
+  assert.deepEqual(events, [{ action: "grant", actor_user_id: USER_A, previous_permissions: [], new_permissions: ["catalog:publish", "catalog:view_drafts"], reason: "Catalog work" }]);
+  assert.deepEqual(
+    (await as<{ p: string[] }>("service_role", `select public.platform_staff_effective_permissions('${USER_B}') p`))[0].p,
+    ["catalog:publish", "catalog:view_drafts"]
+  );
+
+  // Even the table owner can't store an unknown permission or skip a requirement.
+  await assert.rejects(db.exec(`update public.platform_staff set permissions = '{catalog:edit_drafts}'`), /must be known, unique and include what they require/);
+  await assert.rejects(db.exec(`update public.platform_staff set permissions = '{catalog:view_drafts,platform:manage_staff}'`), /must be known/);
+
+  // The history can't be changed, deleted or truncated, by the server or the table owner.
+  for (const sql of [
+    `update public.platform_staff_events set reason = 'changed'`,
+    `delete from public.platform_staff_events`,
+    `truncate public.platform_staff_events`
+  ]) {
+    await assert.rejects(as("service_role", sql), /permission denied/, `service_role: ${sql}`);
+    await assert.rejects(
+      db.transaction(async (tx) => {
+        try {
+          await tx.query(sql);
+        } finally {
+          await tx.rollback();
+        }
+      }),
+      /can't be changed or deleted|TRUNCATE is not allowed/,
+      `owner: ${sql}`
+    );
+  }
+
+  // Safe to re-run; existing grants are kept.
+  await db.exec(readMigration(PLATFORM_STAFF));
+  assert.deepEqual(await audit(), []);
+  assert.equal((await db.query<{ n: number }>(`select count(*)::int n from public.platform_staff`)).rows[0].n, 1);
 });
