@@ -38,6 +38,7 @@ const LOCKDOWN = "0173_database_access_lockdown.sql";
 const DISPLAY_KEYS = "0174_display_keys.sql";
 const REMOVE_DISPLAY_ANON = "0175_remove_display_anon_access.sql";
 const REMOVE_DISPLAY_KEYS = "0176_remove_display_keys.sql";
+const IPM_FOUNDATION = "0177_ipm_foundation.sql";
 // Organization-specific data imports (no schema changes, except 0139's two tables).
 const DATA_ONLY = new Set([
   "0135_import_mainlink_equipment_history.sql",
@@ -490,5 +491,97 @@ test("0175 also removes an anonymous policy or column grant it does not know by 
   `);
   await db.exec(readMigration(REMOVE_DISPLAY_ANON));
   assert.deepEqual(await columnGrants("anon"), []);
+  assert.deepEqual(await audit(), []);
+});
+
+const IPM_TABLES = [
+  "organization_sites",
+  "greenhouse_phase_entrances",
+  "greenhouse_row_entrances",
+  "organization_settings",
+  "organization_settings_events",
+  "user_display_preferences"
+];
+
+test("0177 (IPM foundation) gives customers nothing, keeps settings history append-only and leaves the layout unchanged", async () => {
+  const layout = `select coalesce(string_agg(md5(row(g.id, g.organization_id, g.type, g.name, g.status)::text), ',' order by g.id), '') h,
+                         count(*)::int n from public.greenhouse_groups g`;
+  await db.exec(`insert into public.greenhouse_groups (organization_id, type, name) values ('${ORG_A}', 'phase', 'Phase 1')`);
+  const before = (await db.query<{ h: string; n: number }>(layout)).rows[0];
+
+  await db.exec(readMigration(IPM_FOUNDATION));
+  assert.deepEqual(await audit(), []);
+
+  // Existing phases keep every value and have no site.
+  assert.deepEqual((await db.query<{ h: string; n: number }>(layout)).rows[0], before);
+  assert.equal((await db.query<{ n: number }>(`select count(*)::int n from public.greenhouse_groups where site_id is not null`)).rows[0].n, 0);
+
+  const anon = await tablePrivileges("anon");
+  const authenticated = await tablePrivileges("authenticated");
+  const service = await tablePrivileges("service_role");
+  for (const t of IPM_TABLES) {
+    assert.equal(anon[t], "", `anon on ${t}`);
+    assert.equal(authenticated[t], "", `authenticated on ${t}`);
+    assert.equal(service[t], t === "organization_settings_events" ? "INSERT,SELECT" : "DELETE,INSERT,SELECT,UPDATE", `service_role on ${t}`);
+  }
+  assert.deepEqual(await executableFunctions("anon"), []);
+  assert.deepEqual(await executableFunctions("authenticated"), ["is_org_member(uuid)"]);
+  for (const t of IPM_TABLES) {
+    await assert.rejects(as("authenticated", `select * from public.${t}`, USER_A), /permission denied/, `authenticated read ${t}`);
+    await assert.rejects(as("anon", `select * from public.${t}`), /permission denied/, `anon read ${t}`);
+  }
+
+  // Every settings change is recorded by the trigger; an unchanged save adds nothing.
+  await db.exec(`
+    set role service_role;
+    insert into public.organization_settings (organization_id, currency, updated_by) values ('${ORG_A}', 'USD', '${USER_A}');
+    update public.organization_settings set updated_at = now() where organization_id = '${ORG_A}';
+    update public.organization_settings set length_unit = 'ft' where organization_id = '${ORG_A}';
+    reset role;
+  `);
+  const events = await db.query<{ currency: string; length_unit: string }>(
+    `select currency, length_unit from public.organization_settings_events where organization_id = '${ORG_A}' order by created_at, length_unit`
+  );
+  assert.deepEqual(events.rows, [
+    { currency: "USD", length_unit: "ft" },
+    { currency: "USD", length_unit: "m" }
+  ].sort((a, b) => a.length_unit.localeCompare(b.length_unit)));
+
+  // The history can't be changed, deleted or truncated, by the server or the table owner.
+  await assert.rejects(as("service_role", `update public.organization_settings_events set currency = 'EUR'`), /permission denied/);
+  await assert.rejects(as("service_role", `delete from public.organization_settings_events`), /permission denied/);
+  await assert.rejects(as("service_role", `truncate public.organization_settings_events`), /permission denied|not allowed/);
+  for (const sql of [
+    `update public.organization_settings_events set currency = 'EUR'`,
+    `delete from public.organization_settings_events`,
+    `truncate public.organization_settings_events`
+  ]) {
+    await assert.rejects(
+      db.transaction(async (tx) => {
+        try {
+          await tx.query(sql);
+        } finally {
+          await tx.rollback();
+        }
+      }),
+      /can't be changed or deleted|TRUNCATE is not allowed/,
+      `owner: ${sql}`
+    );
+  }
+
+  // A phase's site and entrance stay inside its organization.
+  const phase = (await db.query<{ id: string }>(`select id from public.greenhouse_groups where organization_id = '${ORG_A}' and name = 'Phase 1'`)).rows[0].id;
+  await db.exec(`insert into public.organization_sites (organization_id, name) values ('${ORG_B}', 'B site')`);
+  await assert.rejects(
+    db.exec(`update public.greenhouse_groups set site_id = (select id from public.organization_sites where organization_id = '${ORG_B}') where id = '${phase}'`),
+    /foreign key/
+  );
+  await assert.rejects(
+    db.exec(`insert into public.greenhouse_phase_entrances (organization_id, group_id, entrance_end) values ('${ORG_B}', '${phase}', 'north')`),
+    /entrance must be for a phase of its organization/
+  );
+
+  // Safe to re-run.
+  await db.exec(readMigration(IPM_FOUNDATION));
   assert.deepEqual(await audit(), []);
 });

@@ -52,8 +52,9 @@ export const FEATURES: Readonly<Record<FeatureKey, FeatureDefinition>> = {
   ipm: {
     key: "ipm",
     name: "IPM",
-    // Reserved for the IPM module. Not in the permission catalog until IPM
-    // launches, so nobody can be granted them yet.
+    // Not in the permission catalog until IPM launches, so only owners and
+    // admins hold them. routes/ipm.ts (A1) also requires IPM to be enabled
+    // for the organization in log mode, so it stays closed while coming soon.
     permissionKeys: ["ipm:view", "ipm:edit", "mobile:ipm"],
     apiPrefixes: ["/ipm"],
     dataTables: [],

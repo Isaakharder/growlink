@@ -28,7 +28,8 @@ history_tables(table_name) as (
          ('pest_calibration_records'), ('pest_calibration_record_answers'),
          ('pest_calibration_record_repeating_rows'), ('pest_calibration_record_repeating_answers'),
          ('pest_control_records'), ('pest_job_mix_revisions'),
-         ('organization_feature_events'), ('yield_entry_revisions')
+         ('organization_feature_events'), ('yield_entry_revisions'),
+         ('organization_settings_events')
 ),
 violations(category, object, detail) as (
   -- Table-level privileges for customers.

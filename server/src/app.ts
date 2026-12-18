@@ -30,6 +30,7 @@ import { rowMeasurementsRouter } from "./routes/rowMeasurements";
 import { pestControlRouter } from "./routes/pestControl";
 import { pestCalibrationRouter } from "./routes/pestCalibration";
 import { foodSafetyRouter } from "./routes/foodSafety";
+import { ipmRouter } from "./routes/ipm";
 import { qualityRouter } from "./routes/quality";
 import { qualityBonusesRouter } from "./routes/qualityBonuses";
 import { qualityBonusPdfImportRouter } from "./routes/qualityBonusPdfImport";
@@ -182,5 +183,7 @@ app.use("/api", dailyLightRouter);
 app.use("/api", climateReadingsRouter);
 app.use("/api", importHistorySettingsRouter);
 app.use("/api", foodSafetyRouter);
+// IPM (coming soon): refused unless IPM is enabled for the organization, in log mode too.
+app.use("/api", ipmRouter);
 
 export { app };
