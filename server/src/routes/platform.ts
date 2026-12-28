@@ -20,9 +20,12 @@ import { supabase } from "../config/supabase";
 import { sendSafeError } from "../utils/safeError";
 import { PLATFORM_PERMISSIONS, checkPermissionSet, platformOwnerConfig } from "../config/platformAccess";
 import { requirePlatformAccess, requirePlatformOwner } from "../middleware/requirePlatformAccess";
+import { productLibrariesRouter } from "./productLibraries";
 
 const platformRouter = Router();
 platformRouter.use("/platform", requirePlatformAccess);
+// Product Libraries (A3b-1): /platform/library/*, after the access check above.
+platformRouter.use(productLibrariesRouter);
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;

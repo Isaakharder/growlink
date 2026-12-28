@@ -13,7 +13,16 @@ type Step =
   | { kind: "enroll" }
   | { kind: "scan"; factorId: string; qrCode: string; secret: string };
 
-export function MfaGate({ children, onVerified }: { children: ReactNode; onVerified?: () => void }) {
+export function MfaGate({
+  children,
+  onVerified,
+  purpose = "Managing GrowLink staff"
+}: {
+  children: ReactNode;
+  onVerified?: () => void;
+  /** What needs the step-up, e.g. "Publishing a product". */
+  purpose?: string;
+}) {
   const [step, setStep] = useState<Step>({ kind: "loading" });
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
@@ -104,15 +113,15 @@ export function MfaGate({ children, onVerified }: { children: ReactNode; onVerif
       {step.kind === "loading" && !error ? <p style={mutedTextStyle}>Checking your sign-in…</p> : null}
       {step.kind === "verify" ? (
         <>
-          <p style={descriptionStyle}>Managing GrowLink staff needs a code from your authenticator app.</p>
+          <p style={descriptionStyle}>{purpose} needs a code from your authenticator app.</p>
           {codeForm(step.factorId, "Authenticator code")}
         </>
       ) : null}
       {step.kind === "enroll" ? (
         <>
           <p style={descriptionStyle}>
-            Managing GrowLink staff needs multi-factor authentication. Set up an authenticator app (for example 1Password,
-            Google Authenticator or Microsoft Authenticator) for your account. Only this page asks for it.
+            {purpose} needs multi-factor authentication. Set up an authenticator app (for example 1Password, Google
+            Authenticator or Microsoft Authenticator) for your account. Only sensitive GrowLink Owner actions ask for it.
           </p>
           <button type="button" onClick={() => void startEnrollment()} disabled={busy} style={{ ...primaryButtonStyle, marginTop: "0.75rem" }}>
             {busy ? "Starting…" : "Set up authenticator app"}
