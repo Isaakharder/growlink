@@ -95,10 +95,37 @@ export type Review = { otherId: string; decision: "not_duplicate" | "duplicate";
 
 /** An API error that may carry readiness problems or duplicates to review. */
 export class LibraryError extends ApiError {
-  constructor(message: string, status: number, code: string | undefined, readonly problems: Problem[] = [], readonly duplicates: Candidate[] = []) {
+  constructor(
+    message: string, status: number, code: string | undefined, readonly problems: Problem[] = [], readonly duplicates: Candidate[] = [],
+    readonly body: Record<string, unknown> = {}
+  ) {
     super(message, status, code);
   }
 }
+
+// ── CSV import (A3b-2) ───────────────────────────────────────────────────────
+
+export type ImportKind = "chemicals" | "biologicals" | "manufacturers" | "suppliers";
+export type ImportColumn = { name: string; level: "product" | "item" | "record"; type: string; required: boolean; description: string; options: string[] | null };
+export type ImportGuide = { limits: { maxBytes: number; maxRows: number }; kinds: { kind: ImportKind; permission: string; columns: ImportColumn[] }[] };
+export type ImportSummary = { rows: number; records: number; valid: number; errors: number; exactDuplicates: number; possibleDuplicates: number };
+export type ImportRecord = {
+  id: string; kind: ImportKind; status: "previewed" | "committed" | "cancelled"; fileName: string; fileSha256: string; fileSizeBytes: number;
+  rowCount: number; summary: ImportSummary; result: { imported: number; notSelected: number } | null; createdBy: string | null; createdAt: string;
+  committedBy: string | null; committedAt: string | null; cancelledBy: string | null; cancelledAt: string | null; expiresAt: string;
+};
+export type ImportMessage = { row: number | null; column: string | null; message: string };
+export type ImportDuplicate = { id?: string; key?: string; name: string; status?: string; reason: string };
+export type ImportGroup = {
+  key: string; rows: number[]; name: string | null; status: "valid" | "error" | "exact_duplicate" | "possible_duplicate";
+  messages: ImportMessage[]; duplicates: ImportDuplicate[]; payload: Record<string, any> | null;
+  outcome: "pending" | "imported" | "not_selected"; entityType: "product" | "manufacturer" | "supplier" | null; entityId: string | null; entityStatus: string | null;
+};
+export type ImportDetail = ImportRecord & { previousImports: { id: string; committedAt: string; committedBy: string | null }[]; groups: ImportGroup[] };
+
+export const IMPORT_KIND_LABELS: Record<ImportKind, string> = {
+  chemicals: "Chemicals", biologicals: "Biologicals", manufacturers: "Manufacturers", suppliers: "Suppliers"
+};
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await apiFetch(`/api/platform/library${path}`, init);
@@ -109,7 +136,8 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
       res.status,
       typeof body.code === "string" ? body.code : undefined,
       Array.isArray(body.problems) ? (body.problems as Problem[]) : [],
-      Array.isArray(body.duplicates) ? (body.duplicates as Candidate[]) : []
+      Array.isArray(body.duplicates) ? (body.duplicates as Candidate[]) : [],
+      body
     );
   }
   return body as T;
@@ -157,7 +185,19 @@ export const libraryApi = {
   setDirectoryStatus: (kind: DirectoryKind, id: string, action: "archive" | "restore", reason: string, expectedVersion: number) =>
     request<unknown>(`/${kind}s/${encodeURIComponent(id)}/${action}`, send("POST", { reason, expectedVersion })),
   history: (p: { productId?: string; entityId?: string; entityType?: string; limit?: number; offset?: number } = {}) =>
-    request<{ total: number; events: LibraryEvent[] }>(`/history${qs(p)}`)
+    request<{ total: number; events: LibraryEvent[] }>(`/history${qs(p)}`),
+  importGuide: () => request<ImportGuide>("/imports/guide"),
+  imports: (p: { limit?: number; offset?: number } = {}) => request<{ total: number; imports: ImportRecord[] }>(`/imports${qs(p)}`),
+  importDetail: (id: string) => request<ImportDetail>(`/imports/${encodeURIComponent(id)}`),
+  previewImport: (kind: ImportKind, file: File) => {
+    const form = new FormData();
+    form.append("kind", kind);
+    form.append("file", file);
+    return request<ImportDetail>("/imports", { method: "POST", body: form });
+  },
+  commitImport: (id: string, body: { keys: string[]; confirmPossibleDuplicates: boolean; confirmRepeat: boolean }) =>
+    request<ImportDetail>(`/imports/${encodeURIComponent(id)}/commit`, send("POST", body)),
+  cancelImport: (id: string) => request<ImportDetail>(`/imports/${encodeURIComponent(id)}/cancel`, send("POST", {}))
 };
 
 export const LIBRARY_LABELS: Record<Library, { title: string; path: string }> = {
@@ -181,5 +221,9 @@ export const REASON_LABELS: Record<string, string> = {
   similar_name: "Similar name",
   same_gtin: "Same GTIN/UPC",
   same_manufacturer_and_actives: "Same manufacturer and active ingredients",
-  same_manufacturer_and_organisms: "Same manufacturer and organisms"
+  same_manufacturer_and_organisms: "Same manufacturer and organisms",
+  same_registration: "Same registration number",
+  same_name_and_manufacturer: "Same name and manufacturer",
+  same_name_in_file: "Same name earlier in this file",
+  similar_name_in_file: "Similar name earlier in this file"
 };

@@ -19,7 +19,8 @@
 // It then applies 0174-0176: 0175 removes the quality display's anonymous
 // access and 0176 removes 0174's display keys, and checks anon then holds
 // nothing at all while the quality data itself is untouched. 0177 (IPM
-// foundation), 0178 (platform staff delegation) and 0179 (product libraries)
+// foundation), 0178 (platform staff delegation), 0179 (product libraries)
+// and 0180 (library CSV import)
 // follow, each audited.
 //
 // No network access and no real Supabase project are involved.
@@ -43,6 +44,7 @@ const REMOVE_DISPLAY_KEYS = "0176_remove_display_keys.sql";
 const IPM_FOUNDATION = "0177_ipm_foundation.sql";
 const PLATFORM_STAFF = "0178_platform_staff_delegation.sql";
 const PRODUCT_LIBRARIES = "0179_product_libraries.sql";
+const LIBRARY_IMPORT = "0180_library_csv_import.sql";
 // Organization-specific data imports (no schema changes, except 0139's two tables).
 const DATA_ONLY = new Set([
   "0135_import_mainlink_equipment_history.sql",
@@ -726,5 +728,40 @@ test("0179 (product libraries) gives customers nothing, lets the server only rea
 
   // Safe to re-run.
   await db.exec(readMigration(PRODUCT_LIBRARIES));
+  assert.deepEqual(await audit(), []);
+});
+
+test("0180 (library CSV import) gives customers nothing, lets the server only read, and keeps import history unchangeable", async () => {
+  await db.exec(readMigration(LIBRARY_IMPORT));
+  assert.deepEqual(await audit(), []);
+  const anon = await tablePrivileges("anon");
+  const authenticated = await tablePrivileges("authenticated");
+  const service = await tablePrivileges("service_role");
+  for (const t of ["input_imports", "input_import_groups"]) {
+    assert.equal(anon[t], "", `anon on ${t}`);
+    assert.equal(authenticated[t], "", `authenticated on ${t}`);
+    assert.equal(service[t], "SELECT", `service_role on ${t}`);
+  }
+  assert.deepEqual(await executableFunctions("anon"), []);
+  assert.deepEqual(await executableFunctions("authenticated"), ["is_org_member(uuid)"]);
+
+  const A = "'" + USER_A + "'";
+  await assert.rejects(as("service_role", `insert into public.input_imports (kind, file_name, file_sha256, file_size_bytes, row_count, created_by, created_aal) values ('suppliers', 'x.csv', '${"b".repeat(64)}', 1, 1, ${A}, 'aal1')`), /permission denied/);
+  await assert.rejects(as("authenticated", `select public.input_import_stage(${A}, 'aal1', 'suppliers', 'x.csv', '${"b".repeat(64)}', 1, 1, '{}', '[]')`, USER_A), /permission denied/);
+  // Stage and import one fictional supplier as the server would (kept, so the guards below have rows).
+  await db.exec(`set role service_role`);
+  const staged = (await db.query<{ r: { importId: string } }>(
+    `select public.input_import_stage(${A}, 'aal1', 'suppliers', 'x.csv', '${"b".repeat(64)}', 10, 1, '{}',
+       '[{"key":"row 2","rows":[2],"name":"Example Supplier (fictional)","status":"valid","payload":{"name":"Example Supplier (fictional)"}}]') r`)).rows[0];
+  const done = (await db.query<{ r: { imported: unknown[] } }>(
+    `select public.input_import_commit(${A}, 'aal1', '${staged.r.importId}', array['row 2'], false, '{}') r`)).rows[0];
+  await db.exec(`reset role`);
+  assert.equal(done.r.imported.length, 1);
+  await assert.rejects(db.query(`update public.input_imports set file_name = 'y.csv'`), /history can't be changed/);
+  await assert.rejects(db.query(`delete from public.input_import_groups`), /history can't be changed/);
+  await assert.rejects(db.query(`truncate public.input_imports cascade`));
+
+  // Safe to re-run.
+  await db.exec(readMigration(LIBRARY_IMPORT));
   assert.deepEqual(await audit(), []);
 });

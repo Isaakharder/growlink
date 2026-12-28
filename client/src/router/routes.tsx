@@ -40,7 +40,8 @@ import { LibraryOverviewPage } from "../pages/productLibraries/LibraryOverviewPa
 import { LibraryProductsPage } from "../pages/productLibraries/LibraryProductsPage";
 import { LibraryProductPage } from "../pages/productLibraries/LibraryProductPage";
 import { LibraryDirectoryPage } from "../pages/productLibraries/LibraryDirectoryPage";
-import { LibraryHistoryPage, LibraryImportsPage } from "../pages/productLibraries/LibraryHistoryPage";
+import { LibraryHistoryPage } from "../pages/productLibraries/LibraryHistoryPage";
+import { LibraryImportPage, LibraryImportsPage } from "../pages/productLibraries/LibraryImportsPage";
 import { AcceptInvitePage } from "../pages/AcceptInvitePage";
 import { NoAccessPage } from "../pages/NoAccessPage";
 import { SettingsPage } from "../pages/SettingsPage";
@@ -507,6 +508,7 @@ export const appRouteConfig: RouteObject[] = [
           { path: "admin/libraries/manufacturers", element: <LibraryDirectoryPage key="manufacturer" kind="manufacturer" /> },
           { path: "admin/libraries/suppliers", element: <LibraryDirectoryPage key="supplier" kind="supplier" /> },
           { path: "admin/libraries/imports", element: <LibraryImportsPage /> },
+          { path: "admin/libraries/imports/:importId", element: <LibraryImportPage /> },
           { path: "admin/libraries/history", element: <LibraryHistoryPage /> },
           {
             path: "admin/docklink",
