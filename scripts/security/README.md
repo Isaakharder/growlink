@@ -20,3 +20,6 @@ to the access model that should be reflected in the audit, in
 
 The output can name tables, functions and storage buckets. Share it privately,
 not in public issues or pull requests.
+
+GrowLink Owner MFA and its recovery: see
+[platform-owner-mfa-recovery.md](platform-owner-mfa-recovery.md).
