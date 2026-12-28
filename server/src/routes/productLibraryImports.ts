@@ -8,7 +8,11 @@
 //   POST /imports                    upload a CSV (multipart: kind, file) → validated preview, staged
 //   POST /imports/:id/commit         import the chosen rows (products as drafts only), all or nothing
 //   POST /imports/:id/cancel         drop a preview
+//   GET  /imports/:id/file           a 60-second link to the original CSV (import permission for its kind)
 //
+// The original file is kept in the private input-library-imports bucket at
+// imports/<sha256>.csv; it is only stored once it passed every file-level
+// check, including the refusal of formula-like cells.
 // Chemicals and biologicals need catalog:edit_drafts; manufacturers and
 // suppliers need catalog:manage_directory. A product import never creates a
 // manufacturer or supplier: names must match the directory. Nothing existing
@@ -27,6 +31,7 @@ import {
 } from "../config/libraryImport";
 import { CsvError, readCsv } from "../utils/strictCsv";
 import { BadInput, actor, cleanDraft, emailsFor, handle, rpc, sendRpcError } from "./productLibraries";
+import { sendSafeError } from "../utils/safeError";
 
 const productLibraryImportsRouter = Router();
 const canView = requirePlatformPermission("catalog:view_drafts");
@@ -39,6 +44,7 @@ const PERMISSION: Record<ImportKind, PlatformPermissionKey> = {
   suppliers: "catalog:manage_directory"
 };
 const LIBRARY: Record<string, string> = { chemicals: "crop_protection", biologicals: "biological" };
+export const IMPORT_BUCKET = "input-library-imports";
 const may = (req: Request, kind: ImportKind) => req.platform?.permissions.has(PERMISSION[kind]) === true;
 const denied = (res: Response) => res.status(403).json({ code: "platform_permission_required", message: "Access denied." });
 
@@ -312,11 +318,11 @@ function summarize(groups: StagedGroup[], rowCount: number) {
 // ── reads ────────────────────────────────────────────────────────────────────
 
 type ImportRow = {
-  id: string; kind: ImportKind; status: string; file_name: string; file_sha256: string; file_size_bytes: number; row_count: number;
+  id: string; kind: ImportKind; status: string; file_name: string; file_sha256: string; file_size_bytes: number; file_storage_path: string; row_count: number;
   summary: Record<string, number>; result: Record<string, number> | null; created_by: string; created_at: string;
   committed_by: string | null; committed_at: string | null; cancelled_by: string | null; cancelled_at: string | null;
 };
-const IMPORT_FIELDS = "id, kind, status, file_name, file_sha256, file_size_bytes, row_count, summary, result, created_by, created_at, committed_by, committed_at, cancelled_by, cancelled_at";
+const IMPORT_FIELDS = "id, kind, status, file_name, file_sha256, file_size_bytes, file_storage_path, row_count, summary, result, created_by, created_at, committed_by, committed_at, cancelled_by, cancelled_at";
 const EXPIRY_MS = 24 * 60 * 60 * 1000;
 
 function importJson(r: ImportRow, emails: Record<string, string | null>) {
@@ -347,7 +353,7 @@ async function importDetail(importId: string) {
   const r = row as ImportRow;
   const { data: groups, error: ge } = await supabase
     .from("input_import_groups")
-    .select("key, position, row_numbers, name, status, messages, duplicates, payload, outcome, entity_type, entity_id")
+    .select("key, position, row_numbers, name, status, messages, duplicates, payload, outcome, entity_type, entity_id, duplicate_note")
     .eq("import_id", importId)
     .order("position", { ascending: true });
   if (ge) throw ge;
@@ -365,7 +371,7 @@ async function importDetail(importId: string) {
     previousImports: await previousImports(r.file_sha256, r.id),
     groups: list.map((g) => ({
       key: g.key, rows: g.row_numbers, name: g.name, status: g.status, messages: g.messages, duplicates: g.duplicates,
-      payload: g.payload, outcome: g.outcome, entityType: g.entity_type, entityId: g.entity_id,
+      payload: g.payload, outcome: g.outcome, entityType: g.entity_type, entityId: g.entity_id, duplicateNote: g.duplicate_note,
       entityStatus: g.entity_id ? productStatus.get(g.entity_id) ?? null : null
     }))
   };
@@ -446,9 +452,15 @@ productLibraryImportsRouter.post(
     }
     const sha256 = crypto.createHash("sha256").update(file.buffer).digest("hex");
     const summary = summarize(groups, rowCount);
+    // Keep the original (it passed every file check). The same file is the same object: never overwritten.
+    const storagePath = `imports/${sha256}.csv`;
+    const { error: uploadError } = await supabase.storage.from(IMPORT_BUCKET).upload(storagePath, file.buffer, { contentType: "text/csv", upsert: false });
+    if (uploadError && !/exists|duplicate/i.test(uploadError.message ?? "")) {
+      return sendSafeError(res, 500, "The file couldn't be stored.", "Library import file upload error:", uploadError);
+    }
     const { data, error } = await rpc<{ importId: string }>("input_import_stage", {
       ...actor(req), p_kind: kind, p_file_name: fileName, p_sha256: sha256, p_size_bytes: file.size, p_row_count: rowCount,
-      p_summary: summary, p_groups: groups.map((g) => ({ ...g }))
+      p_summary: summary, p_groups: groups.map((g) => ({ ...g })), p_file_storage_path: storagePath
     });
     if (error) return sendRpcError(res, error, "Library import stage error:");
     return res.status(201).json(await importDetail(data.importId));
@@ -461,7 +473,7 @@ const COMMIT_ERRORS: [RegExp, number, string][] = [
   [/already imported from this preview/, 409, "already_imported"],
   [/was cancelled/, 409, "cancelled"],
   [/has expired/, 409, "expired"],
-  [/Confirm the possible duplicates/, 409, "confirmation_required"],
+  [/Explain why each chosen possible duplicate/, 400, "duplicate_reason_required"],
   [/already in the library|already recorded for another product|Possible duplicate needs review/, 409, "duplicate"]
 ];
 
@@ -483,7 +495,15 @@ productLibraryImportsRouter.post("/platform/library/imports/:importId/commit", c
     throw new BadInput("Choose at least one row to import.");
   }
   const keys = Array.from(new Set(raw.keys as string[]));
-  const confirmPossible = raw.confirmPossibleDuplicates === true;
+  const rawNotes = raw.duplicateNotes !== null && typeof raw.duplicateNotes === "object" && !Array.isArray(raw.duplicateNotes) ? (raw.duplicateNotes as Record<string, unknown>) : {};
+  const notes: Record<string, string> = {};
+  for (const key of keys) {
+    const n = rawNotes[key];
+    if (typeof n === "string" && n.trim()) {
+      if (n.trim().length > 1000) throw new BadInput("Keep each duplicate reason under 1,000 characters.");
+      notes[key] = n.trim();
+    }
+  }
   if (imp.status === "previewed") {
     const repeats = await previousImports(imp.file_sha256, imp.id);
     if (repeats.length && raw.confirmRepeat !== true) {
@@ -496,6 +516,14 @@ productLibraryImportsRouter.post("/platform/library/imports/:importId/commit", c
     if (error) throw error;
     const chosen = (staged ?? []) as { key: string; row_numbers: number[]; status: StagedGroup["status"]; payload: Record<string, any> | null; name: string | null }[];
     if (chosen.length !== keys.length) throw new BadInput("A chosen row isn't in this import.");
+    const unexplained = chosen.filter((g) => g.status === "possible_duplicate" && (notes[g.key] ?? "").length < 10);
+    if (unexplained.length) {
+      return res.status(400).json({
+        code: "duplicate_reason_required",
+        message: "Explain why each chosen possible duplicate is a different record (at least 10 characters).",
+        problems: unexplained.map((g) => ({ key: g.key, message: "Give a reason for importing this possible duplicate." }))
+      });
+    }
     const sendable = chosen.filter((g) => g.payload);
     const reviews: Record<string, { otherId: string; decision: string; note: string }[]> = {};
     const problems: { key: string; message: string }[] = [];
@@ -513,7 +541,7 @@ productLibraryImportsRouter.post("/platform/library/imports/:importId/commit", c
         if (!isProductKind(imp.kind) && now === "possible_duplicate") {
           reviews[g.key] = d.possible.filter((x) => x.id).map((x) => ({
             otherId: x.id!, decision: "not_duplicate",
-            note: `Confirmed not a duplicate of "${x.name}" when importing ${imp.file_name}.`.slice(0, 1000)
+            note: `${notes[g.key]} (CSV import of ${imp.file_name})`.slice(0, 1000)
           }));
         }
       }
@@ -522,7 +550,7 @@ productLibraryImportsRouter.post("/platform/library/imports/:importId/commit", c
       return res.status(409).json({ code: "preview_out_of_date", message: "The library changed since this preview. Upload the file again to see the current duplicates.", problems });
     }
     const { error: commitError } = await rpc("input_import_commit", {
-      ...actor(req), p_import_id: imp.id, p_keys: keys, p_confirm_possible: confirmPossible, p_reviews: reviews
+      ...actor(req), p_import_id: imp.id, p_keys: keys, p_notes: notes, p_reviews: reviews
     });
     if (commitError) {
       for (const [pattern, status, code] of COMMIT_ERRORS) {
@@ -546,6 +574,15 @@ productLibraryImportsRouter.post("/platform/library/imports/:importId/cancel", c
   const { error } = await rpc("input_import_cancel", { ...actor(req), p_import_id: imp.id });
   if (error) return sendRpcError(res, error, "Library import cancel error:");
   return res.json(await importDetail(imp.id));
+}));
+
+productLibraryImportsRouter.get("/platform/library/imports/:importId/file", canView, handle("Library import file error:", async (req, res) => {
+  const imp = await loadImport(String(req.params.importId));
+  if (!imp) return res.status(404).json({ code: "not_found", message: "Import not found." });
+  if (!may(req, imp.kind)) return denied(res);
+  const { data, error } = await supabase.storage.from(IMPORT_BUCKET).createSignedUrl(imp.file_storage_path, 60, { download: imp.file_name });
+  if (error || !data?.signedUrl) return sendSafeError(res, 500, "The file isn't available right now.", "Library import file sign error:", error);
+  return res.json({ url: data.signedUrl, expiresInSeconds: 60 });
 }));
 
 export { productLibraryImportsRouter };

@@ -140,6 +140,9 @@ export type ParsedFile = { kind: ImportKind; rowCount: number; groups: ParsedGro
 
 export class FileProblem extends Error {}
 
+// Digits, spaces, + - . and brackets only (a phone number such as +1 555 0100):
+// a spreadsheet can't reference or call anything from it.
+const ARITHMETIC_ONLY = /^[+-][\d\s().+-]*$/;
 const PRICE_HEADER = /(price|cost|currency|discount|amount|msrp|invoice|paid)/i;
 const normalizeHeader = (h: string) => h.trim().toLowerCase().replace(/[\s-]+/g, "_");
 const optionKey = (s: string) => s.trim().toLowerCase().replace(/[\s_]+/g, " ");
@@ -149,7 +152,7 @@ export function readCell(column: Column, raw: string): { value: unknown } | { er
   const v = raw.trim();
   if (v === "") return { value: null };
   const numeric = column.type === "number" || column.type === "integer";
-  if (looksLikeFormula(v) && !(numeric && /^-\d+(\.\d+)?$/.test(v))) {
+  if (looksLikeFormula(v) && !(numeric && /^-\d+(\.\d+)?$/.test(v)) && !(!numeric && ARITHMETIC_ONLY.test(v))) {
     return { error: "Starts with =, +, - or @, which spreadsheets run as a formula. Remove that character." };
   }
   if (looksLikeFormula(raw) && raw !== v) {
@@ -235,6 +238,24 @@ export function parseImport(kind: ImportKind, rows: CsvRow[]): ParsedFile {
   const missing = columns.filter((c) => c.required && !seen.has(c.name)).map((c) => c.name);
   if (missing.length) throw new FileProblem(`Missing required columns: ${missing.join(", ")}.`);
   if (data.length === 0) throw new FileProblem("The file has a header but no rows.");
+
+  // A file with a cell a spreadsheet would run as a formula is refused as a
+  // whole, so a kept original never carries one (a plain negative number in
+  // a number column is fine).
+  const formulas: string[] = [];
+  for (const r of data) {
+    r.cells.forEach((cell, i) => {
+      const column = byName.get(headers[i] ?? "");
+      const numeric = column?.type === "number" || column?.type === "integer";
+      const v = cell.trim();
+      const risky = (looksLikeFormula(v) && !ARITHMETIC_ONLY.test(v)) || (/^[\t\r]/.test(cell) && v !== "");
+      if (risky && !(numeric && /^-\d+(\.\d+)?$/.test(v))) formulas.push(`row ${r.row}${headers[i] ? ` (${headers[i]})` : ""}`);
+    });
+  }
+  if (formulas.length) {
+    const shown = formulas.slice(0, 5).join(", ") + (formulas.length > 5 ? ` and ${formulas.length - 5} more` : "");
+    throw new FileProblem(`Some cells start with =, +, - or @, which spreadsheets run as formulas: ${shown}. Remove those characters and upload the file again.`);
+  }
 
   // Each row's values, with its cell messages.
   const parsedRows = data.map((r) => {

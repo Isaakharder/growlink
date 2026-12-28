@@ -38,7 +38,7 @@ const groups = [
   { key: "P2", rows: [4], name: "Southwind", status: "error", messages: [{ row: 4, column: "manufacturer", message: "\"Unknown Maker\" isn't in the Manufacturers directory." }], duplicates: [], payload: null },
   { key: "P3", rows: [5], name: "Harvest Guard", status: "exact_duplicate", messages: [], duplicates: [{ id: PRODUCT, name: "Harvest Guard", status: "published", reason: "same_registration" }], payload: null },
   { key: "P4", rows: [6], name: "Harvest Guard 200", status: "possible_duplicate", messages: [], duplicates: [{ id: PRODUCT, name: "Harvest Guard", status: "published", reason: "similar_name" }], payload: { draft: {}, suppliers: [] } }
-].map((g) => ({ ...g, outcome: "pending", entityType: null, entityId: null, entityStatus: null }));
+].map((g) => ({ ...g, outcome: "pending", entityType: null, entityId: null, entityStatus: null, duplicateNote: null }));
 const previewed = () => ({ ...base, status: "previewed", result: null, committedBy: null, committedAt: null, previousImports: previous, groups });
 
 vi.mock("../../../lib/supabase", () => ({ supabase: { auth: { getSession: async () => ({ data: { session: null }, error: null }) } } }));
@@ -128,7 +128,7 @@ describe("Product Libraries imports", () => {
     view.unmount();
   });
 
-  it("shows every row's check; only ready rows are chosen, and a possible duplicate needs a confirmation", async () => {
+  it("shows every row's check; only ready rows are chosen, and a possible duplicate needs a written reason", async () => {
     renderAt(`/admin/libraries/imports/${IMPORT}`);
     const ready = (await screen.findByLabelText("Import Northwind 50")) as HTMLInputElement;
     const broken = screen.getByLabelText("Import Southwind") as HTMLInputElement;
@@ -142,12 +142,15 @@ describe("Product Libraries imports", () => {
     await userEvent.click(possible);
     const importButton = screen.getByRole("button", { name: "Import 2 rows as drafts" }) as HTMLButtonElement;
     expect(importButton.disabled).toBe(true);
-    await userEvent.click(screen.getByLabelText(/I've checked the chosen possible duplicates/));
+    const reason = screen.getByLabelText("Reason for importing Harvest Guard 200");
+    await userEvent.type(reason, "too short");
+    expect(importButton.disabled).toBe(true);
+    await userEvent.type(reason, " – different maker");
     expect(importButton.disabled).toBe(false);
     await userEvent.click(importButton);
     expect(await screen.findByText(/2 imported as drafts/)).toBeTruthy();
     const commit = requested.find((r) => r.path.endsWith("/commit"));
-    expect(commit?.body).toEqual({ keys: ["P1", "P4"], confirmPossibleDuplicates: true, confirmRepeat: false });
+    expect(commit?.body).toEqual({ keys: ["P1", "P4"], duplicateNotes: { P4: "too short – different maker" }, confirmRepeat: false });
     const table = screen.getByRole("table");
     expect(within(table).getAllByRole("link", { name: "Draft" })).toHaveLength(2);
     expect(within(table).getAllByText("Not imported")).toHaveLength(2);

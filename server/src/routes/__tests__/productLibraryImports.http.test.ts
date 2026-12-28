@@ -122,7 +122,7 @@ function fakeSupabase() {
         return {
           from: (bucket: string) => ({
             upload: async (p: string, buf: Buffer, o: { upsert?: boolean }) => {
-              assert.equal(bucket, "input-library");
+              assert.ok(["input-library", "input-library-imports"].includes(bucket), bucket);
               if (stored.has(p) && !o?.upsert) return { data: null, error: { message: "The resource already exists" } };
               try {
                 await db.query(`insert into storage.objects (bucket_id, name, version, metadata) values ($1, $2, $3, '{}')
@@ -264,7 +264,9 @@ test("whole-file problems are refused before anything is staged", async () => {
     ["manufacturers", csv("name;country_code", "A;CA"), "semi.csv", 400],
     ["manufacturers", csv("name", "Copperfield"), "list.xlsx", 400],
     ["manufacturers", Buffer.alloc(2 * 1024 * 1024 + 10, 0x61), "big.csv", 413],
-    ["unknown", csv("name", "Copperfield"), "x.csv", 400]
+    ["unknown", csv("name", "Copperfield"), "x.csv", 400],
+    ["manufacturers", csv("name,notes", "Copperfield,\"=HYPERLINK(\"\"https://evil.example\"\")\""), "formula.csv", 400],
+    ["suppliers", csv("name,contact_phone", "Copperfield,@SUM(A1)"), "formula2.csv", 400]
   ];
   for (const [kind, body, name, status] of cases) {
     const tok = kind === "chemicals" ? ed() : token(OWNER);
@@ -273,30 +275,32 @@ test("whole-file problems are refused before anything is staged", async () => {
   }
   const priced = await preview("chemicals", csv("product_ref,trade_name,price_cad", "P1,Something,12.50"));
   assert.match(priced.body.message, /Prices aren't imported/);
+  const formula = await preview("manufacturers", csv("name,notes", "Copperfield,ok", "Dunmore,\"=1+1\""), token(OWNER));
+  assert.match(formula.body.message, /run as formulas: row 3 \(notes\)/);
   assert.equal((await rows(`select 1 from input_imports`)).length, 0);
+  // Nothing refused is kept.
+  assert.equal([...stored.keys()].filter((k) => k.startsWith("imports/")).length, 0);
 });
 
-test("manufacturers: row errors, formula cells, exact and possible duplicates; valid rows chosen; history recorded", async () => {
+test("manufacturers: row errors, exact and possible duplicates with a documented reason; valid rows chosen; history recorded", async () => {
   await directoryEntry("manufacturers", "Alderbrook Agro");
   const file = csv(
     "name,country_code,website,notes",
     "Copperfield Chemicals,CA,https://copperfield.example,",
     "Alderbrook Agro Inc.,CA,,",            // exact: same name once legal suffixes are ignored
     "Alderbrook Agronomy,CA,,",             // possible: similar name
-    "\"=HYPERLINK(\"\"https://evil.example\"\")\",CA,,",
     "Dunmore Labs,Canada,ftp://x,",
     "Copperfield Chemicals,,,"              // same name earlier in the file
   );
   const r = await preview("manufacturers", file, token(DIRECTORY), "makers.csv");
   assert.equal(r.status, 201, JSON.stringify(r.body));
-  assert.deepEqual(r.body.summary, { rows: 6, records: 6, valid: 1, errors: 3, exactDuplicates: 1, possibleDuplicates: 1 });
+  assert.deepEqual(r.body.summary, { rows: 5, records: 5, valid: 1, errors: 2, exactDuplicates: 1, possibleDuplicates: 1 });
   assert.equal(group(r, "row 2").status, "valid");
   assert.equal(group(r, "row 3").status, "exact_duplicate");
   assert.equal(group(r, "row 3").payload, null);
   assert.equal(group(r, "row 4").status, "possible_duplicate");
-  assert.match(group(r, "row 5").messages[0].message, /formula/);
-  assert.deepEqual(group(r, "row 6").messages.map((m: any) => m.column).sort(), ["country_code", "website"]);
-  assert.match(group(r, "row 7").messages[0].message, /same name is on row 2/);
+  assert.deepEqual(group(r, "row 5").messages.map((m: any) => m.column).sort(), ["country_code", "website"]);
+  assert.match(group(r, "row 6").messages[0].message, /same name is on row 2/);
   assert.equal(r.body.status, "previewed");
   assert.equal(r.body.createdBy, "directory@growlink.test");
   assert.equal(r.body.fileName, "makers.csv");
@@ -307,23 +311,29 @@ test("manufacturers: row errors, formula cells, exact and possible duplicates; v
     const bad = await call("POST", `/imports/${r.body.id}/commit`, token(DIRECTORY), { keys: ["row 2", key] });
     assert.equal(bad.status, 400, JSON.stringify(bad.body));
   }
-  const unconfirmed = await call("POST", `/imports/${r.body.id}/commit`, token(DIRECTORY), { keys: ["row 2", "row 4"] });
-  assert.equal(unconfirmed.status, 409);
-  assert.equal(unconfirmed.body.code, "confirmation_required");
+  // A possible duplicate needs a documented reason of at least 10 characters.
+  for (const duplicateNotes of [undefined, { "row 4": "  " }, { "row 4": "different" }]) {
+    const unexplained = await call("POST", `/imports/${r.body.id}/commit`, token(DIRECTORY), { keys: ["row 2", "row 4"], duplicateNotes });
+    assert.equal(unexplained.status, 400, JSON.stringify(unexplained.body));
+    assert.equal(unexplained.body.code, "duplicate_reason_required");
+  }
   assert.equal((await counts()).manufacturers, 1);
 
-  const done = await call("POST", `/imports/${r.body.id}/commit`, token(DIRECTORY), { keys: ["row 2", "row 4"], confirmPossibleDuplicates: true });
+  const done = await call("POST", `/imports/${r.body.id}/commit`, token(DIRECTORY), {
+    keys: ["row 2", "row 4"], duplicateNotes: { "row 4": "Agronomy consultancy, unrelated to Alderbrook Agro" }
+  });
   assert.equal(done.status, 200, JSON.stringify(done.body));
   assert.equal(done.body.status, "committed");
   assert.equal(done.body.committedBy, "directory@growlink.test");
-  assert.deepEqual(done.body.result, { imported: 2, notSelected: 4 });
-  assert.deepEqual((done.body.groups as any[]).map((g) => g.outcome), ["imported", "not_selected", "imported", "not_selected", "not_selected", "not_selected"]);
+  assert.deepEqual(done.body.result, { imported: 2, notSelected: 3 });
+  assert.deepEqual((done.body.groups as any[]).map((g) => g.outcome), ["imported", "not_selected", "imported", "not_selected", "not_selected"]);
+  assert.equal(group(done, "row 4").duplicateNote, "Agronomy consultancy, unrelated to Alderbrook Agro");
   const made = await rows<{ name: string; status: string }>(`select name, status from input_manufacturers order by name`);
   assert.deepEqual(made.map((m) => m.name), ["Alderbrook Agro", "Alderbrook Agronomy", "Copperfield Chemicals"]);
   // The importer's "not a duplicate" decision is documented, and the history names the file.
   const reviews = await rows<{ note: string; decision: string }>(`select note, decision from input_duplicate_reviews`);
   assert.equal(reviews.length, 1);
-  assert.match(reviews[0].note, /makers\.csv/);
+  assert.equal(reviews[0].note, "Agronomy consultancy, unrelated to Alderbrook Agro (CSV import of makers.csv)");
   const events = await rows<{ entity_type: string; action: string; reason: string }>(`select entity_type, action, reason from input_library_events where entity_type in ('import', 'manufacturer') order by created_at, action`);
   assert.ok(events.some((e) => e.entity_type === "import" && e.action === "imported" && e.reason === "CSV import: makers.csv"));
   assert.equal(events.filter((e) => e.entity_type === "manufacturer" && e.reason === "CSV import: makers.csv").length, 2);
@@ -430,7 +440,7 @@ test("existing products are never overwritten: same registration or same name an
 
   const res = await call("POST", `/imports/${r.body.id}/commit`, ed(), { keys: ["A"] });
   assert.equal(res.status, 400);
-  const ok = await call("POST", `/imports/${r.body.id}/commit`, ed(), { keys: ["C", "E"], confirmPossibleDuplicates: true });
+  const ok = await call("POST", `/imports/${r.body.id}/commit`, ed(), { keys: ["C", "E"], duplicateNotes: { C: "Birchwater's product of the same name, a different formulation" } });
   assert.equal(ok.status, 200, JSON.stringify(ok.body));
   assert.equal(JSON.stringify(await snapshot()), beforeRows);
   // Possible duplicates still need a documented review before publishing.
@@ -543,7 +553,7 @@ test("import history can't be rewritten, and the server can only read it", async
   for (const sql of [
     `insert into input_imports (kind, file_name, file_sha256, file_size_bytes, row_count, created_by, created_aal) values ('chemicals', 'x.csv', '${"a".repeat(64)}', 1, 0, '${EDITOR}', 'aal1')`,
     `update input_import_groups set name = 'x'`,
-    `select public.input_import_commit('${EDITOR}', 'aal1', '${r.body.id}', array['P1'], false, '{}')`
+    `select public.input_import_commit('${EDITOR}', 'aal1', '${r.body.id}', array['P1'], '{}', '{}')`
   ]) {
     await assert.rejects(db.transaction(async (tx) => { await tx.query("set local role authenticated"); await tx.query(sql); }), /permission denied/, sql);
     await assert.rejects(db.transaction(async (tx) => { await tx.query("set local role service_role"); await tx.query(sql.startsWith("select") ? `select 1 from input_import_groups for update` : sql); }), /permission denied/, sql);
@@ -563,4 +573,109 @@ test("the guide lists every template's columns, and no column takes prices", asy
   const chem = r.body.kinds[0];
   assert.equal(chem.columns[0].name, "product_ref");
   assert.ok(chem.columns.find((c: any) => c.name === "category").options.includes("Fungicide"));
+});
+
+test("the original file is kept privately: never replaced, and only its kind's importers get a short-lived link", async () => {
+  const file = csv("name,country_code", "Copperfield Chemicals,CA");
+  const r = await preview("manufacturers", file, token(DIRECTORY), "makers.csv");
+  assert.equal(r.status, 201, JSON.stringify(r.body));
+  const path = `imports/${r.body.fileSha256}.csv`;
+  assert.equal(crypto.createHash("sha256").update(file).digest("hex"), r.body.fileSha256);
+  assert.equal(stored.get(path)?.toString("utf8"), file);
+  assert.deepEqual(await rows(`select bucket_id from storage.objects where name = '${path}'`), [{ bucket_id: "input-library-imports" }]);
+
+  const link = await call("GET", `/imports/${r.body.id}/file`, token(DIRECTORY));
+  assert.equal(link.status, 200, JSON.stringify(link.body));
+  assert.match(link.body.url, /input-library-imports\/imports\/[0-9a-f]{64}\.csv\?expires=60/);
+  for (const [tok, status] of [[null, 401], [token(VIEWER), 403], [ed(), 403], [token(CUST_OWNER), 403], [token(CUST_ADMIN), 403]] as const) {
+    assert.equal((await call("GET", `/imports/${r.body.id}/file`, tok)).status, status);
+  }
+  // The same file uploaded again is the same stored object, never overwritten.
+  const again = await preview("manufacturers", file, token(DIRECTORY), "copy.csv");
+  assert.equal(again.status, 201);
+  assert.equal((await rows(`select 1 from storage.objects where bucket_id = 'input-library-imports'`)).length, 1);
+  // Storage can't delete, overwrite or move it, even for the server.
+  for (const sql of [
+    `delete from storage.objects where bucket_id = 'input-library-imports'`,
+    `update storage.objects set version = 'other' where bucket_id = 'input-library-imports'`,
+    `update storage.objects set name = 'imports/other.csv' where bucket_id = 'input-library-imports'`
+  ]) {
+    await assert.rejects(db.query(sql), /Imported files can't be deleted or replaced/, sql);
+  }
+});
+
+test("a product is imported with all of its rows: rows can't be chosen one by one", async () => {
+  await setupDirectory();
+  const file = csv(CHEM_HEADER,
+    "P1,Tern 40,Alderbrook Agro,,,,,firstazole,1,g/L,,,1,L,,,,,",
+    "P1,,,,,,,secondazole,2,g/L,,,5,L,,,,,",
+    "P1,,,,,,,thirdazole,3,g/L,,,,,,,,,");
+  const r = await preview("chemicals", file);
+  assert.deepEqual(group(r, "P1").rows, [2, 3, 4]);
+  assert.equal((await call("POST", `/imports/${r.body.id}/commit`, ed(), { keys: ["row 3"] })).status, 400);
+  const done = await call("POST", `/imports/${r.body.id}/commit`, ed(), { keys: ["P1"] });
+  assert.equal(done.status, 200);
+  const draft = (await call("GET", `/products/${group(done, "P1").entityId}`, ed())).body.draft;
+  assert.deepEqual(draft.actives.map((a: any) => a.ingredientName), ["firstazole", "secondazole", "thirdazole"]);
+  assert.equal(draft.packages.length, 2);
+});
+
+test("repeated and concurrent commit requests create each record once", async () => {
+  await setupDirectory();
+  const r = await preview("chemicals", csv(CHEM_HEADER, "P1,Curlew 9,Alderbrook Agro,,,66001,,,,,,,,,,,,,"));
+  const results = await Promise.all([1, 2, 3].map(() => call("POST", `/imports/${r.body.id}/commit`, ed(), { keys: ["P1"] })));
+  assert.deepEqual(results.map((x) => x.status).sort(), [200, 409, 409]);
+  assert.equal((await counts()).products, 1);
+  assert.equal((await rows(`select 1 from input_registrations`)).length, 1);
+});
+
+test("concurrent imports can't create the same registration, or the same product, twice", async () => {
+  await setupDirectory();
+  const a = await preview("chemicals", csv(CHEM_HEADER, "A,Dunlin 4,Alderbrook Agro,,,88001,,,,,,,,,,,,,"), ed(), "a.csv");
+  const b = await preview("chemicals", csv(CHEM_HEADER, "B,Godwit 6,Birchwater Biologic,,,088001,,,,,,,,,,,,,"), ed(), "b.csv");
+  const c = await preview("chemicals", csv(CHEM_HEADER, "C,Dunlin 4,Alderbrook Agro,,,,,,,,,,,,,,,,"), ed(), "c.csv");
+  for (const x of [a, b, c]) assert.equal((x.body.groups as any[])[0].status, "valid");
+  const results = await Promise.all([
+    call("POST", `/imports/${a.body.id}/commit`, ed(), { keys: ["A"] }),
+    call("POST", `/imports/${b.body.id}/commit`, ed(), { keys: ["B"] })
+  ]);
+  assert.deepEqual(results.map((x) => x.status).sort(), [200, 409]);
+  assert.equal((await rows(`select 1 from input_registrations where normalized_number = '88001'`)).length, 1);
+  // Even past the server's re-check, the database refuses both (and keeps nothing of the attempt).
+  const loser = results[0].status === 200 ? b : a;
+  for (const [imp, key, pattern] of [[loser, loser === a ? "A" : "B", /already recorded for another product/], [c, "C", /already in the library/]] as const) {
+    await assert.rejects(db.transaction(async (tx) => {
+      await tx.query("set local role service_role");
+      await tx.query(`select public.input_import_commit($1, 'aal1', $2, array[$3], '{}', '{}')`, [EDITOR, imp.body.id, key]);
+    }), pattern);
+  }
+  assert.equal((await counts()).products, 1);
+  assert.equal((await rows(`select 1 from input_imports where status = 'committed'`)).length, 1);
+});
+
+test("imported drafts follow the normal publishing rules, and an import reason isn't a duplicate review", async () => {
+  const d = await setupDirectory();
+  assert.equal((await call("POST", "/products", ed(), { library: "crop_protection", data: { tradeName: "Harvest Guard 20", manufacturerId: d.alder }, reason: "Existing" })).status, 201);
+  const r = await preview("chemicals", csv(CHEM_HEADER, "P1,Harvest Guard 20,Birchwater Biologic,Fungicide,,77002,,examplestrobin,250,g/L,,,1,L,,,,,"));
+  assert.equal(group(r, "P1").status, "possible_duplicate");
+  const done = await call("POST", `/imports/${r.body.id}/commit`, ed(), { keys: ["P1"], duplicateNotes: { P1: "Different manufacturer and registration" } });
+  assert.equal(done.status, 200, JSON.stringify(done.body));
+  const productId = group(done, "P1").entityId;
+  const product = (await call("GET", `/products/${productId}`, ed())).body;
+  const publish = await call("POST", `/products/${productId}/publish`, token(PUBLISHER, "aal2"), { reason: "Try to publish", expectedVersion: product.version });
+  assert.equal(publish.status, 409, JSON.stringify(publish.body));
+  assert.equal(publish.body.code, "not_ready");
+  const codes = (publish.body.problems as any[]).map((p) => p.code);
+  assert.ok(codes.includes("duplicates"), codes.join(","));
+  assert.ok(codes.length > 1, codes.join(","));
+  assert.equal((await rows(`select 1 from input_product_versions where state <> 'draft'`)).length, 0);
+  assert.equal((await rows(`select 1 from input_duplicate_reviews`)).length, 0);
+});
+
+test("phone numbers starting with + are kept; a list entry that looks like a formula is a row error", async () => {
+  const r = await preview("suppliers", csv("name,contact_phone,regions", "Copperfield Supply,+1 (555) 010-0100,ON", "Dunmore Supply,,ON; @SUM(1)"), token(DIRECTORY));
+  assert.equal(r.status, 201, JSON.stringify(r.body));
+  assert.equal(group(r, "row 2").status, "valid");
+  assert.equal(group(r, "row 2").payload.contactPhone, "+1 (555) 010-0100");
+  assert.match(group(r, "row 3").messages[0].message, /formula/);
 });

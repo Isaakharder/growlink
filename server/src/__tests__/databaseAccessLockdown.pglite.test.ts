@@ -747,19 +747,23 @@ test("0180 (library CSV import) gives customers nothing, lets the server only re
 
   const A = "'" + USER_A + "'";
   await assert.rejects(as("service_role", `insert into public.input_imports (kind, file_name, file_sha256, file_size_bytes, row_count, created_by, created_aal) values ('suppliers', 'x.csv', '${"b".repeat(64)}', 1, 1, ${A}, 'aal1')`), /permission denied/);
-  await assert.rejects(as("authenticated", `select public.input_import_stage(${A}, 'aal1', 'suppliers', 'x.csv', '${"b".repeat(64)}', 1, 1, '{}', '[]')`, USER_A), /permission denied/);
+  await assert.rejects(as("authenticated", `select public.input_import_stage(${A}, 'aal1', 'suppliers', 'x.csv', '${"b".repeat(64)}', 1, 1, '{}', '[]', 'imports/x.csv')`, USER_A), /permission denied/);
   // Stage and import one fictional supplier as the server would (kept, so the guards below have rows).
+  const path = `imports/${"b".repeat(64)}.csv`;
+  await db.query(`insert into storage.objects (bucket_id, name, version, metadata) values ('input-library-imports', $1, 'v1', '{}')`, [path]);
   await db.exec(`set role service_role`);
   const staged = (await db.query<{ r: { importId: string } }>(
     `select public.input_import_stage(${A}, 'aal1', 'suppliers', 'x.csv', '${"b".repeat(64)}', 10, 1, '{}',
-       '[{"key":"row 2","rows":[2],"name":"Example Supplier (fictional)","status":"valid","payload":{"name":"Example Supplier (fictional)"}}]') r`)).rows[0];
+       '[{"key":"row 2","rows":[2],"name":"Example Supplier (fictional)","status":"valid","payload":{"name":"Example Supplier (fictional)"}}]', '${path}') r`)).rows[0];
   const done = (await db.query<{ r: { imported: unknown[] } }>(
-    `select public.input_import_commit(${A}, 'aal1', '${staged.r.importId}', array['row 2'], false, '{}') r`)).rows[0];
+    `select public.input_import_commit(${A}, 'aal1', '${staged.r.importId}', array['row 2'], '{}', '{}') r`)).rows[0];
   await db.exec(`reset role`);
   assert.equal(done.r.imported.length, 1);
   await assert.rejects(db.query(`update public.input_imports set file_name = 'y.csv'`), /history can't be changed/);
   await assert.rejects(db.query(`delete from public.input_import_groups`), /history can't be changed/);
   await assert.rejects(db.query(`truncate public.input_imports cascade`));
+  await assert.rejects(db.query(`delete from storage.objects where name = '${path}'`), /Imported files can't be deleted or replaced/);
+  assert.deepEqual((await db.query(`select public from storage.buckets where id = 'input-library-imports'`)).rows, [{ public: false }]);
 
   // Safe to re-run.
   await db.exec(readMigration(LIBRARY_IMPORT));

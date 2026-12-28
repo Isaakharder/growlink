@@ -19,16 +19,22 @@
 --     by its SHA-256.
 --
 -- The import row and its groups are the import history: file name, hash,
--- size, who previewed and who imported, when, the results and the records
--- created. After commit or cancellation they can't change. No price, cost or
--- organization data is staged; the server refuses such columns.
+-- size, who previewed and who imported, when, the results, the records
+-- created and, for each accepted possible duplicate, the importer's reason.
+-- After commit or cancellation they can't change. The original file is kept
+-- in the private input-library-imports bucket (imports/<sha256>.csv): no
+-- storage policy opens it, the server hands out short-lived links to
+-- platform staff only, and a guard refuses deleting, overwriting or moving a
+-- file an import names. No price, cost or organization data is staged; the
+-- server refuses such columns, and files with formula-like cells.
 --
 -- Like 0179: RLS on, no policies; service_role may only SELECT; the only
 -- writers are the SECURITY DEFINER functions below. Library history gains an
 -- 'import' entry type.
 --
--- Rollback (only if nothing was imported yet): drop the three functions, then
--- the two tables, and restore the events check without 'import'.
+-- Rollback (only if nothing was imported yet): drop the storage trigger
+-- input_import_files_guard, the four functions, the two tables and the
+-- bucket, and restore the events check without 'import'.
 
 begin;
 
@@ -40,6 +46,7 @@ create table if not exists public.input_imports (
   file_name        text not null check (char_length(btrim(file_name)) between 1 and 200),
   file_sha256      text not null check (file_sha256 ~ '^[0-9a-f]{64}$'),
   file_size_bytes  integer not null check (file_size_bytes between 1 and 2097152),
+  file_storage_path text not null,
   row_count        integer not null check (row_count between 0 and 2000),
   summary          jsonb not null default '{}',
   result           jsonb,
@@ -51,6 +58,7 @@ create table if not exists public.input_imports (
   committed_at     timestamptz,
   cancelled_by     uuid,
   cancelled_at     timestamptz,
+  constraint input_imports_file_path check (file_storage_path = 'imports/' || file_sha256 || '.csv'),
   constraint input_imports_committed_together check ((status = 'committed') = (committed_at is not null and committed_by is not null and result is not null)),
   constraint input_imports_cancelled_together check ((status = 'cancelled') = (cancelled_at is not null and cancelled_by is not null))
 );
@@ -71,9 +79,11 @@ create table if not exists public.input_import_groups (
   outcome      text not null default 'pending' check (outcome in ('pending', 'imported', 'not_selected')),
   entity_type  text check (entity_type in ('product', 'manufacturer', 'supplier')),
   entity_id    uuid,
+  duplicate_note text check (char_length(duplicate_note) between 10 and 1000),
   constraint input_import_groups_key unique (import_id, key),
   constraint input_import_groups_payload check ((payload is not null) = (status in ('valid', 'possible_duplicate'))),
-  constraint input_import_groups_entity check ((outcome = 'imported') = (entity_id is not null and entity_type is not null))
+  constraint input_import_groups_entity check ((outcome = 'imported') = (entity_id is not null and entity_type is not null)),
+  constraint input_import_groups_note check (duplicate_note is null or (outcome = 'imported' and status = 'possible_duplicate'))
 );
 create index if not exists input_import_groups_import_idx on public.input_import_groups (import_id, position);
 create index if not exists input_import_groups_entity_idx on public.input_import_groups (entity_id) where entity_id is not null;
@@ -98,6 +108,7 @@ begin
   end if;
   if old.status <> 'previewed'
      or new.id <> old.id or new.kind <> old.kind or new.file_name <> old.file_name or new.file_sha256 <> old.file_sha256
+     or new.file_storage_path <> old.file_storage_path
      or new.file_size_bytes <> old.file_size_bytes or new.row_count <> old.row_count or new.summary <> old.summary
      or new.created_by <> old.created_by or new.created_aal <> old.created_aal or new.created_at <> old.created_at then
     raise exception 'Import history can''t be changed or deleted.' using errcode = '42501';
@@ -109,8 +120,9 @@ drop trigger if exists input_imports_guard on public.input_imports;
 create trigger input_imports_guard before update or delete on public.input_imports
   for each row execute function public.input_imports_guard();
 
--- A group records its outcome once (pending → imported or not_selected), and
--- nothing else about it changes. No deletes.
+-- A group records its outcome once (pending → imported or not_selected, with
+-- the record created and any duplicate reason), and nothing else about it
+-- changes. No deletes.
 create or replace function public.input_import_groups_guard()
 returns trigger
 language plpgsql
@@ -146,7 +158,7 @@ create trigger input_import_groups_no_truncate before truncate on public.input_i
 -- messages: [], duplicates: [], payload}] in file order.
 create or replace function public.input_import_stage(
   p_actor uuid, p_aal text, p_kind text, p_file_name text, p_sha256 text, p_size_bytes integer,
-  p_row_count integer, p_summary jsonb, p_groups jsonb
+  p_row_count integer, p_summary jsonb, p_groups jsonb, p_file_storage_path text
 ) returns jsonb
 language plpgsql
 security definer
@@ -162,8 +174,11 @@ begin
   if jsonb_array_length(p_groups) > 2000 then
     raise exception 'An import can have at most 2,000 rows.' using errcode = 'P0001';
   end if;
-  insert into public.input_imports (kind, file_name, file_sha256, file_size_bytes, row_count, summary, created_by, created_aal)
-  values (p_kind, btrim(p_file_name), p_sha256, p_size_bytes, p_row_count, coalesce(p_summary, '{}'), p_actor, p_aal)
+  if not exists (select 1 from storage.objects where bucket_id = 'input-library-imports' and name = p_file_storage_path) then
+    raise exception 'The original file wasn''t stored.' using errcode = 'P0001';
+  end if;
+  insert into public.input_imports (kind, file_name, file_sha256, file_size_bytes, file_storage_path, row_count, summary, created_by, created_aal)
+  values (p_kind, btrim(p_file_name), p_sha256, p_size_bytes, p_file_storage_path, p_row_count, coalesce(p_summary, '{}'), p_actor, p_aal)
   returning id into v_id;
   insert into public.input_import_groups (import_id, key, position, row_numbers, name, status, messages, duplicates, payload)
   select v_id, g->>'key', o::int,
@@ -177,11 +192,15 @@ end;
 $$;
 
 -- Import the chosen groups of a staged file, all or nothing. Products become
--- new drafts (never published, nothing existing touched); directory rows
--- become new manufacturers or suppliers. p_reviews: {key: [{otherId, note}]}
--- "not a duplicate" decisions for directory rows the importer confirmed.
+-- new drafts (never published, nothing existing touched; a product's group
+-- is all of its rows); directory rows become new manufacturers or suppliers.
+-- p_notes: {key: reason} for every chosen possible duplicate (kept with the
+-- group). p_reviews: {key: [{otherId, note}]} "not a duplicate" decisions for
+-- directory rows (a product's import reason never replaces the review needed
+-- before publishing). Commits run one at a time, so two imports can't both
+-- create the same product.
 create or replace function public.input_import_commit(
-  p_actor uuid, p_aal text, p_import_id uuid, p_keys text[], p_confirm_possible boolean, p_reviews jsonb
+  p_actor uuid, p_aal text, p_import_id uuid, p_keys text[], p_notes jsonb, p_reviews jsonb
 ) returns jsonb
 language plpgsql
 security definer
@@ -202,6 +221,7 @@ declare
   v_state text;
 begin
   perform public.input_check_actor(p_actor, p_aal, 'CSV import', false);
+  perform pg_advisory_xact_lock(hashtext('input_import_commit'));
   select * into v_import from public.input_imports where id = p_import_id for update;
   if not found then
     raise exception 'Import not found.' using errcode = 'P0001';
@@ -226,9 +246,9 @@ begin
               and x.status in ('error', 'exact_duplicate')) then
     raise exception 'Rows with errors or exact duplicates can''t be imported.' using errcode = 'P0001';
   end if;
-  if not coalesce(p_confirm_possible, false) and exists (
-       select 1 from public.input_import_groups x where x.import_id = p_import_id and x.key = any(p_keys) and x.status = 'possible_duplicate') then
-    raise exception 'Confirm the possible duplicates before importing them.' using errcode = 'P0001';
+  if exists (select 1 from public.input_import_groups x where x.import_id = p_import_id and x.key = any(p_keys)
+              and x.status = 'possible_duplicate' and char_length(btrim(coalesce(p_notes->>x.key, ''))) < 10) then
+    raise exception 'Explain why each chosen possible duplicate is a different record.' using errcode = 'P0001';
   end if;
 
   v_reason := left('CSV import: ' || v_import.file_name, 500);
@@ -264,8 +284,12 @@ begin
       raise exception 'Row %: %', array_to_string(g.row_numbers, ', '), v_msg
         using errcode = v_state, detail = coalesce(v_detail, '');
     end;
-    update public.input_import_groups set outcome = 'imported', entity_type = v_type, entity_id = v_entity where id = g.id;
-    v_imported := v_imported || jsonb_build_object('key', g.key, 'entityType', v_type, 'entityId', v_entity, 'name', g.name);
+    update public.input_import_groups
+       set outcome = 'imported', entity_type = v_type, entity_id = v_entity,
+           duplicate_note = case when g.status = 'possible_duplicate' then left(btrim(p_notes->>g.key), 1000) end
+     where id = g.id;
+    v_imported := v_imported || jsonb_build_object('key', g.key, 'entityType', v_type, 'entityId', v_entity, 'name', g.name,
+                                                   'duplicateNote', case when g.status = 'possible_duplicate' then btrim(p_notes->>g.key) end);
   end loop;
 
   update public.input_import_groups set outcome = 'not_selected' where import_id = p_import_id and outcome = 'pending';
@@ -304,6 +328,43 @@ begin
 end;
 $$;
 
+-- ── the original files: a private bucket (server only; no storage policies) ──
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values ('input-library-imports', 'input-library-imports', false, 2097152, array['text/csv'])
+on conflict (id) do nothing;
+
+-- An imported file can't be deleted, overwritten, moved or renamed through
+-- Storage by any caller, the server included, while an import names it.
+create or replace function public.input_import_files_guard()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if tg_op = 'DELETE' then
+    if old.bucket_id = 'input-library-imports' and exists (select 1 from public.input_imports i where i.file_storage_path = old.name) then
+      raise exception 'Imported files can''t be deleted or replaced.' using errcode = 'P0001';
+    end if;
+    return old;
+  end if;
+  if old.bucket_id = 'input-library-imports' and exists (select 1 from public.input_imports i where i.file_storage_path = old.name)
+     and (new.bucket_id is distinct from old.bucket_id or new.name is distinct from old.name
+          or new.version is distinct from old.version or new.metadata is distinct from old.metadata) then
+    raise exception 'Imported files can''t be deleted or replaced.' using errcode = 'P0001';
+  end if;
+  if new.bucket_id = 'input-library-imports' and (new.bucket_id is distinct from old.bucket_id or new.name is distinct from old.name)
+     and exists (select 1 from public.input_imports i where i.file_storage_path = new.name) then
+    raise exception 'Imported files can''t be deleted or replaced.' using errcode = 'P0001';
+  end if;
+  return new;
+end;
+$$;
+drop trigger if exists input_import_files_guard on storage.objects;
+create trigger input_import_files_guard
+  before update or delete on storage.objects
+  for each row execute function public.input_import_files_guard();
+
 -- ── grants: the server reads; only the writers above change anything ─────────
 do $$
 declare
@@ -317,13 +378,14 @@ begin
   end loop;
   for f in select p.oid::regprocedure from pg_proc p
             where p.pronamespace = 'public'::regnamespace
-              and p.proname in ('input_imports_guard', 'input_import_groups_guard', 'input_import_stage', 'input_import_commit', 'input_import_cancel') loop
+              and p.proname in ('input_imports_guard', 'input_import_groups_guard', 'input_import_files_guard',
+                                'input_import_stage', 'input_import_commit', 'input_import_cancel') loop
     execute format('revoke all on function %s from anon, authenticated, public, service_role', f);
   end loop;
 end $$;
 
-grant execute on function public.input_import_stage(uuid, text, text, text, text, integer, integer, jsonb, jsonb) to service_role;
-grant execute on function public.input_import_commit(uuid, text, uuid, text[], boolean, jsonb) to service_role;
+grant execute on function public.input_import_stage(uuid, text, text, text, text, integer, integer, jsonb, jsonb, text) to service_role;
+grant execute on function public.input_import_commit(uuid, text, uuid, text[], jsonb, jsonb) to service_role;
 grant execute on function public.input_import_cancel(uuid, text, uuid) to service_role;
 
 -- ── end state ────────────────────────────────────────────────────────────────
@@ -357,6 +419,21 @@ begin
               where c.relnamespace = 'public'::regnamespace and c.relname like 'input\_%' and a.attnum > 0 and not a.attisdropped
                 and a.attname ~ '(price|cost|currency|amount_paid|discount|organization)') then
     raise exception '0180 aborted: a price, cost or organization column exists in the product libraries';
+  end if;
+  if not exists (select 1 from storage.buckets where id = 'input-library-imports' and not public) then
+    raise exception '0180 aborted: the input-library-imports bucket is missing or public';
+  end if;
+  if exists (select 1 from pg_policies where schemaname = 'storage' and tablename = 'objects'
+              and (coalesce(qual, '') || coalesce(with_check, '')) like '%input-library-imports%') then
+    raise exception '0180 aborted: a storage policy mentions the input-library-imports bucket';
+  end if;
+  if exists (select 1 from pg_policies where schemaname = 'storage' and tablename = 'objects'
+              and roles && array['anon', 'authenticated', 'public']::name[]
+              and (coalesce(qual, '') || coalesce(with_check, '')) not like '%bucket_id%') then
+    raise exception '0180 aborted: a customer storage policy applies to every bucket';
+  end if;
+  if not exists (select 1 from pg_trigger where tgname = 'input_import_files_guard' and tgrelid = 'storage.objects'::regclass and tgenabled <> 'D') then
+    raise exception '0180 aborted: the imported-file guard is missing';
   end if;
 end $$;
 

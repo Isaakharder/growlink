@@ -120,6 +120,7 @@ export type ImportGroup = {
   key: string; rows: number[]; name: string | null; status: "valid" | "error" | "exact_duplicate" | "possible_duplicate";
   messages: ImportMessage[]; duplicates: ImportDuplicate[]; payload: Record<string, any> | null;
   outcome: "pending" | "imported" | "not_selected"; entityType: "product" | "manufacturer" | "supplier" | null; entityId: string | null; entityStatus: string | null;
+  duplicateNote: string | null;
 };
 export type ImportDetail = ImportRecord & { previousImports: { id: string; committedAt: string; committedBy: string | null }[]; groups: ImportGroup[] };
 
@@ -195,8 +196,9 @@ export const libraryApi = {
     form.append("file", file);
     return request<ImportDetail>("/imports", { method: "POST", body: form });
   },
-  commitImport: (id: string, body: { keys: string[]; confirmPossibleDuplicates: boolean; confirmRepeat: boolean }) =>
+  commitImport: (id: string, body: { keys: string[]; duplicateNotes: Record<string, string>; confirmRepeat: boolean }) =>
     request<ImportDetail>(`/imports/${encodeURIComponent(id)}/commit`, send("POST", body)),
+  importFileLink: (id: string) => request<{ url: string }>(`/imports/${encodeURIComponent(id)}/file`),
   cancelImport: (id: string) => request<ImportDetail>(`/imports/${encodeURIComponent(id)}/cancel`, send("POST", {}))
 };
 

@@ -244,7 +244,7 @@ function ImportDetailView({ importId }: { importId: string }) {
   const [problems, setProblems] = useState<{ key: string; message: string }[]>([]);
   const [chosen, setChosen] = useState<Set<string>>(new Set());
   const [filter, setFilter] = useState("all");
-  const [confirmPossible, setConfirmPossible] = useState(false);
+  const [notes, setNotes] = useState<Record<string, string>>({});
   const [confirmRepeat, setConfirmRepeat] = useState(false);
   const [busy, setBusy] = useState(false);
 
@@ -263,7 +263,8 @@ function ImportDetailView({ importId }: { importId: string }) {
   const editable = detail.status === "previewed" && can(needs(detail.kind)) && new Date(detail.expiresAt).getTime() > Date.now();
   const selectable = (g: ImportGroup) => editable && (g.status === "valid" || g.status === "possible_duplicate");
   const chosenGroups = detail.groups.filter((g) => chosen.has(g.key));
-  const choosingPossible = chosenGroups.some((g) => g.status === "possible_duplicate");
+  const chosenPossible = chosenGroups.filter((g) => g.status === "possible_duplicate");
+  const unexplained = chosenPossible.some((g) => (notes[g.key] ?? "").trim().length < 10);
   const repeated = detail.previousImports.length > 0;
   const products = detail.kind === "chemicals" || detail.kind === "biologicals";
   const toggle = (key: string) => {
@@ -277,7 +278,8 @@ function ImportDetailView({ importId }: { importId: string }) {
     setError(null);
     setProblems([]);
     try {
-      load(await libraryApi.commitImport(detail.id, { keys: Array.from(chosen), confirmPossibleDuplicates: confirmPossible, confirmRepeat }));
+      const duplicateNotes = Object.fromEntries(chosenPossible.map((g) => [g.key, (notes[g.key] ?? "").trim()]));
+      load(await libraryApi.commitImport(detail.id, { keys: Array.from(chosen), duplicateNotes, confirmRepeat }));
     } catch (e) {
       setError((e as Error).message);
       if (e instanceof LibraryError && Array.isArray(e.body.problems)) setProblems(e.body.problems as { key: string; message: string }[]);
@@ -297,7 +299,14 @@ function ImportDetailView({ importId }: { importId: string }) {
   };
   const linkFor = (g: ImportGroup) =>
     g.entityType === "product" ? `/admin/libraries/products/${g.entityId}` : g.entityType === "manufacturer" ? "/admin/libraries/manufacturers" : "/admin/libraries/suppliers";
-  const blocked = chosen.size === 0 || (choosingPossible && !confirmPossible) || (repeated && !confirmRepeat) || busy;
+  const blocked = chosen.size === 0 || unexplained || (repeated && !confirmRepeat) || busy;
+  const original = async () => {
+    try {
+      window.open((await libraryApi.importFileLink(detail.id)).url, "_blank", "noopener,noreferrer");
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  };
 
   return (
     <>
@@ -312,7 +321,10 @@ function ImportDetailView({ importId }: { importId: string }) {
             {detail.committedAt ? <p style={mutedTextStyle}>Imported {formatWhen(detail.committedAt)} by {detail.committedBy ?? "—"}</p> : null}
             {detail.cancelledAt ? <p style={mutedTextStyle}>Cancelled {formatWhen(detail.cancelledAt)} by {detail.cancelledBy ?? "—"}</p> : null}
           </div>
-          <div><Pill kind={IMPORT_STATUS[detail.status].pill}>{IMPORT_STATUS[detail.status].label}</Pill></div>
+          <div style={{ display: "grid", gap: "0.4rem", justifyItems: "end", alignContent: "start" }}>
+            <Pill kind={IMPORT_STATUS[detail.status].pill}>{IMPORT_STATUS[detail.status].label}</Pill>
+            {can(needs(detail.kind)) ? <button type="button" onClick={original} style={secondaryButtonStyle}>Download original file</button> : null}
+          </div>
         </div>
         <p style={{ margin: "0.5rem 0 0" }}><SummaryLine s={detail.summary} /></p>
         {detail.result ? (
@@ -381,6 +393,20 @@ function ImportDetailView({ importId }: { importId: string }) {
                       </span>
                     ))}
                     {problems.filter((p) => p.key === g.key).map((p, i) => <span key={`p${i}`} style={{ ...issueStyle, color: "#b42318" }}>{p.message}</span>)}
+                    {editable && g.status === "possible_duplicate" && chosen.has(g.key) ? (
+                      <label style={{ display: "block", marginTop: "0.35rem" }}>
+                        <span style={{ ...issueStyle, fontWeight: 600 }}>Why is this a different {products ? "product" : "record"}? (required)</span>
+                        <textarea
+                          aria-label={`Reason for importing ${g.name ?? g.key}`}
+                          value={notes[g.key] ?? ""}
+                          onChange={(e) => setNotes({ ...notes, [g.key]: e.target.value })}
+                          rows={2}
+                          maxLength={1000}
+                          style={{ ...inputStyle, width: "100%", resize: "vertical" }}
+                        />
+                      </label>
+                    ) : null}
+                    {g.duplicateNote ? <span style={issueStyle}><strong>Import reason:</strong> {g.duplicateNote}</span> : null}
                   </td>
                   {detail.status === "committed" ? (
                     <td style={tdStyle}>
@@ -397,14 +423,11 @@ function ImportDetailView({ importId }: { importId: string }) {
 
         {editable ? (
           <div style={{ marginTop: "0.9rem", display: "grid", gap: "0.5rem" }}>
-            {choosingPossible ? (
-              <label style={confirmStyle}>
-                <input type="checkbox" checked={confirmPossible} onChange={(e) => setConfirmPossible(e.target.checked)} />
-                <span>
-                  I've checked the chosen possible duplicates and they are different {products ? "products" : "records"}.
-                  {products ? " Each still needs a documented duplicate review before publishing." : " This decision is recorded with the import."}
-                </span>
-              </label>
+            {chosenPossible.length ? (
+              <p style={mutedTextStyle}>
+                Each chosen possible duplicate needs a reason (at least 10 characters), kept with the import.
+                {products ? " It doesn't replace the duplicate review each product needs before publishing." : " It is recorded as the \"not a duplicate\" decision."}
+              </p>
             ) : null}
             {repeated ? (
               <label style={confirmStyle}>
