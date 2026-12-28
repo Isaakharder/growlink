@@ -42,7 +42,7 @@ function requireMfa(req: Request, res: Response, next: NextFunction) {
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-class BadInput extends Error {
+export class BadInput extends Error {
   constructor(message: string, readonly code = "invalid_input") {
     super(message);
   }
@@ -298,7 +298,7 @@ const RPC_ERRORS: [RegExp, number, string][] = [
   [/can't be changed|can't be deleted|can't be replaced/, 409, "immutable"]
 ];
 
-function sendRpcError(res: Response, error: { message: string; code?: string } | null | undefined, context: string) {
+export function sendRpcError(res: Response, error: { message: string; code?: string } | null | undefined, context: string) {
   const message = error?.message ?? "";
   for (const [pattern, status, code] of RPC_ERRORS) {
     if (pattern.test(message)) return res.status(status).json({ code, message });
@@ -310,12 +310,12 @@ function sendRpcError(res: Response, error: { message: string; code?: string } |
   return sendSafeError(res, 500, "The product library couldn't save this change.", context, error);
 }
 
-async function rpc<T>(fn: string, args: Record<string, unknown>) {
+export async function rpc<T>(fn: string, args: Record<string, unknown>) {
   const { data, error } = await supabase.rpc(fn, args);
   return { data: data as T, error: error as { message: string; code?: string } | null };
 }
 
-function handle(context: string, fn: (req: Request, res: Response) => Promise<unknown>) {
+export function handle(context: string, fn: (req: Request, res: Response) => Promise<unknown>) {
   return async (req: Request, res: Response) => {
     try {
       await fn(req, res);
@@ -326,10 +326,10 @@ function handle(context: string, fn: (req: Request, res: Response) => Promise<un
   };
 }
 
-const actor = (req: Request) => ({ p_actor: req.platform!.userId, p_aal: req.platform!.aal });
+export const actor = (req: Request) => ({ p_actor: req.platform!.userId, p_aal: req.platform!.aal });
 
 /** Emails for user ids (history and "verified by"); missing ids read as null. */
-async function emailsFor(ids: (string | null | undefined)[]): Promise<Record<string, string | null>> {
+export async function emailsFor(ids: (string | null | undefined)[]): Promise<Record<string, string | null>> {
   const out: Record<string, string | null> = {};
   await Promise.all(
     Array.from(new Set(ids.filter((x): x is string => typeof x === "string" && UUID.test(x)))).map(async (uid) => {
@@ -387,7 +387,7 @@ async function productCandidates(productId: string, deterministic: Candidate[] |
   return Array.from(out.values()).sort((a, b) => a.name.localeCompare(b.name));
 }
 
-async function directoryCandidates(kind: "manufacturer" | "supplier", entityId: string | null, name: string): Promise<Candidate[]> {
+export async function directoryCandidates(kind: "manufacturer" | "supplier", entityId: string | null, name: string): Promise<Candidate[]> {
   const { data, error } = await rpc<{ id: string; name: string; status: string }[]>("input_directory_list", { p_kind: kind, p_q: null, p_status: "all" });
   if (error) throw error;
   const decisions = entityId ? await decisionsFor(kind, entityId) : new Map<string, string>();
@@ -471,7 +471,7 @@ productLibrariesRouter.get("/platform/library/history", canView, handle("Library
   const str = (v: unknown) => (typeof v === "string" && v.trim() !== "" ? v.trim() : null);
   const productId = id(str(req.query.productId), "Product");
   const entityId = id(str(req.query.entityId), "Record");
-  const entityType = pick(str(req.query.entityType), new Set(["product", "manufacturer", "supplier", "document", "duplicate_review"]), "Type");
+  const entityType = pick(str(req.query.entityType), new Set(["product", "manufacturer", "supplier", "document", "duplicate_review", "import"]), "Type");
   const limit = num(str(req.query.limit), "limit", { min: 1, integer: true }) ?? 100;
   const offset = num(str(req.query.offset), "offset", { min: 0, integer: true }) ?? 0;
   let query = supabase

@@ -105,7 +105,8 @@ const PILL: Record<string, CSSProperties> = {
   superseded: { background: "var(--surface-soft)", color: "var(--text-muted)", border: "1px solid var(--border)" },
   discarded: { background: "var(--surface-soft)", color: "var(--text-muted)", border: "1px solid var(--border)" },
   warning: { background: "#fff8e6", color: "#7a5a00", border: "1px solid #f3dca0" },
-  verified: { background: "#e8f8ef", color: "#1f7a42", border: "1px solid #bfe9cf" }
+  verified: { background: "#e8f8ef", color: "#1f7a42", border: "1px solid #bfe9cf" },
+  error: { background: "#fef3f2", color: "#b42318", border: "1px solid #fecdca" }
 };
 export function Pill({ kind, children }: { kind: string; children?: ReactNode }) {
   return (

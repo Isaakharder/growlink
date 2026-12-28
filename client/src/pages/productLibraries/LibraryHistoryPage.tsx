@@ -35,6 +35,7 @@ export function HistoryTable({ events, showRecord = true }: { events: LibraryEve
               {showRecord ? (
                 <td style={tdStyle}>
                   {e.productId ? <Link to={`/admin/libraries/products/${e.productId}`}>{e.recordName ?? "Untitled product"}</Link>
+                    : e.entityType === "import" ? <Link to={`/admin/libraries/imports/${e.entityId}`}>Import: {String(e.details?.fileName ?? "CSV file")}</Link>
                     : <span>{humanize(e.entityType)}{e.recordName ? `: ${e.recordName}` : ""}</span>}
                 </td>
               ) : null}
@@ -68,6 +69,7 @@ function HistoryList() {
         <option value="manufacturer">Manufacturers</option>
         <option value="supplier">Suppliers</option>
         <option value="duplicate_review">Duplicate reviews</option>
+        <option value="import">Imports</option>
       </select>
       {error ? <p style={errorBannerStyle}>{error}</p> : null}
       {!data ? <p style={mutedTextStyle}>Loading…</p> : <HistoryTable events={data.events} />}
@@ -78,19 +80,5 @@ function HistoryList() {
         </div>
       ) : null}
     </div>
-  );
-}
-
-export function LibraryImportsPage() {
-  return (
-    <LibraryShell title="Imports" description="Bring in many products at once from a spreadsheet.">
-      <div style={cardStyle}>
-        <p style={{ margin: 0, fontWeight: 600 }}>CSV import arrives in the next phase (A3b-2).</p>
-        <p style={mutedTextStyle}>
-          Imported rows will always become drafts: each one is checked against its verified label or product sheet, reviewed for
-          duplicates and published individually. Nothing is published straight from a file.
-        </p>
-      </div>
-    </LibraryShell>
   );
 }
