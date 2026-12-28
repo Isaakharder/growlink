@@ -36,6 +36,11 @@ import { OwnerCustomerDetailPage } from "../pages/ownerDashboard/OwnerCustomerDe
 import { OwnerFeaturePage } from "../pages/ownerDashboard/OwnerFeaturePage";
 import { OwnerHistoryPage } from "../pages/ownerDashboard/OwnerHistoryPage";
 import { PlatformStaffPage } from "../pages/ownerDashboard/PlatformStaffPage";
+import { LibraryOverviewPage } from "../pages/productLibraries/LibraryOverviewPage";
+import { LibraryProductsPage } from "../pages/productLibraries/LibraryProductsPage";
+import { LibraryProductPage } from "../pages/productLibraries/LibraryProductPage";
+import { LibraryDirectoryPage } from "../pages/productLibraries/LibraryDirectoryPage";
+import { LibraryHistoryPage, LibraryImportsPage } from "../pages/productLibraries/LibraryHistoryPage";
 import { AcceptInvitePage } from "../pages/AcceptInvitePage";
 import { NoAccessPage } from "../pages/NoAccessPage";
 import { SettingsPage } from "../pages/SettingsPage";
@@ -491,6 +496,18 @@ export const appRouteConfig: RouteObject[] = [
             path: "admin/staff",
             element: <PlatformStaffPage />
           },
+          // GrowLink Owner and delegated platform staff (catalog:view_drafts from
+          // /api/platform/me). Every /api/platform/library route checks the
+          // permission, and MFA where needed, on each request.
+          { path: "admin/libraries", element: <LibraryOverviewPage /> },
+          { path: "admin/libraries/chemicals", element: <LibraryProductsPage key="crop_protection" library="crop_protection" /> },
+          { path: "admin/libraries/biologicals", element: <LibraryProductsPage key="biological" library="biological" /> },
+          { path: "admin/libraries/products/:productId", element: <LibraryProductPage /> },
+          { path: "admin/libraries/products/:productId/:tab", element: <LibraryProductPage /> },
+          { path: "admin/libraries/manufacturers", element: <LibraryDirectoryPage key="manufacturer" kind="manufacturer" /> },
+          { path: "admin/libraries/suppliers", element: <LibraryDirectoryPage key="supplier" kind="supplier" /> },
+          { path: "admin/libraries/imports", element: <LibraryImportsPage /> },
+          { path: "admin/libraries/history", element: <LibraryHistoryPage /> },
           {
             path: "admin/docklink",
             element: <AdminDocklinkIntegrationsPage />

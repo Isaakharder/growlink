@@ -19,7 +19,8 @@
 // It then applies 0174-0176: 0175 removes the quality display's anonymous
 // access and 0176 removes 0174's display keys, and checks anon then holds
 // nothing at all while the quality data itself is untouched. 0177 (IPM
-// foundation) and 0178 (platform staff delegation) follow, each audited.
+// foundation), 0178 (platform staff delegation) and 0179 (product libraries)
+// follow, each audited.
 //
 // No network access and no real Supabase project are involved.
 
@@ -41,6 +42,7 @@ const REMOVE_DISPLAY_ANON = "0175_remove_display_anon_access.sql";
 const REMOVE_DISPLAY_KEYS = "0176_remove_display_keys.sql";
 const IPM_FOUNDATION = "0177_ipm_foundation.sql";
 const PLATFORM_STAFF = "0178_platform_staff_delegation.sql";
+const PRODUCT_LIBRARIES = "0179_product_libraries.sql";
 // Organization-specific data imports (no schema changes, except 0139's two tables).
 const DATA_ONLY = new Set([
   "0135_import_mainlink_equipment_history.sql",
@@ -685,4 +687,39 @@ test("0178 (platform staff) gives customers nothing, lets the server change staf
   await db.exec(readMigration(PLATFORM_STAFF));
   assert.deepEqual(await audit(), []);
   assert.equal((await db.query<{ n: number }>(`select count(*)::int n from public.platform_staff`)).rows[0].n, 1);
+});
+
+test("0179 (product libraries) gives customers nothing, lets the server only read, and keeps published versions immutable", async () => {
+  await db.exec(readMigration(PRODUCT_LIBRARIES));
+  assert.deepEqual(await audit(), []);
+
+  const libraryTables = (await db.query<{ t: string }>(
+    `select relname t from pg_class where relnamespace = 'public'::regnamespace and relkind = 'r' and relname like 'input\\_%' order by 1`
+  )).rows.map((r) => r.t);
+  assert.ok(libraryTables.length >= 18, `library tables: ${libraryTables.join(", ")}`);
+  const anon = await tablePrivileges("anon");
+  const authenticated = await tablePrivileges("authenticated");
+  const service = await tablePrivileges("service_role");
+  for (const t of libraryTables) {
+    assert.equal(anon[t], "", `anon on ${t}`);
+    assert.equal(authenticated[t], "", `authenticated on ${t}`);
+    assert.equal(service[t], "SELECT", `service_role on ${t}`);
+    await assert.rejects(as("authenticated", `select * from public.${t}`, USER_A), /permission denied/, `authenticated read ${t}`);
+  }
+  assert.deepEqual(await executableFunctions("anon"), []);
+  assert.deepEqual(await executableFunctions("authenticated"), ["is_org_member(uuid)"]);
+  const bucket = (await db.query<{ public: boolean }>(`select public from storage.buckets where id = 'input-library'`)).rows;
+  assert.deepEqual(bucket, [{ public: false }]);
+
+  // The server writes only through the writers; a published version can't change, even for the table owner.
+  const A = "'" + USER_A + "'";
+  await assert.rejects(as("service_role", `insert into public.input_manufacturers (name, normalized_name, created_by, updated_by) values ('X', 'x', ${A}, ${A})`), /permission denied/);
+  await assert.rejects(as("service_role", `select public.input_log('product', gen_random_uuid(), null, 'forged', ${A}, 'aal2', 'forged', '{}')`), /permission denied/);
+  const m = (await as<{ r: { id: string } }>("service_role",
+    `select public.input_directory_save(${A}, 'aal1', 'manufacturer', null, null, '{"name":"Example Maker (fictional)"}', 'Test record', '[]') r`))[0];
+  assert.ok(m.r.id);
+
+  // Safe to re-run.
+  await db.exec(readMigration(PRODUCT_LIBRARIES));
+  assert.deepEqual(await audit(), []);
 });

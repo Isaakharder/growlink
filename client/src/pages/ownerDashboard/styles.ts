@@ -67,7 +67,8 @@ export const inputStyle: CSSProperties = {
   borderRadius: 6,
   fontSize: "0.9rem",
   background: "var(--surface)",
-  color: "var(--text)"
+  color: "var(--text)",
+  fontFamily: "inherit"
 };
 export const primaryButtonStyle: CSSProperties = {
   padding: "0.45rem 0.85rem",

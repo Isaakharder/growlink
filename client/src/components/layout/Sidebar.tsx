@@ -107,8 +107,12 @@ export function Sidebar({ mobileOpen, onCloseMobile }: SidebarProps) {
   const [isLoggingOut, setIsLoggingOut] = useState(false);
   const { can, canAny } = usePermissions();
   const { isPlatformAdmin } = usePlatformAdmin();
-  // Owner status is only looked up for platform admins, so customers make no extra request.
-  const { isOwner: isPlatformOwner } = usePlatformAccess(isPlatformAdmin);
+  // GrowLink platform access (/api/platform/me): Owner, or the catalog
+  // permissions Owner delegated. Organization roles never count. This only
+  // decides what's shown; the server checks every request, so a revoked
+  // delegate is refused on their next request whatever this last loaded.
+  const { isOwner: isPlatformOwner, permissions: platformPermissions } = usePlatformAccess();
+  const canSeeLibraries = platformPermissions.includes("catalog:view_drafts");
 
   // All groups (used to initialise expandedGroups — runs over full navItems, not
   // filtered, so expansion state is preserved even for temporarily-hidden groups).
@@ -243,6 +247,19 @@ export function Sidebar({ mobileOpen, onCloseMobile }: SidebarProps) {
           })}
         </nav>
 
+        {canSeeLibraries && !isPlatformAdmin && (
+          <div className="sidebar-admin-section">
+            <p className="sidebar-admin-label">GrowLink</p>
+            <NavLink
+              to="/admin/libraries"
+              onClick={onCloseMobile}
+              className={({ isActive }) => `nav-link ${isActive ? "active" : ""}`}
+            >
+              Product Libraries
+            </NavLink>
+          </div>
+        )}
+
         {isPlatformAdmin && (
           <div className="sidebar-admin-section">
             <p className="sidebar-admin-label">Admin</p>
@@ -288,6 +305,15 @@ export function Sidebar({ mobileOpen, onCloseMobile }: SidebarProps) {
             >
               Integrations
             </NavLink>
+            {canSeeLibraries && (
+              <NavLink
+                to="/admin/libraries"
+                onClick={onCloseMobile}
+                className={({ isActive }) => `nav-link ${isActive ? "active" : ""}`}
+              >
+                Product Libraries
+              </NavLink>
+            )}
             {isPlatformOwner && (
               <NavLink
                 to="/admin/staff"
