@@ -203,7 +203,7 @@ async function call(method: string, url: string, tok: string | null, payload?: u
 async function upload(productId: string, tok: string, fields: Record<string, string>, bytes: Buffer, type: string, name: string): Promise<Res> {
   const form = new FormData();
   for (const [k, v] of Object.entries(fields)) form.append(k, v);
-  form.append("file", new Blob([bytes], { type }), name);
+  form.append("file", new Blob([new Uint8Array(bytes)], { type }), name);
   const res = await fetch(`${baseUrl}/api/platform/library/products/${productId}/documents`, { method: "POST", headers: { authorization: `Bearer ${tok}`, "x-forwarded-for": `10.9.0.${testIp}` }, body: form });
   return { status: res.status, body: (await res.json().catch(() => ({}))) as Record<string, any> };
 }
