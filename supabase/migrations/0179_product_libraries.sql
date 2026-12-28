@@ -29,7 +29,8 @@
 --   * a version that is published (or superseded, or discarded) can't be changed,
 --     and neither can anything it contains; publishing never deletes a version
 --   * a document's file can't be replaced and a referenced document can't be
---     deleted; a verification can be recorded once and never edited
+--     deleted, in the table or in Storage; a verification can be recorded once
+--     and never edited
 --   * one product identity per (country, authority, registration number)
 --   * an approved use and a release recommendation reference the document they
 --     came from, of the same product
@@ -56,6 +57,7 @@
 -- drop table if exists public.input_documents, public.input_registrations, public.input_product_versions,
 --   public.input_products, public.input_suppliers, public.input_manufacturers,
 --   public.input_regulatory_authorities cascade;
+-- drop trigger if exists input_library_files_guard on storage.objects;
 -- drop function if exists ... (every public.input_* function);
 -- delete from storage.buckets where id = 'input-library';  -- only when empty
 -- commit;
@@ -1880,6 +1882,42 @@ insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_typ
 values ('input-library', 'input-library', false, 26214400, array['application/pdf', 'image/jpeg', 'image/png', 'image/webp'])
 on conflict (id) do nothing;
 
+-- A library document's file can't be deleted, overwritten (upsert), moved or
+-- renamed through Storage, by any caller including the server: the storage
+-- row is refused while an input_documents row names it. Customers have no
+-- storage policy at all, so they can't read, list or write this bucket; files
+-- are only reached through the server's short-lived signed links.
+create or replace function public.input_storage_guard()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if tg_op = 'DELETE' then
+    if old.bucket_id = 'input-library' and exists (select 1 from public.input_documents d where d.storage_path = old.name) then
+      raise exception 'Library document files can''t be deleted or replaced.' using errcode = 'P0001';
+    end if;
+    return old;
+  end if;
+  if old.bucket_id = 'input-library' and exists (select 1 from public.input_documents d where d.storage_path = old.name)
+     and (new.bucket_id is distinct from old.bucket_id or new.name is distinct from old.name
+          or new.version is distinct from old.version or new.metadata is distinct from old.metadata) then
+    raise exception 'Library document files can''t be deleted or replaced.' using errcode = 'P0001';
+  end if;
+  if new.bucket_id = 'input-library' and (new.bucket_id is distinct from old.bucket_id or new.name is distinct from old.name)
+     and exists (select 1 from public.input_documents d where d.storage_path = new.name) then
+    raise exception 'Library document files can''t be deleted or replaced.' using errcode = 'P0001';
+  end if;
+  return new;
+end;
+$$;
+
+drop trigger if exists input_library_files_guard on storage.objects;
+create trigger input_library_files_guard
+  before update or delete on storage.objects
+  for each row execute function public.input_storage_guard();
+
 -- ── grants: the server reads; only the input_* writers change anything ───────
 do $$
 declare
@@ -1959,6 +1997,20 @@ begin
               where c.relnamespace = 'public'::regnamespace and c.relname like 'input\_%' and a.attnum > 0 and not a.attisdropped
                 and a.attname ~ '(price|cost|currency|amount_paid|discount)') then
     raise exception '0179 aborted: a price or cost column exists in the product libraries';
+  end if;
+  -- No storage policy may open the library bucket: none may mention it, and
+  -- none for a customer role may apply to every bucket.
+  if exists (select 1 from pg_policies where schemaname = 'storage' and tablename = 'objects'
+              and (coalesce(qual, '') || coalesce(with_check, '')) like '%input-library%') then
+    raise exception '0179 aborted: a storage policy mentions the input-library bucket';
+  end if;
+  if exists (select 1 from pg_policies where schemaname = 'storage' and tablename = 'objects'
+              and roles && array['anon', 'authenticated', 'public']::name[]
+              and (coalesce(qual, '') || coalesce(with_check, '')) not like '%bucket_id%') then
+    raise exception '0179 aborted: a customer storage policy applies to every bucket';
+  end if;
+  if not exists (select 1 from pg_trigger where tgname = 'input_library_files_guard' and tgrelid = 'storage.objects'::regclass and tgenabled <> 'D') then
+    raise exception '0179 aborted: the library file guard is missing';
   end if;
   if not exists (select 1 from storage.buckets where id = 'input-library' and not public) then
     raise exception '0179 aborted: the input-library bucket is missing or public';

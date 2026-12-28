@@ -156,7 +156,7 @@ before(async () => {
     create table storage.buckets (id text primary key, name text, public boolean, file_size_limit bigint,
       allowed_mime_types text[], owner uuid, created_at timestamptz, updated_at timestamptz);
     create table storage.objects (id uuid primary key default gen_random_uuid(), bucket_id text, name text,
-      owner uuid, metadata jsonb);
+      owner uuid, metadata jsonb, version text);
     create schema extensions;
     grant usage on schema public to anon, authenticated, service_role;
     alter default privileges in schema public grant all on tables to anon, authenticated, service_role;
@@ -718,6 +718,11 @@ test("0179 (product libraries) gives customers nothing, lets the server only rea
   const m = (await as<{ r: { id: string } }>("service_role",
     `select public.input_directory_save(${A}, 'aal1', 'manufacturer', null, null, '{"name":"Example Maker (fictional)"}', 'Test record', '[]') r`))[0];
   assert.ok(m.r.id);
+
+  // A customer storage policy open to every bucket would abort the migration.
+  await db.exec(`create policy any_bucket_read on storage.objects for select to authenticated using (true)`);
+  await assert.rejects(db.exec(readMigration(PRODUCT_LIBRARIES)), /a customer storage policy applies to every bucket/);
+  await db.exec(`rollback; drop policy any_bucket_read on storage.objects`);
 
   // Safe to re-run.
   await db.exec(readMigration(PRODUCT_LIBRARIES));

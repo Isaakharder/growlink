@@ -3,6 +3,7 @@ import { useLocation, useNavigate } from "react-router-dom";
 import { supabase } from "../lib/supabase";
 import { loadAccess } from "../lib/access";
 import { getDefaultRoute } from "../utils/getDefaultRoute";
+import { apiFetch } from "../lib/api";
 
 type View = "login" | "forgot";
 
@@ -50,6 +51,10 @@ export function LoginPage() {
         const access = await loadAccess();
         if (access) {
           route = getDefaultRoute(access.role, access.permissions, new Set(access.availableFeatures));
+        } else {
+          // Not in any customer organization: GrowLink platform staff (Owner or a
+          // delegate) land on Product Libraries, which needs no organization.
+          route = (await platformLanding()) ?? route;
         }
       } catch {
         // Access lookup failed — fall back to dashboard.
@@ -194,4 +199,16 @@ export function LoginPage() {
       </section>
     </div>
   );
+}
+
+/** Product Libraries for GrowLink platform staff with library access, else null. */
+export async function platformLanding(): Promise<string | null> {
+  try {
+    const res = await apiFetch("/api/platform/me");
+    if (!res.ok) return null;
+    const body = (await res.json().catch(() => ({}))) as { permissions?: unknown };
+    return Array.isArray(body.permissions) && body.permissions.includes("catalog:view_drafts") ? "/admin/libraries" : null;
+  } catch {
+    return null;
+  }
 }

@@ -22,6 +22,7 @@
 //   - conflicts, search, overview, history, no prices, IPM still coming soon.
 // Run: node --require tsx/cjs --test src/routes/__tests__/productLibraries.http.test.ts
 import { test, before, after, beforeEach } from "node:test";
+import crypto from "crypto";
 import assert from "node:assert/strict";
 import type { AddressInfo } from "net";
 import type { Server } from "http";
@@ -81,6 +82,8 @@ async function resetDatabase() {
     insert into auth.users (id, email) values ${USERS.map(([i, e]) => `('${i}', '${e}')`).join(", ")};
     create schema storage;
     create table storage.buckets (id text primary key, name text, public boolean, file_size_limit bigint, allowed_mime_types text[]);
+    create table storage.objects (id uuid primary key default gen_random_uuid(), bucket_id text, name text, owner uuid, metadata jsonb, version text,
+      unique (bucket_id, name));
     create table organizations (id uuid primary key, name text not null, created_at timestamptz not null default now(), updated_at timestamptz default now());
     insert into organizations (id, name) values ('${CUSTOMER}', 'Valley Growers');
     create table memberships (
@@ -137,6 +140,12 @@ function fakeSupabase() {
             upload: async (p: string, buf: Buffer, o: { upsert?: boolean }) => {
               assert.equal(bucket, "input-library");
               if (stored.has(p) && !o?.upsert) return { data: null, error: { message: "The resource already exists" } };
+              try {
+                await db.query(`insert into storage.objects (bucket_id, name, version, metadata) values ($1, $2, $3, '{}')
+                                on conflict (bucket_id, name) do update set version = excluded.version`, [bucket, p, crypto.randomUUID()]);
+              } catch (e) {
+                return { data: null, error: { message: (e as Error).message } };
+              }
               stored.set(p, Buffer.from(buf));
               return { data: { path: p }, error: null };
             },
@@ -282,6 +291,8 @@ test("organization owners and admins get nothing from any library route, whateve
 });
 
 test("each action needs its own permission, and MFA where it matters", async () => {
+  // None of the platform staff here belongs to a customer organization.
+  assert.deepEqual(await rows(`select user_id from memberships where user_id in (${STAFF.map(([u]) => `'${u}'`).join(", ")})`), []);
   const p = await readyCropProduct();
   // Viewer reads only.
   assert.equal((await call("GET", "/overview", token(VIEWER))).status, 200);
@@ -578,6 +589,16 @@ test("documents: right type, never overwritten, verified once, private links onl
   assert.match(link.body.url, /^https:\/\/storage\.test\/input-library\/products\//);
   assert.equal(link.body.expiresInSeconds, 60);
   await assert.rejects(db.exec(`update input_documents set storage_path = 'other' where id = '${first.body.result.documentId}'`), /can't be replaced/);
+
+  // The files themselves: no delete, overwrite (upsert), move or rename through Storage, for any caller.
+  const path = (await rows<{ storage_path: string }>(`select storage_path from input_documents where id = '${first.body.result.documentId}'`))[0].storage_path;
+  await assert.rejects(db.query(`delete from storage.objects where bucket_id = 'input-library' and name = $1`, [path]), /can't be deleted or replaced/);
+  await assert.rejects(db.query(`update storage.objects set version = 'v2', metadata = '{"size": 1}' where name = $1`, [path]), /can't be deleted or replaced/);
+  await assert.rejects(db.query(`update storage.objects set name = 'products/elsewhere.pdf' where name = $1`, [path]), /can't be deleted or replaced/);
+  await db.query(`insert into storage.objects (bucket_id, name, version) values ('input-library', 'stray/file.pdf', 'v1')`);
+  await assert.rejects(db.query(`update storage.objects set name = $1 where name = 'stray/file.pdf'`, [path]), /duplicate key|can't be deleted or replaced/);
+  await db.query(`delete from storage.objects where name = 'stray/file.pdf'`); // an unregistered stray upload can be cleaned up
+  assert.equal((await rows(`select 1 from storage.objects where bucket_id = 'input-library'`)).length, 2);
 });
 
 // ── directory ────────────────────────────────────────────────────────────────
