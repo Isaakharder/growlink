@@ -25,13 +25,25 @@
 -- through draft, verification, duplicate review, publishing and MFA (0179).
 -- "Approved and added" and "Already available" need the request linked to a
 -- published product (chemicals and biologicals) or an active directory record
--- (manufacturers and suppliers). Nothing is enabled for the organization.
+-- (manufacturers and suppliers). A package size request is "added" only when
+-- staff point at the package in the product's published version and that
+-- package wasn't in the version the customer saw (if it was: "Already
+-- available"). A correction is "added" only once a newer version of the
+-- product than the one the customer reported has been published. Nothing is
+-- enabled for the organization.
+--
+-- Limits (against storage and queue abuse), enforced here before anything is
+-- recorded and checked by the server before anything is stored: 100 open
+-- requests and 20 new requests a day per organization; 10 files and 25 MB per
+-- request; 30 files and 100 MB uploaded a day per organization; 100 replies a
+-- day per organization.
 --
 -- Statuses: submitted, in_review, needs_info (more information required),
 -- added (approved and added), already_available, declined. A customer's reply
 -- to needs_info moves the request back to in_review. The organization sees an
 -- update badge when GrowLink changes the status, replies, or a linked
--- product is first published.
+-- product is first published (once per organization and product: on its
+-- earliest request for it; later versions don't notify again).
 --
 -- Like 0179–0181: RLS on, no policies; customers hold nothing; service_role
 -- may only SELECT; changes go through the SECURITY DEFINER writers below.
@@ -56,9 +68,11 @@ create table if not exists public.organization_input_requests (
   website                 text check (website ~* '^https?://' and char_length(website) <= 300),
   details                 text check (char_length(details) <= 4000),
   product_id              uuid references public.input_products(id) on delete restrict,
+  product_version_id      uuid,   -- the product's published version when the customer asked
   linked_product_id       uuid references public.input_products(id) on delete restrict,
   linked_manufacturer_id  uuid references public.input_manufacturers(id) on delete restrict,
   linked_supplier_id      uuid references public.input_suppliers(id) on delete restrict,
+  linked_package_key      uuid,   -- package size requests: the package (input_version_packages.package_key)
   version                 integer not null default 1 check (version >= 1),
   created_by              uuid not null,
   created_at              timestamptz not null default now(),
@@ -68,10 +82,14 @@ create table if not exists public.organization_input_requests (
   customer_seen_at        timestamptz,
   constraint organization_input_requests_scope_key unique (id, organization_id),
   constraint organization_input_requests_product_kind check ((product_id is not null) = (kind in ('package_size', 'correction'))),
+  constraint organization_input_requests_product_version check ((product_version_id is null) = (product_id is null)),
+  constraint organization_input_requests_product_version_fkey foreign key (product_version_id, product_id)
+    references public.input_product_versions (id, product_id) on delete restrict,
   constraint organization_input_requests_link_kind check (
     (linked_product_id is null or kind in ('chemical', 'biological'))
     and (linked_manufacturer_id is null or kind = 'manufacturer')
-    and (linked_supplier_id is null or kind = 'supplier'))
+    and (linked_supplier_id is null or kind = 'supplier')
+    and (linked_package_key is null or kind = 'package_size'))
 );
 create index if not exists organization_input_requests_org_idx on public.organization_input_requests (organization_id, created_at desc);
 create index if not exists organization_input_requests_status_idx on public.organization_input_requests (status, created_at);
@@ -96,6 +114,7 @@ create table if not exists public.organization_input_request_files (
 
 create table if not exists public.organization_input_request_events (
   id                   uuid primary key default gen_random_uuid(),
+  seq                  bigint generated always as identity,  -- order of events (one step can log several)
   request_id           uuid not null,
   organization_id      uuid not null,
   action               text not null check (action in ('submitted', 'file_added', 'customer_reply', 'staff_reply',
@@ -113,7 +132,7 @@ create table if not exists public.organization_input_request_events (
     references public.organization_input_requests (id, organization_id) on delete restrict,
   constraint organization_input_request_events_internal check (action <> 'internal_note' or not visible_to_customer)
 );
-create index if not exists organization_input_request_events_request_idx on public.organization_input_request_events (request_id, created_at);
+create index if not exists organization_input_request_events_request_idx on public.organization_input_request_events (request_id, seq);
 
 -- ── protections ──────────────────────────────────────────────────────────────
 
@@ -129,10 +148,10 @@ begin
     raise exception 'Request history can''t be changed or deleted.' using errcode = '42501';
   end if;
   if (new.organization_id, new.kind, new.subject, new.registration_number, new.manufacturer_name, new.supplier_name,
-      new.website, new.details, new.product_id, new.created_by, new.created_at)
+      new.website, new.details, new.product_id, new.product_version_id, new.created_by, new.created_at)
      is distinct from
      (old.organization_id, old.kind, old.subject, old.registration_number, old.manufacturer_name, old.supplier_name,
-      old.website, old.details, old.product_id, old.created_by, old.created_at) then
+      old.website, old.details, old.product_id, old.product_version_id, old.created_by, old.created_at) then
     raise exception 'Request history can''t be changed or deleted.' using errcode = '42501';
   end if;
   return new;
@@ -202,6 +221,59 @@ as $$
    where p.id = p_product_id and p.status = 'published' and v.state in ('published', 'superseded');
 $$;
 
+-- Limits. With p_request_id: the request must be this organization's and open.
+-- Raises 'Limit: …' (the server answers 429) when adding p_new_requests
+-- requests or p_files files of p_bytes in total would go over a limit.
+create or replace function public.input_request_check_limits(p_org uuid, p_request_id uuid, p_new_requests integer,
+                                                            p_files integer, p_bytes bigint)
+returns void
+language plpgsql
+stable
+set search_path = public
+as $$
+declare
+  v_status text;
+  v_count bigint;
+  v_bytes bigint;
+begin
+  if p_request_id is not null then
+    select status into v_status from public.organization_input_requests where id = p_request_id and organization_id = p_org;
+    if not found then
+      raise exception 'Not found: request not found.' using errcode = 'P0001';
+    end if;
+    if not public.input_request_is_open(v_status) then
+      raise exception 'This request is closed: start a new request instead.' using errcode = 'P0001';
+    end if;
+  end if;
+  if coalesce(p_new_requests, 0) > 0 then
+    if (select count(*) from public.organization_input_requests
+         where organization_id = p_org and public.input_request_is_open(status)) + p_new_requests > 100 then
+      raise exception 'Limit: your organization has 100 open requests. Wait for some to be answered before adding more.' using errcode = 'P0001';
+    end if;
+    if (select count(*) from public.organization_input_requests
+         where organization_id = p_org and created_at > now() - interval '24 hours') + p_new_requests > 20 then
+      raise exception 'Limit: your organization can send 20 requests a day. Try again tomorrow.' using errcode = 'P0001';
+    end if;
+  end if;
+  if coalesce(p_files, 0) > 0 then
+    -- Per request (a new request has none yet).
+    select count(*), coalesce(sum(size_bytes), 0) into v_count, v_bytes
+      from public.organization_input_request_files where request_id = p_request_id;
+    if v_count + p_files > 10 then
+      raise exception 'Limit: a request can have at most 10 files.' using errcode = 'P0001';
+    end if;
+    if v_bytes + coalesce(p_bytes, 0) > 26214400 then
+      raise exception 'Limit: a request''s files can total at most 25 MB.' using errcode = 'P0001';
+    end if;
+    select count(*), coalesce(sum(size_bytes), 0) into v_count, v_bytes
+      from public.organization_input_request_files where organization_id = p_org and created_at > now() - interval '24 hours';
+    if v_count + p_files > 30 or v_bytes + coalesce(p_bytes, 0) > 104857600 then
+      raise exception 'Limit: your organization can upload 30 files or 100 MB a day. Try again tomorrow.' using errcode = 'P0001';
+    end if;
+  end if;
+end;
+$$;
+
 -- ── customer writers (the organization comes from the server) ────────────────
 
 create or replace function public.input_request_create(p_org uuid, p_actor uuid, p_kind text, p_subject text,
@@ -232,15 +304,14 @@ begin
     raise exception 'Only package size and correction requests refer to a catalog product.' using errcode = 'P0001';
   end if;
   perform pg_advisory_xact_lock(hashtext('organization_input_requests:' || p_org::text));
-  if (select count(*) from public.organization_input_requests
-       where organization_id = p_org and public.input_request_is_open(status)) >= 100 then
-    raise exception 'Your organization has 100 open requests. Wait for some to be answered before adding more.' using errcode = 'P0001';
-  end if;
+  perform public.input_request_check_limits(p_org, null, 1, 0, 0);
   insert into public.organization_input_requests (organization_id, kind, subject, registration_number, manufacturer_name,
-                                                  supplier_name, website, details, product_id, created_by, customer_seen_at)
+                                                  supplier_name, website, details, product_id, product_version_id,
+                                                  created_by, customer_seen_at)
   values (p_org, p_kind, btrim(p_subject), nullif(btrim(coalesce(p_registration_number, '')), ''),
           nullif(btrim(coalesce(p_manufacturer_name, '')), ''), nullif(btrim(coalesce(p_supplier_name, '')), ''),
-          nullif(btrim(coalesce(p_website, '')), ''), nullif(btrim(coalesce(p_details, '')), ''), p_product_id, p_actor, now())
+          nullif(btrim(coalesce(p_website, '')), ''), nullif(btrim(coalesce(p_details, '')), ''), p_product_id,
+          (select published_version_id from public.input_products where id = p_product_id), p_actor, now())
   returning * into v_row;
   perform public.input_request_log(v_row, 'submitted', 'customer', p_actor, null, null, 'submitted', null, true, '{}');
   return jsonb_build_object('requestId', v_row.id, 'version', v_row.version);
@@ -260,6 +331,7 @@ declare
   v_id uuid;
 begin
   perform public.input_catalog_check_member(p_org, p_actor);
+  perform pg_advisory_xact_lock(hashtext('organization_input_requests:' || p_org::text));
   select * into v_row from public.organization_input_requests where id = p_request_id and organization_id = p_org for update;
   if not found then
     raise exception 'Not found: request not found.' using errcode = 'P0001';
@@ -274,9 +346,7 @@ begin
   if v_id is not null then
     return jsonb_build_object('fileId', v_id, 'existing', true);
   end if;
-  if (select count(*) from public.organization_input_request_files where request_id = p_request_id) >= 10 then
-    raise exception 'A request can have at most 10 files.' using errcode = 'P0001';
-  end if;
+  perform public.input_request_check_limits(p_org, p_request_id, 0, 1, p_size_bytes);
   insert into public.organization_input_request_files (request_id, organization_id, storage_path, sha256, size_bytes, mime_type,
                                                        original_filename, created_by)
   values (p_request_id, p_org, p_storage_path, p_sha256, p_size_bytes, p_mime_type, p_original_filename, p_actor)
@@ -310,6 +380,10 @@ begin
   if not public.input_request_is_open(v_row.status) then
     raise exception 'This request is closed: start a new request instead.' using errcode = 'P0001';
   end if;
+  if (select count(*) from public.organization_input_request_events
+       where organization_id = p_org and action = 'customer_reply' and created_at > now() - interval '24 hours') >= 100 then
+    raise exception 'Limit: your organization can send 100 replies a day. Try again tomorrow.' using errcode = 'P0001';
+  end if;
   v_from := v_row.status;
   update public.organization_input_requests
      set status = case when status = 'needs_info' then 'in_review' else status end,
@@ -338,7 +412,7 @@ $$;
 -- ── staff writer ─────────────────────────────────────────────────────────────
 
 -- Change status, reply, note and/or link, in one step. p_link (optional):
--- {"productId"|"manufacturerId"|"supplierId": uuid or null}. The server
+-- {"productId"|"manufacturerId"|"supplierId"|"packageKey": uuid or null}. The server
 -- checks catalog:review_requests; the database checks the rules.
 create or replace function public.input_request_staff_update(p_actor uuid, p_aal text, p_request_id uuid, p_expected_version integer,
                                                              p_status text, p_message text, p_internal_note text, p_link jsonb)
@@ -424,9 +498,45 @@ begin
     end if;
     v_row.linked_supplier_id := v_target;
   end if;
+  if v_link ? 'packageKey' then
+    v_target := nullif(v_link->>'packageKey', '')::uuid;
+    if v_row.kind <> 'package_size' then
+      raise exception 'Only package size requests are linked to a package.' using errcode = 'P0001';
+    end if;
+    if v_target is not null and not exists (
+         select 1 from public.input_products p join public.input_version_packages k on k.version_id = p.published_version_id
+          where p.id = v_row.product_id and k.package_key = v_target) then
+      raise exception 'Not found: that package isn''t in the product''s published version.' using errcode = 'P0001';
+    end if;
+    v_row.linked_package_key := v_target;
+  end if;
 
-  -- "Approved and added" / "Already available" point at something customers can use.
-  if coalesce(v_status, v_row.status) in ('added', 'already_available') then
+  -- "Approved and added" / "Already available" point at something customers can
+  -- use: checked when a request gets one of those statuses, and when the link
+  -- of a request that has one changes.
+  if v_status in ('added', 'already_available')
+     or (v_row.status in ('added', 'already_available')
+         and (v_old.linked_product_id, v_old.linked_manufacturer_id, v_old.linked_supplier_id, v_old.linked_package_key)
+             is distinct from (v_row.linked_product_id, v_row.linked_manufacturer_id, v_row.linked_supplier_id, v_row.linked_package_key)) then
+    if v_row.kind = 'package_size' then
+      if not exists (select 1 from public.input_products p join public.input_version_packages k on k.version_id = p.published_version_id
+                      where p.id = v_row.product_id and p.status = 'published' and k.package_key = v_row.linked_package_key) then
+        raise exception 'Choose the package in the product''s published version first: publish the version with the new package before marking the request.' using errcode = 'P0001';
+      end if;
+      if coalesce(v_status, v_row.status) = 'added' and exists (
+           select 1 from public.input_version_packages k where k.version_id = v_row.product_version_id and k.package_key = v_row.linked_package_key) then
+        raise exception 'That package was already in the product when the customer asked: use Already available.' using errcode = 'P0001';
+      end if;
+    end if;
+    if v_row.kind = 'correction' then
+      if coalesce(v_status, v_row.status) = 'already_available' then
+        raise exception 'A correction is either published (Approved and added) or declined with an explanation.' using errcode = 'P0001';
+      end if;
+      if not exists (select 1 from public.input_products p
+                      where p.id = v_row.product_id and p.status = 'published' and p.published_version_id <> v_row.product_version_id) then
+        raise exception 'Publish the corrected version first: the product hasn''t changed since the customer reported it.' using errcode = 'P0001';
+      end if;
+    end if;
     if v_row.kind in ('chemical', 'biological') and not exists (
          select 1 from public.input_products where id = v_row.linked_product_id and status = 'published') then
       raise exception 'Link the published product first: it must be published before the request is marked available.' using errcode = 'P0001';
@@ -443,16 +553,16 @@ begin
      set status = coalesce(v_status, status),
          status_changed_at = case when v_status is not null then now() else status_changed_at end,
          linked_product_id = v_row.linked_product_id, linked_manufacturer_id = v_row.linked_manufacturer_id,
-         linked_supplier_id = v_row.linked_supplier_id,
+         linked_supplier_id = v_row.linked_supplier_id, linked_package_key = v_row.linked_package_key,
          last_staff_event_at = case when v_status is not null or v_message is not null then now() else last_staff_event_at end,
          version = version + 1, updated_at = now()
    where id = v_row.id returning * into v_row;
 
-  if (v_old.linked_product_id, v_old.linked_manufacturer_id, v_old.linked_supplier_id)
-     is distinct from (v_row.linked_product_id, v_row.linked_manufacturer_id, v_row.linked_supplier_id) then
+  if (v_old.linked_product_id, v_old.linked_manufacturer_id, v_old.linked_supplier_id, v_old.linked_package_key)
+     is distinct from (v_row.linked_product_id, v_row.linked_manufacturer_id, v_row.linked_supplier_id, v_row.linked_package_key) then
     perform public.input_request_log(v_row, 'linked', 'staff', p_actor, p_aal, null, null, null, false,
       jsonb_build_object('productId', v_row.linked_product_id, 'manufacturerId', v_row.linked_manufacturer_id,
-                         'supplierId', v_row.linked_supplier_id));
+                         'supplierId', v_row.linked_supplier_id, 'packageKey', v_row.linked_package_key));
   end if;
   if v_status is not null then
     perform public.input_request_log(v_row, 'status_changed', 'staff', p_actor, p_aal, v_old.status, v_status, v_message, true, '{}');
@@ -491,8 +601,17 @@ as $$
     'availableDirectoryName', case when (p_row).status in ('added', 'already_available') then
                                 coalesce((select name from public.input_manufacturers where id = (p_row).linked_manufacturer_id and status = 'active'),
                                          (select name from public.input_suppliers where id = (p_row).linked_supplier_id and status = 'active')) end,
+    'availablePackage', case when (p_row).status in ('added', 'already_available') then
+                          (select jsonb_build_object('sizeValue', k.size_value, 'sizeUnit', k.size_unit, 'containerType', k.container_type)
+                             from public.input_products p join public.input_version_packages k on k.version_id = p.published_version_id
+                            where p.id = (p_row).product_id and p.status = 'published' and k.package_key = (p_row).linked_package_key) end,
+    -- A linked product's first publication notifies once per organization and
+    -- product: on the organization's earliest request linked to it.
     'unread', coalesce((p_row).last_staff_event_at > coalesce((p_row).customer_seen_at, '-infinity'::timestamptz), false)
-              or coalesce(public.input_request_available_since((p_row).linked_product_id) > coalesce((p_row).customer_seen_at, '-infinity'::timestamptz), false)
+              or (coalesce(public.input_request_available_since((p_row).linked_product_id) > coalesce((p_row).customer_seen_at, '-infinity'::timestamptz), false)
+                  and not exists (select 1 from public.organization_input_requests x
+                                   where x.organization_id = (p_row).organization_id and x.linked_product_id = (p_row).linked_product_id
+                                     and (x.created_at, x.id) < ((p_row).created_at, (p_row).id)))
   );
 $$;
 
@@ -532,7 +651,7 @@ as $$
     'events', (select coalesce(jsonb_agg(jsonb_build_object('action', e.action, 'side', e.actor_side,
                  'actorUserId', case when e.actor_side = 'customer' then e.actor_user_id end,
                  'fromStatus', e.from_status, 'toStatus', e.to_status, 'message', e.message,
-                 'filename', e.details->>'filename', 'createdAt', e.created_at) order by e.created_at, e.id), '[]')
+                 'filename', e.details->>'filename', 'createdAt', e.created_at) order by e.seq), '[]')
                  from public.organization_input_request_events e where e.request_id = r.id and e.visible_to_customer),
     'files', (select coalesce(jsonb_agg(jsonb_build_object('id', f.id, 'filename', f.original_filename, 'mimeType', f.mime_type,
                  'sizeBytes', f.size_bytes, 'createdAt', f.created_at) order by f.created_at), '[]')
@@ -612,9 +731,22 @@ as $$
                        where p.id = r.linked_product_id),
     'linkedManufacturer', (select jsonb_build_object('id', m.id, 'name', m.name, 'status', m.status) from public.input_manufacturers m where m.id = r.linked_manufacturer_id),
     'linkedSupplier', (select jsonb_build_object('id', s.id, 'name', s.name, 'status', s.status) from public.input_suppliers s where s.id = r.linked_supplier_id),
+    'linkedPackageKey', r.linked_package_key,
+    -- Package size and correction requests: has a newer version been published
+    -- since the customer asked, and which packages does the published version have?
+    'productUpdatedSinceRequest', (select p.published_version_id is distinct from r.product_version_id
+                                     from public.input_products p where p.id = r.product_id),
+    'packages', case when r.kind = 'package_size' then
+                  (select coalesce(jsonb_agg(jsonb_build_object('packageKey', k.package_key, 'sizeValue', k.size_value, 'sizeUnit', k.size_unit,
+                            'containerType', k.container_type,
+                            'newSinceRequest', not exists (select 1 from public.input_version_packages o
+                                                            where o.version_id = r.product_version_id and o.package_key = k.package_key))
+                            order by k.position), '[]')
+                     from public.input_products p join public.input_version_packages k on k.version_id = p.published_version_id
+                    where p.id = r.product_id) end,
     'events', (select coalesce(jsonb_agg(jsonb_build_object('id', e.id, 'action', e.action, 'side', e.actor_side, 'actorUserId', e.actor_user_id,
                  'actorAal', e.actor_aal, 'fromStatus', e.from_status, 'toStatus', e.to_status, 'message', e.message,
-                 'visibleToCustomer', e.visible_to_customer, 'details', e.details, 'createdAt', e.created_at) order by e.created_at, e.id), '[]')
+                 'visibleToCustomer', e.visible_to_customer, 'details', e.details, 'createdAt', e.created_at) order by e.seq), '[]')
                  from public.organization_input_request_events e where e.request_id = r.id),
     'files', (select coalesce(jsonb_agg(jsonb_build_object('id', f.id, 'filename', f.original_filename, 'mimeType', f.mime_type,
                  'sizeBytes', f.size_bytes, 'sha256', f.sha256, 'createdAt', f.created_at) order by f.created_at), '[]')
@@ -704,6 +836,7 @@ end $$;
 
 grant execute on function public.input_request_create(uuid, uuid, text, text, text, text, text, text, text, uuid) to service_role;
 grant execute on function public.input_request_add_file(uuid, uuid, uuid, text, text, bigint, text, text) to service_role;
+grant execute on function public.input_request_check_limits(uuid, uuid, integer, integer, bigint) to service_role;
 grant execute on function public.input_request_customer_reply(uuid, uuid, uuid, text) to service_role;
 grant execute on function public.input_request_mark_seen(uuid, uuid, uuid) to service_role;
 grant execute on function public.input_request_staff_update(uuid, text, uuid, integer, text, text, text, jsonb) to service_role;

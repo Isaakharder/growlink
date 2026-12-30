@@ -51,6 +51,7 @@ let baseUrl: string;
 const stored = new Map<string, Buffer>(); // keyed by path (bucket paths never collide here)
 const uploads: string[] = [];
 const signed: string[] = [];
+const removed: string[] = [];
 
 function token(sub: string, aal: "aal1" | "aal2" = "aal1") {
   const enc = (v: unknown) => Buffer.from(JSON.stringify(v)).toString("base64url");
@@ -62,6 +63,7 @@ async function resetDatabase() {
   stored.clear();
   signed.length = 0;
   uploads.length = 0;
+  removed.length = 0;
   await db.exec(`
     create role anon; create role authenticated; create role service_role bypassrls;
     create schema auth;
@@ -142,6 +144,18 @@ function fakeSupabase() {
                               on conflict (bucket_id, name) do update set version = excluded.version`, [bucket, p, crypto.randomUUID()]);
               stored.set(p, Buffer.from(buf));
               return { data: { path: p }, error: null };
+            },
+            remove: async (paths: string[]) => {
+              try {
+                for (const p of paths) {
+                  await db.query(`delete from storage.objects where bucket_id = $1 and name = $2`, [bucket, p]);
+                  stored.delete(p);
+                  removed.push(`${bucket}/${p}`);
+                }
+                return { data: paths, error: null };
+              } catch (e) {
+                return { data: null, error: { message: (e as Error).message } };
+              }
             },
             createSignedUrl: async (p: string, seconds: number) => {
               signed.push(`${bucket}/${p}`);
@@ -257,11 +271,24 @@ async function readyDraft(name = "Example Fungicide", number = "99001"): Promise
   const productId = created.body.result.productId as string;
   const labelId = await upload(productId, "label", `${name} v1`);
   await verify(labelId);
+  const data = cropData(name, number, manufacturerId, labelId);
   const saved = await staff("PUT", `/products/${productId}/draft`, token(EDITOR), {
-    data: cropData(name, number, manufacturerId, labelId), reason: "Label details", expectedVersion: created.body.result.version
+    data, reason: "Label details", expectedVersion: created.body.result.version
   });
   assert.equal(saved.status, 200, JSON.stringify(saved.body));
+  productData.set(productId, data);
   return { productId, version: saved.body.result.version };
+}
+const productData = new Map<string, Record<string, any>>();
+/** Draft a new version of a published product (staff), keeping its package keys; returns what publish() needs. */
+async function revise(productId: string, change: (data: Record<string, any>) => Record<string, any>) {
+  const detail = await staff("GET", `/products/${productId}`, token(EDITOR));
+  const packages = (detail.body.published.packages as any[]).map((k) => ({ packageKey: k.packageKey, sizeValue: k.sizeValue, sizeUnit: k.sizeUnit, containerType: k.containerType }));
+  const data = change({ ...productData.get(productId)!, packages });
+  const saved = await staff("PUT", `/products/${productId}/draft`, token(EDITOR), { data, reason: "Update", expectedVersion: detail.body.version });
+  assert.equal(saved.status, 200, JSON.stringify(saved.body));
+  productData.set(productId, data);
+  return { productId, version: saved.body.result.version as number };
 }
 async function publish(d: { productId: string; version: number }) {
   const pub = await staff("POST", `/products/${d.productId}/publish`, token(PUBLISHER, "aal2"), { reason: "First release", expectedVersion: d.version });
@@ -346,6 +373,13 @@ test("the staff queue needs catalog:review_requests; customers never reach it", 
   }
   assert.equal((await queue("GET", "", reviewer())).status, 200);
   assert.equal((await queue("GET", "", token(OWNER))).status, 200);
+  // Reviewing requests gives no way into the library itself, even with MFA.
+  const draft = await readyDraft();
+  for (const tok of [reviewer(), token(REVIEWER, "aal2")]) {
+    assert.equal((await staff("POST", `/products/${draft.productId}/publish`, tok, { reason: "x", expectedVersion: draft.version })).status, 403);
+    assert.equal((await staff("PUT", `/products/${draft.productId}/draft`, tok, { data: {}, reason: "x", expectedVersion: draft.version })).status, 403);
+  }
+  assert.equal((await rows<{ n: number }>(`select count(*)::int n from input_products where status = 'published'`))[0].n, 0);
 });
 
 // ── sending a request ────────────────────────────────────────────────────────
@@ -425,7 +459,16 @@ test("organizations see only their own requests and files; staff see every organ
   assert.deepEqual(all.body.items.map((r: any) => r.organizationName).sort(), ["Harbor Farms", "Valley Growers"]);
   const related = await queue("GET", `/${valley}`, reviewer());
   assert.deepEqual(related.body.related.map((r: any) => r.id), [harbor]);
+  // GrowLink's reply to Valley is Valley's update only.
+  await staffUpdate(valley, { status: "needs_info", message: "Valley-only question", internalNote: "STAFF-ONLY about Valley" });
+  const harborList = await cat("GET", "/requests", hOwner());
+  assert.equal(harborList.body.unread, 0);
+  assert.ok(!JSON.stringify(harborList.body).includes("Valley"));
+  const valleyList = await cat("GET", "/requests", vOwner());
+  assert.equal(valleyList.body.unread, 1);
+  assert.ok(!JSON.stringify(valleyList.body).includes("STAFF-ONLY"), "internal notes stay with GrowLink");
   for (const view of [await cat("GET", `/requests/${valley}`, vOwner()), await cat("GET", "/requests", vOwner())]) {
+    assert.ok(!JSON.stringify(view.body).includes("STAFF-ONLY"), "internal notes stay with GrowLink");
     const text = JSON.stringify(view.body);
     assert.ok(!text.includes("Harbor") && !text.includes(harbor) && !text.includes(HARBOR) && !text.includes(H_OWNER), text);
   }
@@ -580,4 +623,185 @@ test("a customer can't flood the queue: 100 open requests at most", async () => 
   // Another organization isn't affected.
   await enableIpm(HARBOR);
   assert.equal((await send("POST", "/requests", hOwner(), CHEMICAL)).status, 201);
+});
+
+// ── review rules for package sizes and corrections ───────────────────────────
+
+test("a package size is 'Approved and added' only once that package is in a newly published version", async () => {
+  await enableIpm(VALLEY);
+  const productId = await publishedProduct();
+  const id = await newRequest(vOwner(), { kind: "package_size", subject: "20 L drum", productId });
+  const packagesOf = async () => (await queue("GET", `/${id}`, reviewer())).body.packages as any[];
+  const [oneLitre] = await packagesOf();
+  assert.equal(oneLitre.newSinceRequest, false);
+
+  // No package chosen, or one that was already there: not "added".
+  assert.equal((await staffUpdate(id, { status: "added", message: "Added." })).status, 400);
+  assert.equal((await staffUpdate(id, { link: { packageKey: oneLitre.packageKey } })).status, 200);
+  const already = await staffUpdate(id, { status: "added", message: "Added." });
+  assert.equal(already.status, 400);
+  assert.match(already.body.message, /Already available/);
+  // Only package size requests take a package, and only a package of the published version.
+  const chemical = await newRequest(vOwner(), CHEMICAL);
+  assert.equal((await staffUpdate(chemical, { link: { packageKey: oneLitre.packageKey } })).status, 400);
+
+  // The 20 L drum in a draft isn't available yet.
+  const draft = await revise(productId, (d) => ({ ...d, packages: [...d.packages, { sizeValue: 20, sizeUnit: "L", containerType: "Drum" }] }));
+  const draftKey = (await staff("GET", `/products/${productId}`, token(EDITOR))).body.draft.packages
+    .find((k: any) => Number(k.sizeValue) === 20).packageKey as string;
+  assert.equal((await staffUpdate(id, { link: { packageKey: draftKey } })).status, 404);
+  assert.equal((await staffUpdate(id, { link: { packageKey: crypto.randomUUID() } })).status, 404);
+
+  // Published (with MFA, through the normal flow): now it can be marked added, and the customer sees which package.
+  await publish(draft);
+  const drum = (await packagesOf()).find((k) => Number(k.sizeValue) === 20);
+  assert.equal(drum.packageKey, draftKey);
+  assert.equal(drum.newSinceRequest, true);
+  assert.equal((await staffUpdate(id, { link: { packageKey: drum.packageKey }, status: "added", message: "The 20 L drum is now listed." })).status, 200);
+  const mine = await cat("GET", `/requests/${id}`, vOwner());
+  assert.deepEqual([Number(mine.body.availablePackage.sizeValue), mine.body.availablePackage.sizeUnit], [20, "L"]);
+  // Once added, the link can't be swapped for a package that isn't new.
+  assert.equal((await staffUpdate(id, { link: { packageKey: oneLitre.packageKey } })).status, 400);
+  assert.equal((await staffUpdate(id, { link: { packageKey: null } })).status, 400);
+
+  // A package that was already there is "Already available".
+  const second = await newRequest(vOwner(), { kind: "package_size", subject: "1 L jug", productId });
+  assert.equal((await staffUpdate(second, { link: { packageKey: oneLitre.packageKey }, status: "already_available", message: "It's listed." })).status, 200);
+  assert.deepEqual(await rows(`select 1 from organization_input_products`), []);
+});
+
+test("a correction is 'Approved and added' only once a corrected version is published", async () => {
+  await enableIpm(VALLEY);
+  const productId = await publishedProduct();
+  const id = await newRequest(vOwner(), { kind: "correction", subject: "REI is 24 hours on the new label", productId });
+  assert.equal((await queue("GET", `/${id}`, reviewer())).body.productUpdatedSinceRequest, false);
+
+  const unchanged = await staffUpdate(id, { status: "added", message: "Corrected." });
+  assert.equal(unchanged.status, 400);
+  assert.match(unchanged.body.message, /hasn't changed/);
+  assert.equal((await staffUpdate(id, { status: "already_available", message: "It's right." })).status, 400);
+  // A product link doesn't count either: corrections don't take one.
+  assert.equal((await staffUpdate(id, { link: { productId } })).status, 400);
+
+  // A draft isn't enough.
+  const draft = await revise(productId, (d) => ({ ...d, uses: d.uses.map((u: any) => ({ ...u, reiHours: 24 })) }));
+  assert.equal((await staffUpdate(id, { status: "added", message: "Corrected." })).status, 400);
+  await publish(draft);
+  assert.equal((await queue("GET", `/${id}`, reviewer())).body.productUpdatedSinceRequest, true);
+  assert.equal((await staffUpdate(id, { status: "added", message: "Corrected in the new version." })).status, 200);
+  // Declining with an explanation is always possible.
+  const other = await newRequest(vOwner(), { kind: "correction", subject: "Wrong formulation", productId });
+  assert.equal((await staffUpdate(other, { status: "declined", message: "The label says SC." })).status, 200);
+});
+
+test("a product's publication notifies each organization once, not per request or per later version", async () => {
+  await enableIpm(VALLEY);
+  const first = await newRequest(vOwner(), CHEMICAL);
+  const again = await newRequest(token(V_EDIT), { ...CHEMICAL, subject: "Example Miticide 50 again" });
+  const draft = await readyDraft("Example Miticide 50", "99123");
+  await staffUpdate(first, { link: { productId: draft.productId } });
+  await staffUpdate(again, { link: { productId: draft.productId } });
+  await publish(draft);
+
+  let list = await cat("GET", "/requests", vOwner());
+  assert.equal(list.body.unread, 1);
+  assert.deepEqual(list.body.items.filter((r: any) => r.unread).map((r: any) => r.id), [first]);
+  assert.ok(list.body.items.every((r: any) => r.availableProduct?.id === draft.productId), "both show the product");
+  await cat("GET", `/requests/${first}`, vOwner());
+  assert.equal((await cat("GET", "/requests", vOwner())).body.unread, 0);
+
+  // A later version doesn't notify again.
+  await publish(await revise(draft.productId, (d) => ({ ...d, description: "Revised fictional description" })));
+  list = await cat("GET", "/requests", vOwner());
+  assert.equal(list.body.unread, 0);
+  // A status change or reply from GrowLink still does, on that request.
+  await staffUpdate(again, { status: "already_available", message: "It's in the Global Catalog." });
+  assert.equal((await cat("GET", "/requests", vOwner())).body.unread, 1);
+});
+
+// ── limits ───────────────────────────────────────────────────────────────────
+
+const bigPdf = (label: string, mb: number) => Buffer.concat([PDF(label), Buffer.alloc(Math.floor(mb * 1024 * 1024))]);
+
+test("files are limited per request and per organization per day, checked before anything is stored", async () => {
+  await enableIpm(VALLEY);
+  const requestUploads = () => uploads.filter((u) => u.startsWith("input-library-requests/"));
+  // 25 MB per request: three 9 MB files are refused with the new request, before it's saved.
+  const big = [1, 2, 3].map((n) => ({ name: `f${n}.pdf`, type: "application/pdf", bytes: bigPdf(String(n), 9) }));
+  const tooBig = await send("POST", "/requests", vOwner(), CHEMICAL, big);
+  assert.equal(tooBig.status, 429);
+  assert.match(tooBig.body.message, /25 MB/);
+  assert.deepEqual(await rows(`select 1 from organization_input_requests`), []);
+  assert.deepEqual(requestUploads(), []);
+
+  // 10 files per request.
+  const id = await newRequest(vOwner(), CHEMICAL, [1, 2, 3].map((n) => ({ name: `a${n}.pdf`, type: "application/pdf", bytes: PDF(`a${n}`) })));
+  for (const batch of [[4, 5, 6], [7, 8, 9]]) {
+    const r = await send("POST", `/requests/${id}/reply`, vOwner(), {}, batch.map((n) => ({ name: `a${n}.pdf`, type: "application/pdf", bytes: PDF(`a${n}`) })));
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+  }
+  const before = requestUploads().length;
+  const eleven = await send("POST", `/requests/${id}/reply`, vOwner(), { message: "Two more" },
+                            [10, 11].map((n) => ({ name: `a${n}.pdf`, type: "application/pdf", bytes: PDF(`a${n}`) })));
+  assert.equal(eleven.status, 429);
+  assert.match(eleven.body.message, /10 files/);
+  assert.equal(requestUploads().length, before, "nothing stored");
+  assert.equal((await rows<{ n: number }>(`select count(*)::int n from organization_input_request_events where action = 'customer_reply'`))[0].n, 0, "the reply wasn't saved either");
+
+  // 30 files or 100 MB a day for the organization.
+  await db.query(`insert into organization_input_request_files (request_id, organization_id, storage_path, sha256, size_bytes, mime_type, original_filename, created_by)
+                  select $1::uuid, $2::uuid, 'requests/' || $1::text || '/' || h || '.pdf', h, 1, 'application/pdf', 'old.pdf', $3::uuid
+                    from (select encode(sha256(('old' || g)::bytea), 'hex') h from generate_series(1, 21) g) x`, [id, VALLEY, V_OWNER]);
+  assert.equal((await rows<{ n: number }>(`select count(*)::int n from organization_input_request_files`))[0].n, 30);
+  const daily = await send("POST", "/requests", vOwner(), { ...CHEMICAL, subject: "Another product" }, [{ name: "x.pdf", type: "application/pdf", bytes: PDF("x") }]);
+  assert.equal(daily.status, 429);
+  assert.match(daily.body.message, /30 files or 100 MB a day/);
+  // Another organization isn't affected.
+  await enableIpm(HARBOR);
+  assert.equal((await send("POST", "/requests", hOwner(), CHEMICAL, [{ name: "x.pdf", type: "application/pdf", bytes: PDF("x") }])).status, 201);
+});
+
+test("new requests and replies are limited per organization per day, and sending is rate limited per person", async () => {
+  await enableIpm(VALLEY);
+  await db.query(`insert into organization_input_requests (organization_id, kind, subject, created_by, status)
+                  select $1, 'chemical', 'Fictional ' || g, $2, 'declined' from generate_series(1, 20) g`, [VALLEY, V_OWNER]);
+  const r = await send("POST", "/requests", vOwner(), CHEMICAL);
+  assert.equal(r.status, 429);
+  assert.match(r.body.message, /20 requests a day/);
+  // Requests from yesterday don't count.
+  await db.query(`alter table organization_input_requests disable trigger organization_input_requests_guard`);
+  await db.query(`update organization_input_requests set created_at = now() - interval '25 hours'`);
+  await db.query(`alter table organization_input_requests enable trigger organization_input_requests_guard`);
+  const id = await newRequest(vOwner(), CHEMICAL);
+
+  await db.query(`insert into organization_input_request_events (request_id, organization_id, action, actor_side, actor_user_id, message, visible_to_customer)
+                  select $1, $2, 'customer_reply', 'customer', $3, 'Fictional', true from generate_series(1, 100)`, [id, VALLEY, V_OWNER]);
+  const reply = await send("POST", `/requests/${id}/reply`, vOwner(), { message: "One more" });
+  assert.equal(reply.status, 429);
+  assert.match(reply.body.message, /100 replies a day/);
+
+  // 30 sends per person per 15 minutes, whatever they are.
+  let last = 0;
+  for (let i = 0; i < 30 && last !== 429; i++) last = (await send("POST", `/requests/${id}/reply`, token(V_EDIT), {})).status;
+  assert.notEqual(last, 429);
+  assert.equal((await send("POST", `/requests/${id}/reply`, token(V_EDIT), { message: "x" })).status, 429);
+});
+
+test("a file the database refuses after storing is removed again; recorded files never are", async () => {
+  await enableIpm(VALLEY);
+  const id = await newRequest(vOwner(), CHEMICAL, [{ name: "keep.pdf", type: "application/pdf", bytes: PDF("keep") }]);
+  // Close the request between the server's check and the record (a race): the stored object is removed.
+  await db.query(`create function close_on_upload() returns trigger language plpgsql as $$
+                  begin
+                    if new.bucket_id = 'input-library-requests' then
+                      update organization_input_requests set status = 'declined' where id = '${id}';
+                    end if;
+                    return new;
+                  end $$`);
+  await db.query(`create trigger close_on_upload after insert on storage.objects for each row execute function close_on_upload()`);
+  const r = await send("POST", `/requests/${id}/reply`, vOwner(), {}, [{ name: "late.pdf", type: "application/pdf", bytes: PDF("late") }]);
+  assert.equal(r.status, 409);
+  assert.equal(removed.length, 1);
+  assert.match(removed[0], /^input-library-requests\/requests\//);
+  assert.deepEqual((await rows<{ name: string }>(`select name from storage.objects where bucket_id = 'input-library-requests'`)).length, 1, "only the recorded file");
 });

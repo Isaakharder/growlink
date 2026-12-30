@@ -9,7 +9,7 @@ import { Field, Pill, formatWhen, gridStyle } from "../productLibraries/LibraryS
 import { catalogTabs } from "./CatalogPage";
 import { catalogApi } from "./catalogApi";
 import {
-  FILE_ACCEPT, KIND_LABELS, MAX_FILES, OPEN_STATUSES, STATUS_LABELS, STATUS_PILL, checkFiles, eventLabel, requestsApi,
+  FILE_ACCEPT, KIND_LABELS, MAX_FILES, OPEN_STATUSES, STATUS_LABELS, STATUS_PILL, checkFiles, eventLabel, packageLabel, requestsApi,
   type NewRequest, type RequestDetail, type RequestKind, type RequestSummary
 } from "./requestsApi";
 
@@ -185,7 +185,7 @@ export function NewCatalogRequestPage() {
           <Field label="Notes for GrowLink" wide>
             <textarea maxLength={4000} value={values.details} onChange={set("details")} style={textareaStyle} />
           </Field>
-          <Field label="Supporting documents" hint={`Label, product sheet or photo: PDF, JPEG, PNG or WebP, up to 10 MB each, ${MAX_FILES} at most.`} wide>
+          <Field label="Supporting documents" hint={`Label, product sheet or photo: PDF, JPEG, PNG or WebP, up to 10 MB each and ${MAX_FILES} at a time; 10 files and 25 MB per request.`} wide>
             <input type="file" multiple accept={FILE_ACCEPT} onChange={(e) => setFiles(Array.from(e.target.files ?? []))} />
           </Field>
         </div>
@@ -293,6 +293,12 @@ export function CatalogRequestPage() {
       ) : null}
       {request.availableDirectoryName ? (
         <p style={okBannerStyle}><strong>{request.availableDirectoryName}</strong> is now in GrowLink's directory.</p>
+      ) : null}
+      {request.availablePackage && request.product ? (
+        <p style={okBannerStyle}>
+          The <strong>{packageLabel(request.availablePackage)}</strong> of {request.product.tradeName} is in the Global Catalog.{" "}
+          <Link to={`/pest-control/products/${request.product.id}`}>Open the product</Link>
+        </p>
       ) : null}
       {request.status === "needs_info" ? <p style={noticeBannerStyle}>GrowLink needs more information. Reply below.</p> : null}
       {error ? <p role="alert" style={errorBannerStyle}>{error}</p> : null}

@@ -22,6 +22,7 @@ vi.mock("../../../hooks/usePlatformAccess", () => ({
 }));
 vi.mock("../../../lib/supabase", () => ({ supabase: { auth: { getSession: async () => ({ data: { session: null }, error: null }) } } }));
 
+let staffExtra: Record<string, unknown> = {};
 const summary = (over: Record<string, unknown> = {}) => ({
   id: REQ, kind: "chemical", status: "needs_info", subject: "Example Miticide 50", registrationNumber: "99123", manufacturerName: "Example Maker",
   supplierName: null, website: "https://example.test", details: "For spider mites", createdAt: "2026-12-28T10:00:00Z",
@@ -54,7 +55,8 @@ vi.mock("../../../lib/api", () => ({
         files: [{ id: FILE, filename: "label.pdf", mimeType: "application/pdf", sizeBytes: 2048, createdAt: "2026-12-28T10:00:00Z" }],
         events: [{ id: "e1", action: "submitted", side: "customer", fromStatus: null, toStatus: "submitted", message: null, createdAt: "2026-12-28T10:00:00Z", visibleToCustomer: true, actorEmail: "grower@example.test" },
                  { id: "e2", action: "internal_note", side: "staff", fromStatus: null, toStatus: null, message: "Checking the PMRA register", createdAt: "2026-12-28T11:00:00Z", visibleToCustomer: false, actorEmail: "staff@example.test" }],
-        related: [{ id: OTHER, status: "submitted", subject: "Example Miticide", kind: "chemical", organizationName: "Harbor Farms", createdAt: "2026-12-29T10:00:00Z" }] });
+        related: [{ id: OTHER, status: "submitted", subject: "Example Miticide", kind: "chemical", organizationName: "Harbor Farms", createdAt: "2026-12-29T10:00:00Z" }],
+        ...staffExtra });
     }
     if (path === `/api/platform/library/requests/${REQ}` && method === "PATCH") return json(200, { version: 4, status: "needs_info" });
     if (path === "/api/platform/library/options") return json(200, {});
@@ -83,6 +85,7 @@ beforeEach(() => {
   perms = new Set(["ipm:view", "ipm:edit"]);
   platformPerms = [];
   requested.length = 0;
+  staffExtra = {};
   detail = {
     ...summary(),
     events: [
@@ -165,6 +168,37 @@ describe("customer requests", () => {
     expect(screen.queryByLabelText("Message to GrowLink")).toBeNull();
     expect(screen.getByText(/This request is closed/)).toBeTruthy();
     expect(requested.some((r) => r.path.includes("/enable"))).toBe(false);
+  });
+});
+
+describe("package sizes and corrections", () => {
+  it("tells the customer which package is now in the catalog", async () => {
+    detail = { ...detail, kind: "package_size", status: "added", subject: "20 L drum", product: { id: PRODUCT, tradeName: "Example Fungicide" },
+               availablePackage: { sizeValue: 20, sizeUnit: "L", containerType: "Drum" } };
+    renderAt(`/pest-control/products/requests/${REQ}`);
+    expect(await screen.findByText("20 L drum", { selector: "strong" })).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Open the product" }).getAttribute("href")).toBe(`/pest-control/products/${PRODUCT}`);
+  });
+
+  it("staff choose the package from the published version; new ones are marked", async () => {
+    platformPerms = ["catalog:view_drafts", "catalog:review_requests"];
+    staffExtra = { kind: "package_size", product: { id: PRODUCT, status: "published", tradeName: "Example Fungicide" }, linkedPackageKey: null,
+      packages: [{ packageKey: "k1", sizeValue: 1, sizeUnit: "L", containerType: "Jug", newSinceRequest: false },
+                 { packageKey: "k20", sizeValue: 20, sizeUnit: "L", containerType: "Drum", newSinceRequest: true }] };
+    renderAt(`/admin/libraries/requests/${REQ}`);
+    const section = (await screen.findByRole("heading", { name: "Package" })).closest("section")!;
+    expect(within(section).getAllByText("New since the request")).toHaveLength(1);
+    await userEvent.click(within(section).getAllByRole("button", { name: "Choose" })[1]);
+    await waitFor(() => expect(requested.some((r) => r.method === "PATCH")).toBe(true));
+    expect(requested.find((r) => r.method === "PATCH")!.body).toEqual({ expectedVersion: 3, link: { packageKey: "k20" } });
+  });
+
+  it("staff see whether the product changed since a correction was reported", async () => {
+    platformPerms = ["catalog:view_drafts", "catalog:review_requests"];
+    staffExtra = { kind: "correction", product: { id: PRODUCT, status: "published", tradeName: "Example Fungicide" }, productUpdatedSinceRequest: false };
+    renderAt(`/admin/libraries/requests/${REQ}`);
+    expect(await screen.findByText(/unchanged since the request/)).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "Catalog record" })).toBeNull();
   });
 });
 

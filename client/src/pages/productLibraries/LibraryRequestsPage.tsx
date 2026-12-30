@@ -5,7 +5,7 @@ import {
   sectionTitleStyle, tableStyle, tdStyle, thStyle
 } from "../ownerDashboard/styles";
 import {
-  KIND_LABELS, OPEN_STATUSES, STATUS_LABELS, STATUS_PILL, eventLabel, staffRequestsApi,
+  KIND_LABELS, OPEN_STATUSES, STATUS_LABELS, STATUS_PILL, eventLabel, packageLabel, staffRequestsApi,
   type QueueItem, type RequestKind, type RequestStatus, type StaffChange, type StaffRequest
 } from "../ipmCatalog/requestsApi";
 import { usePlatformAccess } from "../../hooks/usePlatformAccess";
@@ -331,6 +331,44 @@ export function LibraryRequestPage() {
                   ) : null}
                 </>
               ) : null}
+            </section>
+          ) : null}
+
+          {request.kind === "package_size" ? (
+            <section style={cardStyle}>
+              <h2 style={sectionTitleStyle}>Package</h2>
+              <p style={{ ...mutedTextStyle, marginTop: 0 }}>
+                Packages in the published version of {request.product?.tradeName ?? "the product"}. Add a new package through a new version of the
+                product; once it's published, choose it here. Approved and added needs a package that's new since the request.
+              </p>
+              {(request.packages ?? []).length === 0 ? <p style={mutedTextStyle}>The product has no published packages.</p> : (
+                <table style={tableStyle}>
+                  <tbody>
+                    {(request.packages ?? []).map((k) => (
+                      <tr key={k.packageKey}>
+                        <td style={tdStyle}>{packageLabel(k)}{k.newSinceRequest ? <> <Pill kind="active">New since the request</Pill></> : null}</td>
+                        <td style={{ ...tdStyle, textAlign: "right" }}>
+                          {request.linkedPackageKey === k.packageKey ? <strong>Chosen</strong> : allowed ? (
+                            <button type="button" style={secondaryButtonStyle} disabled={busy}
+                                    onClick={() => void apply({ link: { packageKey: k.packageKey } }, `Chose the ${packageLabel(k)}.`)}>Choose</button>
+                          ) : null}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </section>
+          ) : null}
+          {request.kind === "correction" ? (
+            <section style={cardStyle}>
+              <h2 style={sectionTitleStyle}>Product</h2>
+              <p style={{ margin: 0 }}>
+                {request.product ? <Link to={`/admin/libraries/products/${request.product.id}`}>{request.product.tradeName}</Link> : "The product"}:{" "}
+                {request.productUpdatedSinceRequest
+                  ? "a newer version has been published since the request."
+                  : "unchanged since the request. Publish the corrected version before marking it Approved and added, or decline it with an explanation."}
+              </p>
             </section>
           ) : null}
 

@@ -46,6 +46,7 @@ export type RequestSummary = {
   product: { id: string; tradeName: string } | null;
   availableProduct: { id: string; tradeName: string; library: string; enabled: boolean } | null;
   availableDirectoryName: string | null;
+  availablePackage?: { sizeValue: number | string | null; sizeUnit: string | null; containerType: string | null } | null;
 };
 export type RequestFile = { id: string; filename: string; mimeType: string; sizeBytes: number; createdAt: string; sha256?: string };
 export type RequestEvent = {
@@ -60,17 +61,23 @@ export type QueueItem = {
   organizationId: string; organizationName: string; createdAt: string; statusChangedAt: string; version: number;
   linkedProductId: string | null; fileCount: number; awaitingStaff: boolean;
 };
-export type StaffRequest = Omit<RequestDetail, "unread" | "availableProduct" | "availableDirectoryName" | "product"> & {
+export type StaffPackage = { packageKey: string; sizeValue: number | string | null; sizeUnit: string | null; containerType: string | null; newSinceRequest: boolean };
+export type StaffRequest = Omit<RequestDetail, "unread" | "availableProduct" | "availableDirectoryName" | "availablePackage" | "product"> & {
   version: number; organizationId: string; organizationName: string; createdByEmail: string | null;
   product: { id: string; status: string; tradeName: string } | null;
   linkedProduct: { id: string; status: string; library: string; tradeName: string } | null;
   linkedManufacturer: { id: string; name: string; status: string } | null;
   linkedSupplier: { id: string; name: string; status: string } | null;
+  linkedPackageKey?: string | null;
+  /** Package size and correction requests: a newer version was published since the customer asked. */
+  productUpdatedSinceRequest?: boolean | null;
+  /** Package size requests: the packages of the product's published version. */
+  packages?: StaffPackage[] | null;
   related: { id: string; status: RequestStatus; subject: string; kind: RequestKind; organizationName: string; createdAt: string }[];
 };
 export type StaffChange = {
   expectedVersion: number; status?: RequestStatus | null; message?: string | null; internalNote?: string | null;
-  link?: { productId: string | null } | { manufacturerId: string | null } | { supplierId: string | null } | null;
+  link?: { productId: string | null } | { manufacturerId: string | null } | { supplierId: string | null } | { packageKey: string | null } | null;
 };
 
 async function call<T>(path: string, init?: RequestInit): Promise<T> {
@@ -126,6 +133,12 @@ export const staffRequestsApi = {
     }),
   fileLink: (fileId: string) => call<{ url: string }>(`/platform/library/request-files/${encodeURIComponent(fileId)}/file`)
 };
+
+/** "20 L drum" */
+export function packageLabel(p: { sizeValue: number | string | null; sizeUnit: string | null; containerType: string | null }): string {
+  const size = p.sizeValue !== null && p.sizeValue !== undefined ? `${Number(p.sizeValue)} ${p.sizeUnit === "US_gal" ? "US gal" : p.sizeUnit ?? ""}`.trim() : "";
+  return [size, p.containerType ? p.containerType.toLowerCase() : ""].filter(Boolean).join(" ") || "Package";
+}
 
 /** Check files before sending: the server checks again, by content. */
 export function checkFiles(files: File[]): string | null {

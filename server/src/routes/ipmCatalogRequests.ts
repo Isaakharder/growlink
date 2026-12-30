@@ -9,11 +9,13 @@
 import { Router, type NextFunction, type Request, type Response } from "express";
 import crypto from "crypto";
 import multer from "multer";
+import { rateLimit } from "express-rate-limit";
 import { supabase } from "../config/supabase";
 import { sendSafeError } from "../utils/safeError";
 import { requirePermission } from "../middleware/requirePermission";
 import { requireIpmEnabled } from "./ipm";
 import { DOCUMENT_TYPES } from "./productLibraries";
+import { rateLimitHandler, strictLimiterKey } from "../middleware/rateLimiters";
 
 export const ipmCatalogRequestsRouter = Router();
 ipmCatalogRequestsRouter.use("/ipm/catalog", requireIpmEnabled);
@@ -22,6 +24,21 @@ export const REQUEST_BUCKET = "input-library-requests";
 export const REQUEST_KINDS = ["chemical", "biological", "manufacturer", "supplier", "package_size", "correction"] as const;
 export const MAX_REQUEST_FILE_BYTES = 10 * 1024 * 1024;
 export const MAX_FILES_PER_UPLOAD = 3;
+
+// Per signed-in user: sending requests and replies. The database also limits
+// each organization per day (requests, files, bytes, replies) and each request
+// (10 files, 25 MB), whichever server instance handles the call.
+export function createRequestWriteLimiter() {
+  return rateLimit({
+    windowMs: 15 * 60 * 1000,
+    limit: 30,
+    standardHeaders: "draft-7",
+    legacyHeaders: false,
+    keyGenerator: (req) => `${strictLimiterKey(req)}|${req.ip ?? ""}`,
+    handler: rateLimitHandler("Too many requests sent. Please try again later.")
+  });
+}
+const writeLimiter = createRequestWriteLimiter();
 
 const canView = requirePermission("ipm:view");
 const canEdit = requirePermission("ipm:edit");
@@ -72,12 +89,17 @@ const RPC_ERRORS: [RegExp, number, string][] = [
   [/^Not found/, 404, "not_found"],
   [/^Not a member/, 403, "forbidden"],
   [/is closed/, 409, "closed"],
-  [/open requests/, 429, "too_many_open"]
+  [/^Limit: /, 429, "limit"]
 ];
+
+const plain = (m: string) => {
+  const t = m.replace(/^(Not found|Limit): /, "");
+  return t.charAt(0).toUpperCase() + t.slice(1);
+};
 
 function sendRpcError(res: Response, error: { message: string; code?: string }, context: string) {
   for (const [pattern, status, code] of RPC_ERRORS) {
-    if (pattern.test(error.message)) return res.status(status).json({ code, message: error.message.replace(/^Not found: /, "") });
+    if (pattern.test(error.message)) return res.status(status).json({ code, message: plain(error.message) });
   }
   if (error.code === "P0001") return res.status(400).json({ code: "rejected", message: error.message });
   if (error.code && /^(22|23)/.test(error.code)) return res.status(400).json({ code: "invalid_value", message: "Some values aren't valid. Check them and try again." });
@@ -102,7 +124,19 @@ function handle(context: string, fn: (req: Request, res: Response) => Promise<un
 
 const who = (req: Request) => ({ p_org: req.organizationId, p_actor: req.userId });
 
-/** Store each file (never overwriting) and record it on the request. */
+/** Would these files (and a new request) fit the limits? Nothing is stored before this passes. */
+async function checkLimits(req: Request, requestId: string | null, newRequests: number, files: Checked[]) {
+  return rpc("input_request_check_limits", {
+    p_org: req.organizationId, p_request_id: requestId, p_new_requests: newRequests, p_files: files.length,
+    p_bytes: files.reduce((n, f) => n + f.size, 0)
+  });
+}
+
+/**
+ * Store each file (never overwriting) and record it on the request. A stored
+ * object the database then refuses is removed again, so nothing unrecorded
+ * stays in the bucket (recorded files can't be removed: see 0182).
+ */
 async function attach(req: Request, requestId: string, files: Checked[]): Promise<{ message: string; code?: string } | null> {
   for (const f of files) {
     const storagePath = `requests/${requestId}/${f.sha256}.${f.ext}`;
@@ -112,7 +146,11 @@ async function attach(req: Request, requestId: string, files: Checked[]): Promis
       ...who(req), p_request_id: requestId, p_storage_path: storagePath, p_sha256: f.sha256, p_size_bytes: f.size,
       p_mime_type: f.mime, p_original_filename: f.name
     });
-    if (error) return error;
+    if (error) {
+      const { error: removeError } = await supabase.storage.from(REQUEST_BUCKET).remove([storagePath]);
+      if (removeError) console.error("Catalog request file cleanup error:", removeError);
+      return error;
+    }
   }
   return null;
 }
@@ -154,7 +192,7 @@ ipmCatalogRequestsRouter.get("/ipm/catalog/request-files/:fileId/file", canView,
 
 // ── writes ───────────────────────────────────────────────────────────────────
 
-ipmCatalogRequestsRouter.post("/ipm/catalog/requests", canEdit, readFiles, handle("Catalog request create error:", async (req, res) => {
+ipmCatalogRequestsRouter.post("/ipm/catalog/requests", canEdit, writeLimiter, readFiles, handle("Catalog request create error:", async (req, res) => {
   const raw = body(req);
   const kind = typeof raw.kind === "string" ? raw.kind : "";
   if (!(REQUEST_KINDS as readonly string[]).includes(kind)) throw new BadInput("Choose what you're requesting.");
@@ -168,6 +206,8 @@ ipmCatalogRequestsRouter.post("/ipm/catalog/requests", canEdit, readFiles, handl
     throw new BadInput(productId ? "Only package size and correction requests refer to a catalog product." : "Choose the product this is about.");
   }
   const files = checkFiles(req.files as Express.Multer.File[] | undefined);
+  const limits = await checkLimits(req, null, 1, files);
+  if (limits.error) return sendRpcError(res, limits.error, "Catalog request limits error:");
 
   const { data, error } = await rpc<{ requestId: string; version: number }>("input_request_create", {
     ...who(req), p_kind: kind, p_subject: subject, p_registration_number: text(raw.registrationNumber, 40, "Registration number"),
@@ -175,7 +215,8 @@ ipmCatalogRequestsRouter.post("/ipm/catalog/requests", canEdit, readFiles, handl
     p_website: website, p_details: text(raw.details, 4000, "Details"), p_product_id: productId
   });
   if (error) return sendRpcError(res, error, "Catalog request create error:");
-  const fileError = await attach(req, data.requestId, files);
+  const fileLimits = files.length ? await checkLimits(req, data.requestId, 0, files) : { error: null };
+  const fileError = fileLimits.error ?? (await attach(req, data.requestId, files));
   if (fileError) {
     // The request itself is saved; say which part didn't work.
     if (fileError.code === "upload") return sendSafeError(res, 500, "Your request was sent, but a file couldn't be stored. Add it again from the request.", "Catalog request file upload error:", fileError);
@@ -184,22 +225,19 @@ ipmCatalogRequestsRouter.post("/ipm/catalog/requests", canEdit, readFiles, handl
   return res.status(201).json(data);
 }));
 
-ipmCatalogRequestsRouter.post("/ipm/catalog/requests/:requestId/reply", canEdit, readFiles, handle("Catalog request reply error:", async (req, res) => {
+ipmCatalogRequestsRouter.post("/ipm/catalog/requests/:requestId/reply", canEdit, writeLimiter, readFiles, handle("Catalog request reply error:", async (req, res) => {
   const requestId = String(req.params.requestId);
   if (!UUID.test(requestId)) return res.status(404).json({ code: "not_found", message: "Request not found." });
   const raw = body(req);
   const message = text(raw.message, 4000, "Message");
   const files = checkFiles(req.files as Express.Multer.File[] | undefined);
   if (!message && files.length === 0) throw new BadInput("Write a message or attach a file.");
+  // Before anything is saved: the request is this organization's, still open, and the files fit the limits.
+  const limits = await checkLimits(req, requestId, 0, files);
+  if (limits.error) return sendRpcError(res, limits.error, "Catalog request limits error:");
   if (message) {
     const { error } = await rpc("input_request_customer_reply", { ...who(req), p_request_id: requestId, p_message: message });
     if (error) return sendRpcError(res, error, "Catalog request reply error:");
-  } else {
-    // Files alone: make sure the request is this organization's and still open before storing anything.
-    const { data, error } = await rpc<{ status: string } | null>("input_request_detail_org", { p_org: req.organizationId, p_request_id: requestId });
-    if (error) throw error;
-    if (!data) return res.status(404).json({ code: "not_found", message: "Request not found." });
-    if (!["submitted", "in_review", "needs_info"].includes(data.status)) return res.status(409).json({ code: "closed", message: "This request is closed: start a new request instead." });
   }
   const fileError = await attach(req, requestId, files);
   if (fileError) {

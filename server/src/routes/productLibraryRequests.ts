@@ -7,7 +7,9 @@
 // nothing in the libraries: adding the product itself still goes through the
 // draft, verification, duplicate review, publishing and MFA flow, and the
 // database refuses "Approved and added" / "Already available" until the
-// request is linked to a published product or an active directory record.
+// request is linked to a published product or an active directory record; a
+// package size needs the package in the published version (new since the
+// request, for "added"), and a correction needs a newer published version.
 // Customer files are opened through short signed links and are never
 // treated as verified library documents.
 import { Router } from "express";
@@ -77,8 +79,8 @@ productLibraryRequestsRouter.patch("/platform/library/requests/:requestId", canR
   if (raw.link !== undefined && raw.link !== null) {
     if (typeof raw.link !== "object" || Array.isArray(raw.link)) throw new BadInput("link isn't valid.");
     const entries = Object.entries(raw.link as Record<string, unknown>);
-    if (entries.length !== 1 || !["productId", "manufacturerId", "supplierId"].includes(entries[0][0])) {
-      throw new BadInput("Link one product, manufacturer or supplier.");
+    if (entries.length !== 1 || !["productId", "manufacturerId", "supplierId", "packageKey"].includes(entries[0][0])) {
+      throw new BadInput("Link one product, manufacturer, supplier or package.");
     }
     link = { [entries[0][0]]: optionalId(entries[0][1], "Linked record") };
   }
