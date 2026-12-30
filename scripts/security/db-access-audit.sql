@@ -31,7 +31,9 @@ history_tables(table_name) as (
          ('organization_feature_events'), ('yield_entry_revisions'),
          ('organization_settings_events'), ('platform_staff_events'),
          ('input_library_events'), ('input_duplicate_reviews'), ('input_product_versions'),
-         ('input_documents'), ('input_registrations'), ('input_imports'), ('input_import_groups')
+         ('input_documents'), ('input_registrations'), ('input_imports'), ('input_import_groups'),
+         ('organization_input_products'), ('organization_input_product_options'),
+         ('organization_input_supplier_accounts'), ('organization_input_product_events')
 ),
 violations(category, object, detail) as (
   -- Table-level privileges for customers.

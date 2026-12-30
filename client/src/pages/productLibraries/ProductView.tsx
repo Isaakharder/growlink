@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import { cardStyle, mutedTextStyle, noticeBannerStyle, sectionTitleStyle, tableStyle, tdStyle, thStyle } from "../ownerDashboard/styles";
 import { useLibrary } from "./LibraryShell";
-import { type DocumentRow, type Library, type Version, labelFor, stated } from "./libraryApi";
+import { type DocumentRow, type Library, type LibraryOptions, type Version, labelFor, stated } from "./libraryApi";
 
 // A read-only version of a product. Values the label or sheet doesn't state
 // show as "Not stated", never as zero.
@@ -29,8 +29,13 @@ function Facts({ items }: { items: [string, ReactNode][] }) {
 const orDash = (v: string | null | undefined) => (v && v.length ? v : "—");
 const days = (n: number | null | undefined) => (n === null || n === undefined ? "Not stated" : `${n} ${n === 1 ? "day" : "days"}`);
 
-export function ProductView({ version, library, documents }: { version: Version; library: Library; documents: DocumentRow[] }) {
-  const { options } = useLibrary();
+export function ProductView({ version, library, documents, options: given }: {
+  version: Version; library: Library; documents: Pick<DocumentRow, "id" | "title" | "originalFilename">[];
+  /** Option labels, for pages outside the platform libraries (the customer catalog). */
+  options?: LibraryOptions | null;
+}) {
+  const { options: fromLibrary } = useLibrary();
+  const options = given ?? fromLibrary;
   const docName = (id: string | null) => {
     const d = documents.find((x) => x.id === id);
     return d ? d.title ?? d.originalFilename : "—";

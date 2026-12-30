@@ -31,6 +31,7 @@ import { pestControlRouter } from "./routes/pestControl";
 import { pestCalibrationRouter } from "./routes/pestCalibration";
 import { foodSafetyRouter } from "./routes/foodSafety";
 import { ipmRouter } from "./routes/ipm";
+import { ipmCatalogRouter } from "./routes/ipmCatalog";
 import { platformRouter } from "./routes/platform";
 import { qualityRouter } from "./routes/quality";
 import { qualityBonusesRouter } from "./routes/qualityBonuses";
@@ -189,5 +190,7 @@ app.use("/api", importHistorySettingsRouter);
 app.use("/api", foodSafetyRouter);
 // IPM (coming soon): refused unless IPM is enabled for the organization, in log mode too.
 app.use("/api", ipmRouter);
+// Customer catalog (A3c-1): published Product Libraries and the organization's own product settings; IPM-gated.
+app.use("/api", ipmCatalogRouter);
 
 export { app };
