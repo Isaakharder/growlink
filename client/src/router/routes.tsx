@@ -21,6 +21,8 @@ import { PestInventoryPage } from "../pages/PestInventoryPage";
 import { PestControlRecordsPage } from "../pages/PestControlRecordsPage";
 import { PestControlCalibrationPage } from "../pages/PestControlCalibrationPage";
 import { PestPlannerPage } from "../pages/PestPlannerPage";
+import { CatalogPage } from "../pages/ipmCatalog/CatalogPage";
+import { CatalogProductPage } from "../pages/ipmCatalog/CatalogProductPage";
 import { QualityCheckPage } from "../pages/QualityCheckPage";
 import { MobileQualityCheckPage } from "../pages/MobileQualityCheckPage";
 import { VarietiesSetupPage } from "../pages/VarietiesSetupPage";
@@ -335,6 +337,31 @@ export const appRouteConfig: RouteObject[] = [
             element: (
               <RequirePermission permission="calibration:view">
                 <PestControlCalibrationPage />
+              </RequirePermission>
+            )
+          },
+          // Products (customer catalog, A3c-1) — IPM feature; requires ipm:view
+          {
+            path: "pest-control/products",
+            element: (
+              <RequirePermission permission="ipm:view">
+                <CatalogPage scope="catalog" />
+              </RequirePermission>
+            )
+          },
+          {
+            path: "pest-control/products/mine",
+            element: (
+              <RequirePermission permission="ipm:view">
+                <CatalogPage scope="mine" />
+              </RequirePermission>
+            )
+          },
+          {
+            path: "pest-control/products/:productId",
+            element: (
+              <RequirePermission permission="ipm:view">
+                <CatalogProductPage />
               </RequirePermission>
             )
           },

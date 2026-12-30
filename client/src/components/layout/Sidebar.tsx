@@ -59,6 +59,7 @@ const navItems: NavItem[] = [
       { label: "Inventory",   to: "/pest-control/inventory",   permission: "pest:view" },
       { label: "Records",     to: "/pest-control/records",     permission: "pest:view" },
       { label: "Calibration", to: "/pest-control/calibration", permission: "calibration:view" },
+      { label: "Products",    to: "/pest-control/products",    permission: "ipm:view" },
     ],
   },
   { type: "link", label: "Quality Check", to: "/quality-check", permission: "quality:view" },
