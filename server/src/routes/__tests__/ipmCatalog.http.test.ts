@@ -643,3 +643,106 @@ test("the server and customers can't write the organization tables directly; his
   assert.deepEqual(await rows(`select c.relname, a.attname from pg_attribute a join pg_class c on c.oid = a.attrelid
                                where c.relname like 'organization_input_%' and a.attnum > 0 and a.attname ~ '(price|cost|currency|inventory)'`), []);
 });
+
+// ── pre-deployment checks ────────────────────────────────────────────────────
+
+test("an acknowledgement records who, when and exactly which version", async () => {
+  await enableIpm(VALLEY);
+  let p = await publishedProduct();
+  await cat("POST", `/products/${p.productId}/enable`, vOwner(), {});
+  p = await republish(p, (d) => ({ ...d, description: "Revised" }));
+  const detail = await cat("GET", `/products/${p.productId}`, token(V_EDIT));
+  const current = detail.body.current.id as string;
+  const before = Date.now();
+  assert.equal((await cat("POST", `/products/${p.productId}/acknowledge`, token(V_EDIT), { versionId: current })).status, 200);
+  const [row] = await rows<{ acknowledged_version_id: string; acknowledged_by: string; acknowledged_at: Date }>(
+    `select acknowledged_version_id, acknowledged_by, acknowledged_at from organization_input_products`);
+  assert.equal(row.acknowledged_version_id, current);
+  assert.equal(row.acknowledged_by, V_EDIT);
+  assert.ok(Math.abs(new Date(row.acknowledged_at).getTime() - before) < 60_000);
+  const [event] = await rows<{ actor_user_id: string; details: any; created_at: Date }>(
+    `select actor_user_id, details, created_at from organization_input_product_events where action = 'acknowledged'`);
+  assert.equal(event.actor_user_id, V_EDIT);
+  assert.deepEqual(event.details, { versionNumber: 2, change: "first" });
+  // The version row it points at is the published one, and it can't be re-dated or moved.
+  assert.deepEqual(await rows(`select state, version_number from input_product_versions where id = $1`, [current]), [{ state: "published", version_number: 2 }]);
+  await assert.rejects(db.query(`delete from organization_input_product_events`), /can't be changed/);
+});
+
+test("a new version with different packaging keeps the organization's existing package references", async () => {
+  await enableIpm(VALLEY);
+  let p = await publishedProduct();
+  const north = await makeSupplier("Northfield Supply");
+  const [oneLitre, tenLitre] = p.packageKeys;
+  await cat("POST", `/products/${p.productId}/enable`, vOwner(), {});
+  let v = (await cat("GET", `/products/${p.productId}`, vOwner())).body.mine.version;
+  v = (await cat("PUT", `/products/${p.productId}/options`, vOwner(), { expectedVersion: v, options: [
+    { supplierId: north, packageKey: oneLitre, supplierProductCode: "N-1L", preferred: true }, { packageKey: tenLitre }] })).body.version;
+  // GrowLink drops the 1 L jug and adds a 5 L jug.
+  p = await republish(p, (d) => ({ ...d, packages: [d.packages[1], { sizeValue: 5, sizeUnit: "L", containerType: "Jug" }] }));
+  assert.equal(p.packageKeys.includes(oneLitre), false);
+  const mine = (await cat("GET", `/products/${p.productId}`, vOwner())).body.mine;
+  assert.equal(mine.version, v);
+  assert.deepEqual(mine.options.map((o: any) => [o.packageKey, o.packageListed, o.preferred]), [[oneLitre, false, true], [tenLitre, true, false]]);
+  // Still kept on the next save; the new 5 L jug can be added; the dropped jug can't be chosen again once removed.
+  const fiveLitre = p.packageKeys.find((k) => k !== tenLitre)!;
+  const kept = await cat("PUT", `/products/${p.productId}/options`, vOwner(), { expectedVersion: v, options: [
+    { supplierId: north, packageKey: oneLitre, supplierProductCode: "N-1L", preferred: true }, { packageKey: tenLitre }, { supplierId: north, packageKey: fiveLitre }] });
+  assert.equal(kept.status, 200, JSON.stringify(kept.body));
+  v = kept.body.version;
+  v = (await cat("PUT", `/products/${p.productId}/options`, vOwner(), { expectedVersion: v, options: [{ packageKey: tenLitre }] })).body.version;
+  const again = await cat("PUT", `/products/${p.productId}/options`, vOwner(), { expectedVersion: v, options: [{ supplierId: north, packageKey: oneLitre }] });
+  assert.equal(again.status, 400);
+  assert.equal(again.body.message, "That package isn't one of this product's packages.");
+});
+
+test("concurrent edits can't silently overwrite each other", async () => {
+  await enableIpm(VALLEY);
+  const p = await publishedProduct();
+  const north = await makeSupplier("Northfield Supply");
+  await cat("POST", `/products/${p.productId}/enable`, vOwner(), {});
+  const v = (await cat("GET", `/products/${p.productId}`, vOwner())).body.mine.version;
+  // Two people save different notes from the same loaded version: one wins, the other is told.
+  const saves = await Promise.all([
+    cat("PUT", `/products/${p.productId}/settings`, vOwner(), { expectedVersion: v, notes: "From the owner" }),
+    cat("PUT", `/products/${p.productId}/settings`, token(V_EDIT), { expectedVersion: v, notes: "From the grower" })
+  ]);
+  assert.deepEqual(saves.map((s) => s.status).sort(), [200, 409]);
+  assert.equal(saves.find((s) => s.status === 409)!.body.code, "version_conflict");
+  const winner = saves.find((s) => s.status === 200)!;
+  // A combinations save from the old version is refused too, and so is a disable.
+  assert.equal((await cat("PUT", `/products/${p.productId}/options`, vOwner(), { expectedVersion: v, options: [{ supplierId: north }] })).status, 409);
+  assert.equal((await cat("POST", `/products/${p.productId}/disable`, vOwner(), { expectedVersion: v })).status, 409);
+  assert.equal((await cat("PUT", `/products/${p.productId}/settings`, vOwner(), { notes: "no version" })).status, 400);
+  assert.equal((await rows<{ version: number }>(`select version from organization_input_products`))[0].version, winner.body.version);
+  // Supplier accounts: the second writer from the same version is refused.
+  assert.equal((await cat("PUT", `/supplier-accounts/${north}`, vOwner(), { accountReference: "A-1" })).status, 200);
+  const both = await Promise.all([
+    cat("PUT", `/supplier-accounts/${north}`, vOwner(), { accountReference: "A-2", expectedVersion: 1 }),
+    cat("PUT", `/supplier-accounts/${north}`, token(V_EDIT), { accountReference: "A-3", expectedVersion: 1 })
+  ]);
+  assert.deepEqual(both.map((s) => s.status).sort(), [200, 409]);
+});
+
+test("document links follow the organization: archived products' documents only for organizations that use them", async () => {
+  await enableIpm(VALLEY);
+  await enableIpm(HARBOR);
+  const p = await publishedProduct();
+  await cat("POST", `/products/${p.productId}/enable`, vOwner(), {});
+  // Both may open a published product's verified label.
+  assert.equal((await cat("GET", `/documents/${p.labelId}/file`, vOwner())).status, 200);
+  assert.equal((await cat("GET", `/documents/${p.labelId}/file`, hOwner())).status, 200);
+  const d = await staff("GET", `/products/${p.productId}`, token(EDITOR));
+  assert.equal((await staff("POST", `/products/${p.productId}/archive`, token(ARCHIVER, "aal2"), { reason: "Cancelled", expectedVersion: d.body.version })).status, 200);
+  signed.length = 0;
+  assert.equal((await cat("GET", `/documents/${p.labelId}/file`, hOwner())).status, 404);
+  assert.deepEqual(signed, []);
+  assert.equal((await cat("GET", `/documents/${p.labelId}/file`, vOwner())).status, 200);
+  // Disabled, Valley still has its history and the document.
+  const v = (await cat("GET", `/products/${p.productId}`, vOwner())).body.mine.version;
+  assert.equal((await cat("POST", `/products/${p.productId}/disable`, vOwner(), { expectedVersion: v })).status, 200);
+  assert.equal((await cat("GET", `/documents/${p.labelId}/file`, vOwner())).status, 200);
+  assert.equal((await cat("GET", `/products/${p.productId}`, vOwner())).body.history.length, 2);
+  // An unknown document id gives nothing.
+  assert.equal((await cat("GET", `/documents/${crypto.randomUUID()}/file`, vOwner())).status, 404);
+});
