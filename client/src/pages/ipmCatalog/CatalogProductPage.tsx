@@ -131,6 +131,13 @@ export function CatalogProductPage() {
             {mine?.status === "disabled" ? <Pill kind="archived">Disabled</Pill> : null}
             {updateBadge(change)}
           </div>
+          {canEdit ? (
+            <p style={{ ...mutedTextStyle, margin: "0.5rem 0 0", fontSize: "0.82rem" }}>
+              Missing a package size, or something wrong?{" "}
+              <Link to={`/pest-control/products/requests/new?kind=package_size&productId=${product.id}`}>Request a package size</Link> ·{" "}
+              <Link to={`/pest-control/products/requests/new?kind=correction&productId=${product.id}`}>Report a correction</Link>
+            </p>
+          ) : null}
         </div>
         {canEdit ? (
           <div style={rowActions}>

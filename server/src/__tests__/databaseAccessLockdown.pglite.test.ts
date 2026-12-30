@@ -20,7 +20,8 @@
 // access and 0176 removes 0174's display keys, and checks anon then holds
 // nothing at all while the quality data itself is untouched. 0177 (IPM
 // foundation), 0178 (platform staff delegation), 0179 (product libraries)
-// 0180 (library CSV import) and 0181 (customer catalog) follow, each audited.
+// 0180 (library CSV import), 0181 (customer catalog) and 0182 (catalog
+// requests) follow, each audited.
 //
 // No network access and no real Supabase project are involved.
 
@@ -45,6 +46,7 @@ const PLATFORM_STAFF = "0178_platform_staff_delegation.sql";
 const PRODUCT_LIBRARIES = "0179_product_libraries.sql";
 const LIBRARY_IMPORT = "0180_library_csv_import.sql";
 const CUSTOMER_CATALOG = "0181_customer_catalog.sql";
+const CATALOG_REQUESTS = "0182_catalog_requests.sql";
 // Organization-specific data imports (no schema changes, except 0139's two tables).
 const DATA_ONLY = new Set([
   "0135_import_mainlink_equipment_history.sql",
@@ -795,5 +797,33 @@ test("0181 (customer catalog) gives customers nothing directly, lets the server 
 
   // Safe to re-run.
   await db.exec(readMigration(CUSTOMER_CATALOG));
+  assert.deepEqual(await audit(), []);
+});
+
+test("0182 (catalog requests) gives customers nothing directly, lets the server only read, and keeps request history and files", async () => {
+  await db.exec(readMigration(CATALOG_REQUESTS));
+  assert.deepEqual(await audit(), []);
+  const tables = ["organization_input_requests", "organization_input_request_files", "organization_input_request_events"];
+  const anon = await tablePrivileges("anon");
+  const authenticated = await tablePrivileges("authenticated");
+  const service = await tablePrivileges("service_role");
+  for (const t of tables) {
+    assert.equal(anon[t], "", `anon on ${t}`);
+    assert.equal(authenticated[t], "", `authenticated on ${t}`);
+    assert.equal(service[t], "SELECT", `service_role on ${t}`);
+    await assert.rejects(as("authenticated", `select * from public.${t}`, USER_A), /permission denied/, `authenticated read ${t}`);
+  }
+  assert.deepEqual(await executableFunctions("anon"), []);
+  assert.deepEqual(await executableFunctions("authenticated"), ["is_org_member(uuid)"]);
+  const A = "'" + USER_A + "'";
+  await assert.rejects(as("service_role", `insert into public.organization_input_requests (organization_id, kind, subject, created_by) values ('${ORG_A}', 'chemical', 'X product', ${A})`), /permission denied/);
+  await assert.rejects(as("authenticated", `select public.input_request_create('${ORG_A}', ${A}, 'chemical', 'X product', null, null, null, null, null, null)`, USER_A), /permission denied/);
+  await assert.rejects(as("authenticated", `select public.input_request_list_org('${ORG_A}', '{}')`, USER_A), /permission denied/);
+  // The server's writer refuses someone outside the organization.
+  await assert.rejects(as("service_role", `select public.input_request_create('${ORG_B}', ${A}, 'chemical', 'X product', null, null, null, null, null, null)`), /Not a member/);
+  assert.deepEqual((await db.query(`select public from storage.buckets where id = 'input-library-requests'`)).rows, [{ public: false }]);
+
+  // Safe to re-run.
+  await db.exec(readMigration(CATALOG_REQUESTS));
   assert.deepEqual(await audit(), []);
 });

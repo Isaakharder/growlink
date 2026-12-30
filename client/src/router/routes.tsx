@@ -23,6 +23,7 @@ import { PestControlCalibrationPage } from "../pages/PestControlCalibrationPage"
 import { PestPlannerPage } from "../pages/PestPlannerPage";
 import { CatalogPage } from "../pages/ipmCatalog/CatalogPage";
 import { CatalogProductPage } from "../pages/ipmCatalog/CatalogProductPage";
+import { CatalogRequestPage, CatalogRequestsPage, NewCatalogRequestPage } from "../pages/ipmCatalog/RequestsPages";
 import { QualityCheckPage } from "../pages/QualityCheckPage";
 import { MobileQualityCheckPage } from "../pages/MobileQualityCheckPage";
 import { VarietiesSetupPage } from "../pages/VarietiesSetupPage";
@@ -43,6 +44,7 @@ import { LibraryProductsPage } from "../pages/productLibraries/LibraryProductsPa
 import { LibraryProductPage } from "../pages/productLibraries/LibraryProductPage";
 import { LibraryDirectoryPage } from "../pages/productLibraries/LibraryDirectoryPage";
 import { LibraryHistoryPage } from "../pages/productLibraries/LibraryHistoryPage";
+import { LibraryRequestPage, LibraryRequestsPage } from "../pages/productLibraries/LibraryRequestsPage";
 import { LibraryImportPage, LibraryImportsPage } from "../pages/productLibraries/LibraryImportsPage";
 import { AcceptInvitePage } from "../pages/AcceptInvitePage";
 import { NoAccessPage } from "../pages/NoAccessPage";
@@ -357,6 +359,31 @@ export const appRouteConfig: RouteObject[] = [
               </RequirePermission>
             )
           },
+          // Requests (A3c-2): static paths rank above :productId.
+          {
+            path: "pest-control/products/requests",
+            element: (
+              <RequirePermission permission="ipm:view">
+                <CatalogRequestsPage />
+              </RequirePermission>
+            )
+          },
+          {
+            path: "pest-control/products/requests/new",
+            element: (
+              <RequirePermission permission="ipm:edit">
+                <NewCatalogRequestPage />
+              </RequirePermission>
+            )
+          },
+          {
+            path: "pest-control/products/requests/:requestId",
+            element: (
+              <RequirePermission permission="ipm:view">
+                <CatalogRequestPage />
+              </RequirePermission>
+            )
+          },
           {
             path: "pest-control/products/:productId",
             element: (
@@ -537,6 +564,8 @@ export const appRouteConfig: RouteObject[] = [
           { path: "admin/libraries/imports", element: <LibraryImportsPage /> },
           { path: "admin/libraries/imports/:importId", element: <LibraryImportPage /> },
           { path: "admin/libraries/history", element: <LibraryHistoryPage /> },
+          { path: "admin/libraries/requests", element: <LibraryRequestsPage /> },
+          { path: "admin/libraries/requests/:requestId", element: <LibraryRequestPage /> },
           {
             path: "admin/docklink",
             element: <AdminDocklinkIntegrationsPage />
