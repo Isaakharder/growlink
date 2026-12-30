@@ -33,7 +33,8 @@ history_tables(table_name) as (
          ('input_library_events'), ('input_duplicate_reviews'), ('input_product_versions'),
          ('input_documents'), ('input_registrations'), ('input_imports'), ('input_import_groups'),
          ('organization_input_products'), ('organization_input_product_options'),
-         ('organization_input_supplier_accounts'), ('organization_input_product_events')
+         ('organization_input_supplier_accounts'), ('organization_input_product_events'),
+         ('organization_input_requests'), ('organization_input_request_files'), ('organization_input_request_events')
 ),
 violations(category, object, detail) as (
   -- Table-level privileges for customers.

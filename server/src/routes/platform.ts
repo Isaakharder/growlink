@@ -22,12 +22,14 @@ import { PLATFORM_PERMISSIONS, checkPermissionSet, platformOwnerConfig } from ".
 import { requirePlatformAccess, requirePlatformOwner } from "../middleware/requirePlatformAccess";
 import { productLibrariesRouter } from "./productLibraries";
 import { productLibraryImportsRouter } from "./productLibraryImports";
+import { productLibraryRequestsRouter } from "./productLibraryRequests";
 
 const platformRouter = Router();
 platformRouter.use("/platform", requirePlatformAccess);
 // Product Libraries (A3b-1): /platform/library/*, after the access check above.
 platformRouter.use(productLibrariesRouter);
 platformRouter.use(productLibraryImportsRouter);
+platformRouter.use(productLibraryRequestsRouter);
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;

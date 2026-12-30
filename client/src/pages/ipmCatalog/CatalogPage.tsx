@@ -8,37 +8,56 @@ import {
 import { Pill } from "../productLibraries/LibraryShell";
 import { labelFor, type Library, type LibraryOptions } from "../productLibraries/libraryApi";
 import { CHANGE_LABELS, catalogApi, type AckState, type CatalogFilters, type CatalogItem } from "./catalogApi";
+import { requestsApi } from "./requestsApi";
 
 // Pest Control → Products. Two views of GrowLink's published libraries:
 //   Global Catalog: every published chemical and biological.
 //   My Products:    the products this organization enabled, archived ones
 //                   included, with its own name, supplier and update status.
+//   Requests:       what the organization asked GrowLink to add or correct.
 // Enabling only adds the product to My Products: no inventory, no price and
 // no supplier or package has to be chosen.
 
 const PAGE_SIZE = 50;
 
-export const catalogTabs = (
-  <nav aria-label="Products" style={{ display: "flex", gap: "0.4rem", margin: "0.9rem 0 1rem", borderBottom: "1px solid var(--border)" }}>
-    {[
-      { to: "/pest-control/products", label: "Global Catalog", end: true },
-      { to: "/pest-control/products/mine", label: "My Products", end: true }
-    ].map((t) => (
-      <NavLink
-        key={t.to}
-        to={t.to}
-        end={t.end}
-        style={({ isActive }) => ({
-          padding: "0.45rem 0.8rem", fontSize: "0.88rem", fontWeight: 600, textDecoration: "none", marginBottom: -1,
-          color: isActive ? "var(--text)" : "var(--text-muted)",
-          borderBottom: isActive ? "2px solid var(--accent, #1f7a42)" : "2px solid transparent"
-        })}
-      >
-        {t.label}
-      </NavLink>
-    ))}
-  </nav>
-);
+/** Global Catalog · My Products · Requests (with how many requests have news). */
+function CatalogTabs() {
+  const [unread, setUnread] = useState(0);
+  useEffect(() => {
+    let cancelled = false;
+    // The unread count covers every request, whatever the status filter; ask for the smallest list.
+    requestsApi.list("needs_info").then((r) => !cancelled && setUnread(r.unread)).catch(() => undefined);
+    return () => { cancelled = true; };
+  }, []);
+  return (
+    <nav aria-label="Products" style={{ display: "flex", gap: "0.4rem", margin: "0.9rem 0 1rem", borderBottom: "1px solid var(--border)" }}>
+      {[
+        { to: "/pest-control/products", label: "Global Catalog", end: true },
+        { to: "/pest-control/products/mine", label: "My Products", end: true },
+        { to: "/pest-control/products/requests", label: "Requests", end: false, count: unread }
+      ].map((t) => (
+        <NavLink
+          key={t.to}
+          to={t.to}
+          end={t.end}
+          style={({ isActive }) => ({
+            padding: "0.45rem 0.8rem", fontSize: "0.88rem", fontWeight: 600, textDecoration: "none", marginBottom: -1,
+            color: isActive ? "var(--text)" : "var(--text-muted)",
+            borderBottom: isActive ? "2px solid var(--accent, #1f7a42)" : "2px solid transparent"
+          })}
+        >
+          {t.label}
+          {t.count ? (
+            <span aria-label={`${t.count} updated`} style={{ marginLeft: 6, borderRadius: 999, padding: "0 0.4rem", fontSize: "0.72rem", background: "var(--brand, #1f7a42)", color: "#fff" }}>
+              {t.count}
+            </span>
+          ) : null}
+        </NavLink>
+      ))}
+    </nav>
+  );
+}
+export const catalogTabs = <CatalogTabs />;
 
 const filterBar: CSSProperties = { display: "flex", flexWrap: "wrap", gap: "0.5rem", alignItems: "end", marginBottom: "0.8rem" };
 const small: CSSProperties = { ...inputStyle, width: "auto", minWidth: 150 };

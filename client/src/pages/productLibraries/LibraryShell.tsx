@@ -22,7 +22,7 @@ import { type Candidate, type LibraryOptions, type Review, REASON_LABELS, librar
 // delegate is refused on their next request whatever this page last loaded.
 
 export type LibraryAccess = {
-  can: (permission: "view_drafts" | "edit_drafts" | "publish" | "archive" | "manage_directory") => boolean;
+  can: (permission: "view_drafts" | "edit_drafts" | "publish" | "archive" | "manage_directory" | "review_requests") => boolean;
   options: LibraryOptions | null;
 };
 const AccessContext = createContext<LibraryAccess>({ can: () => false, options: null });
@@ -35,6 +35,7 @@ const TABS = [
   { to: "/admin/libraries/manufacturers", label: "Manufacturers" },
   { to: "/admin/libraries/suppliers", label: "Suppliers" },
   { to: "/admin/libraries/imports", label: "Imports" },
+  { to: "/admin/libraries/requests", label: "Requests", permission: "catalog:review_requests" },
   { to: "/admin/libraries/history", label: "History" }
 ];
 
@@ -74,7 +75,7 @@ export function LibraryShell({ title, description, actions, children }: { title:
           {actions ? <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>{actions}</div> : null}
         </div>
         <nav aria-label="Product Libraries" style={{ display: "flex", gap: "0.4rem", flexWrap: "wrap", margin: "0.9rem 0 1rem" }}>
-          {TABS.map((tab) => (
+          {TABS.filter((tab) => !tab.permission || access.permissions.includes(tab.permission)).map((tab) => (
             <NavLink
               key={tab.to}
               to={tab.to}
