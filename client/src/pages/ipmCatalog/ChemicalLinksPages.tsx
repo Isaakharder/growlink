@@ -387,7 +387,7 @@ function RequestForm({ detail, onDone }: { detail: Detail; onDone: (message: str
 
 export function ChemicalLinkPage() {
   const { chemicalId = "" } = useParams();
-  const { canView, canEdit } = useCanView();
+  const { canView, canEdit, isOwnerOrAdmin } = useCanView();
   const [picked, setPicked] = useState<string | null>(null);
   const [detail, setDetail] = useState<Detail | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
@@ -398,6 +398,9 @@ export function ChemicalLinkPage() {
   const [unlinking, setUnlinking] = useState(false);
   const [unlinkReason, setUnlinkReason] = useState("");
   const [requesting, setRequesting] = useState(false);
+  const [correcting, setCorrecting] = useState(false);
+  const [correctNumber, setCorrectNumber] = useState("");
+  const [correctReason, setCorrectReason] = useState("");
 
   const load = useCallback(async () => {
     setError(null);
@@ -436,7 +439,26 @@ export function ChemicalLinkPage() {
     setUnlinking(false);
     setRequesting(false);
     setUnlinkReason("");
+    setCorrecting(false);
+    setCorrectNumber("");
+    setCorrectReason("");
     void load();
+  }
+
+  async function correctRegistration(e: FormEvent) {
+    e.preventDefault();
+    if (!detail?.linkVersion) return;
+    setError(null);
+    try {
+      const r = await chemicalLinksApi.correctRegistration(detail.chemical.id, detail.linkVersion, correctNumber.trim(), correctReason.trim());
+      finished(r.eligibility.allowed
+        ? `${detail.chemical.name}'s registration number is corrected. It can be used again.`
+        : !r.onLinkedProduct
+          ? `${detail.chemical.name}'s registration number is corrected. It belongs to another product: link the chemical to that product (it is suggested below).`
+          : `${detail.chemical.name}'s registration number is corrected. It still can't be used: ${r.eligibility.reason ?? ""}`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "The registration number couldn't be corrected.");
+    }
   }
 
   async function unlink(e: FormEvent) {
@@ -491,6 +513,11 @@ export function ChemicalLinkPage() {
                     {detail.eligibility.reason} It can&apos;t be put on new jobs, and open jobs can&apos;t start new tanks; work already done can
                     still be recorded and completed. The link can&apos;t be removed meanwhile: if it is wrong, link it to the product its
                     registration number belongs to.
+                    {detail.eligibility.correctable
+                      ? isOwnerOrAdmin
+                        ? " If the chemical's own registration number is what's wrong, correct it below."
+                        : " If the chemical's own registration number is what's wrong, an owner or admin can correct it."
+                      : null}
                   </div>
                 ) : detail.eligibility?.status === "commercially_discontinued" ? (
                   <p role="note" style={noticeBannerStyle}>{detail.eligibility.reason}</p>
@@ -503,7 +530,26 @@ export function ChemicalLinkPage() {
                     {detail.eligibility?.allowed !== false ? (
                       <button type="button" style={secondaryButtonStyle} onClick={() => setUnlinking((u) => !u)}>Remove link</button>
                     ) : null}
+                    {isOwnerOrAdmin && detail.eligibility?.correctable ? (
+                      <button type="button" style={secondaryButtonStyle} onClick={() => setCorrecting((v) => !v)}>Correct registration number</button>
+                    ) : null}
                   </div>
+                ) : null}
+                {correcting ? (
+                  <form onSubmit={correctRegistration} aria-label="Correct registration number" style={{ display: "grid", gap: "0.5rem", marginTop: "0.6rem" }}>
+                    <p style={mutedTextStyle}>
+                      Recorded now: {c?.registrationNumber || "none"}. Enter the number from the label: it must be a registration
+                      {detail.eligibility?.country ? ` in ${detail.eligibility.country}` : ""} that the catalog lists. If it is one of {detail.link.tradeName}&apos;s,
+                      that registration&apos;s status then applies; if it belongs to another product, link the chemical to that product next.
+                      The change, your name and your reason are kept in the history.
+                    </p>
+                    <label><span style={{ fontSize: "0.85rem", fontWeight: 600 }}>Registration number</span>
+                      <input aria-label="Registration number" value={correctNumber} onChange={(e) => setCorrectNumber(e.target.value)}
+                        maxLength={100} required style={inputStyle} /></label>
+                    <textarea aria-label="Why is the recorded number wrong?" value={correctReason} onChange={(e) => setCorrectReason(e.target.value)}
+                      minLength={10} maxLength={1000} required style={textareaStyle} placeholder="Why is the recorded number wrong?" />
+                    <div><button type="submit" style={primaryButtonStyle}>Save registration number</button></div>
+                  </form>
                 ) : null}
                 {unlinking ? (
                   <form onSubmit={unlink} aria-label="Remove link" style={{ display: "grid", gap: "0.5rem", marginTop: "0.6rem" }}>
@@ -612,5 +658,6 @@ function historyText(h: Detail["history"][number]): string {
     case "updated": return `Updated to ${to}`;
     case "unlinked": return `Link to ${h.previousTradeName} removed`;
     case "requested": return "Requested from GrowLink";
+    case "registration_corrected": return `Registration number corrected from ${h.details.previousNumber || "none"} to ${h.details.number ?? ""}`;
   }
 }

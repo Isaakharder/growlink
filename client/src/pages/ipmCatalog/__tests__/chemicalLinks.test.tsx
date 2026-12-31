@@ -33,6 +33,9 @@ vi.mock("../../../lib/api", () => ({
     }
     if (path.startsWith(`/api/pest/catalog-links/${CHEM}/link`)) return json(linkResponse.status, linkResponse.body);
     if (path.startsWith(`/api/pest/catalog-links/${CHEM}/request`)) return json(201, { requestId: REQ });
+    if (path.startsWith(`/api/pest/catalog-links/${CHEM}/registration-correction`)) {
+      return json(200, { linkVersion: 2, onLinkedProduct: true, eligibility: { status: "eligible", allowed: true, country: "CA", reason: null } });
+    }
     if (path.startsWith(`/api/pest/catalog-links/${CHEM}`)) return json(200, detail);
     if (path.startsWith("/api/ipm/catalog/requests?")) return json(200, { total: 0, unread: 0, items: [] });
     return json(404, {});
@@ -326,6 +329,58 @@ describe("Regulatory eligibility (0185)", () => {
     expect(alert).toHaveTextContent(/link it to the product its registration number belongs to/);
     expect(screen.queryByRole("button", { name: "Remove link" })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Review current version" })).toBeInTheDocument();
+  });
+
+  it("an owner or admin corrects a wrong registration number, with a reason; others are told who can", async () => {
+    const held = () => baseDetail({
+      chemical: chemical({ registrationNumber: "98100" }),
+      linkVersion: 3,
+      link: { productId: PRODUCT, productStatus: "published", tradeName: "Kontra 50 SC", linkedVersionNumber: 2, currentVersionNumber: 2,
+              newerVersion: false, packageInCurrentVersion: true, registered: true, package: null },
+      linked: candidate(),
+      eligibility: { status: "unknown", allowed: false, country: "CA", correctable: true,
+                     reason: "The chemical's registration number (98100) isn't one of this product's registrations in CA." },
+      history: [{ action: "registration_corrected", productId: PRODUCT, tradeName: "Kontra 50 SC", versionNumber: 2, packageKey: null, previousTradeName: null,
+                  previousVersionNumber: null, previousPackageKey: null, registrationMatch: "match", reason: "Digits swapped",
+                  details: { previousNumber: "98010", number: "98100" }, actorName: "Pat Grower", createdAt: "2026-12-30T00:00:00Z" }]
+    });
+    detail = held();
+    const { unmount } = renderAt(`/pest-control/products/links/${CHEM}`);
+    expect(await screen.findByRole("alert")).toHaveTextContent(/an owner or admin can correct it/);
+    expect(screen.queryByRole("button", { name: "Correct registration number" })).not.toBeInTheDocument();
+    expect(screen.getByText("Registration number corrected from 98010 to 98100")).toBeInTheDocument();
+    unmount();
+
+    ownerOrAdmin = true;
+    detail = held();
+    const user = userEvent.setup();
+    renderAt(`/pest-control/products/links/${CHEM}`);
+    expect(await screen.findByRole("alert")).toHaveTextContent(/correct it below/);
+    await user.click(screen.getByRole("button", { name: "Correct registration number" }));
+    const form = screen.getByRole("form", { name: "Correct registration number" });
+    expect(form).toHaveTextContent(/Recorded now: 98100/);
+    expect(within(form).getByRole("textbox", { name: "Why is the recorded number wrong?" })).toBeRequired();
+    await user.type(within(form).getByRole("textbox", { name: "Registration number" }), "98001");
+    await user.type(within(form).getByRole("textbox", { name: "Why is the recorded number wrong?" }), "Typed 98100 instead of 98001");
+    await user.click(within(form).getByRole("button", { name: "Save registration number" }));
+    expect(await screen.findByRole("status")).toHaveTextContent(/registration number is corrected\. It can be used again/);
+    expect(requested.find((r) => r.path.endsWith("/registration-correction"))).toMatchObject({
+      method: "POST", body: { expectedVersion: 3, registrationNumber: "98001", reason: "Typed 98100 instead of 98001" }
+    });
+  });
+
+  it("offers no correction when the chemical's number matches a registration whose status blocks it", async () => {
+    ownerOrAdmin = true;
+    detail = baseDetail({
+      linkVersion: 1,
+      link: { productId: PRODUCT, productStatus: "published", tradeName: "Kontra 50 SC", linkedVersionNumber: 2, currentVersionNumber: 2,
+              newerVersion: false, packageInCurrentVersion: true, registered: false, package: null },
+      linked: candidate(),
+      eligibility: { status: "ineligible", allowed: false, country: "CA", correctable: false, reason: "Its registration in CA is suspended." }
+    });
+    renderAt(`/pest-control/products/links/${CHEM}`);
+    expect(await screen.findByRole("alert")).not.toHaveTextContent(/correct it/);
+    expect(screen.queryByRole("button", { name: "Correct registration number" })).not.toBeInTheDocument();
   });
 
   it("says a commercially discontinued product's stock can still be used", async () => {

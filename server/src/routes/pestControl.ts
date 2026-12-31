@@ -4,6 +4,7 @@ import { supabase } from "../config/supabase";
 import { sendSafeError } from "../utils/safeError";
 import { requirePermission, requireAnyPermission } from "../middleware/requirePermission";
 import { resolveActor } from "./foodSafety/services/actorIdentity";
+import { requireOrgAdmin } from "./ipm";
 import { planFromTodo, summarizeMixes, type MixChemicalLine, type MixInput, type RowInput } from "../utils/pestMixSummary";
 
 type SprayerPayload = {
@@ -1642,6 +1643,11 @@ type JobMixRow = {
   started_at: string;
   ended_at: string | null;
   revision: number;
+  /** When it was done on the device (0185); null for older tanks. */
+  device_started_at?: string | null;
+  device_ended_at?: string | null;
+  /** applied_record: recorded by an owner or admin after a hold (0185). */
+  entry_kind?: "tank" | "applied_record";
 };
 
 async function loadJobMixes(
@@ -1767,7 +1773,8 @@ pestControlRouter.post("/pest/todos/:id/mixes", canMobileWrite, async (req, res)
   const body = (req.body ?? {}) as Record<string, unknown>;
 
   const mix: Record<string, unknown> = {};
-  for (const key of ["client_key", "mix_number", "water_l", "chemicals", "leftover_l", "status", "reason", "previous_leftover_l", "confirm"]) {
+  for (const key of ["client_key", "mix_number", "water_l", "chemicals", "leftover_l", "status", "reason", "previous_leftover_l", "confirm",
+                     "device_recorded_at", "recorded_offline"]) {
     if (key in body) mix[key] = body[key];
   }
 
@@ -1784,6 +1791,35 @@ pestControlRouter.post("/pest/todos/:id/mixes", canMobileWrite, async (req, res)
     const mapped = mixErrorStatus(error);
     if (mapped) return res.status(mapped.status).json({ message: mapped.message });
     return sendSafeError(res, 500, "Failed to save mix.", "Mix save error:", error);
+  }
+  const out = (data ?? {}) as { created?: boolean };
+  return res.status(out.created ? 201 : 200).json(data);
+});
+
+// POST /pest/todos/:id/mixes/applied — an owner or admin records a tank that
+// was applied before the job's chemical was put on hold but never reached
+// GrowLink (0185). Entered finished, with when it was applied and why; the
+// database refuses it unless the job is open, its chemical is on hold and no
+// tank is in use.
+pestControlRouter.post("/pest/todos/:id/mixes/applied", canMobileWrite, requireOrgAdmin, async (req, res) => {
+  const organizationId = req.organizationId!;
+  const { id } = req.params;
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const mix: Record<string, unknown> = {};
+  for (const key of ["client_key", "mix_number", "water_l", "chemicals", "leftover_l", "applied_at", "reason"]) {
+    if (key in body) mix[key] = body[key];
+  }
+  const { data, error } = await supabase.rpc("pest_mix_record_applied", {
+    p_org: organizationId,
+    p_todo: id,
+    p_user: req.userId ?? null,
+    p_mix: mix
+  });
+  if (error) {
+    if ((error as { code?: string }).code === "GL403") return res.status(403).json({ message: error.message });
+    const mapped = mixErrorStatus(error);
+    if (mapped) return res.status(mapped.status).json({ message: mapped.message });
+    return sendSafeError(res, 500, "Failed to record the tank.", "Applied tank record error:", error);
   }
   const out = (data ?? {}) as { created?: boolean };
   return res.status(out.created ? 201 : 200).json(data);

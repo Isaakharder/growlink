@@ -91,14 +91,15 @@ const RPC_ERRORS: [RegExp, number, string][] = [
   [/^Limit: /, 429, "limit"],
   [/^Not found/, 404, "not_found"],
   [/^Not a member/, 403, "forbidden"],
-  [/can't be unlinked|can only be relinked/, 409, "ineligible"]
+  [/^Forbidden: /, 403, "forbidden"],
+  [/can't be unlinked|can only be relinked|can't be corrected here/, 409, "ineligible"]
 ];
 
 function sendRpcError(res: Response, error: { message: string; code?: string }, context: string) {
   const message = error.message ?? "";
   for (const [pattern, status, code] of RPC_ERRORS) {
     if (pattern.test(message)) {
-      const plain = message.replace(/^(Not found|Limit): /, "");
+      const plain = message.replace(/^(Not found|Limit|Forbidden): /, "");
       return res.status(status).json({ code, message: plain.charAt(0).toUpperCase() + plain.slice(1) });
     }
   }
@@ -252,6 +253,25 @@ pestChemicalCatalogRouter.post("/pest/catalog-links/:chemicalId/unlink", ...canE
   if (error) return sendRpcError(res, error, "Chemical unlink error:");
   return res.json(data);
 }));
+
+// A linked chemical blocked only because its own registration number is wrong
+// or missing: an owner or admin sets it to one of the linked product's
+// registrations in the organization's country, with a reason (recorded in the
+// link history). Not an override: that registration's status then applies.
+pestChemicalCatalogRouter.post("/pest/catalog-links/:chemicalId/registration-correction", ...canEdit, requireOrgAdmin,
+  handle("Chemical registration correction error:", async (req, res) => {
+    const chemicalId = chemicalParam(req, res);
+    if (!chemicalId) return;
+    const raw = body(req);
+    const version = expectedVersion(raw);
+    if (version === null) throw new BadInput("Reload and try again.", "version_required");
+    const { data, error } = await rpc("pest_chemical_correct_registration", {
+      ...(await actor(req)), p_chemical: chemicalId, p_expected_version: version,
+      p_number: text(raw.registrationNumber, 100, "Registration number"), p_reason: text(raw.reason, 1000, "Reason")
+    });
+    if (error) return sendRpcError(res, error, "Chemical registration correction error:");
+    return res.json(data);
+  }));
 
 pestChemicalCatalogRouter.post("/pest/catalog-links/:chemicalId/request", ...canEdit, requestLimiter,
   handle("Chemical product request error:", async (req, res) => {

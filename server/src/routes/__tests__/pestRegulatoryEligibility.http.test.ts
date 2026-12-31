@@ -401,8 +401,8 @@ test("0185's end state: customers can't run the eligibility functions; one archi
            has_function_privilege('service_role', p.oid, 'execute') server
       from pg_proc p where p.pronamespace = 'public'::regnamespace
        and p.proname in ('pest_product_eligibility', 'pest_chemical_eligibility', 'pest_chemicals_eligibility', 'pest_products_eligibility',
-                         'input_product_set_status')`)).rows;
-  assert.equal(fns.length, 5);
+                         'input_product_set_status', 'pest_chemical_correct_registration', 'pest_mix_record_applied', 'pest_mix_save')`)).rows;
+  assert.equal(fns.length, 8);
   for (const f of fns) assert.deepEqual([f.proname, f.anon, f.auth, f.server], [f.proname, false, false, true]);
   for (const role of ["anon", "authenticated"]) {
     const [r] = (await db.query<{ ok: boolean }>(`select has_table_privilege($1, 'public.organization_settings', 'select') ok`, [role])).rows;
@@ -468,8 +468,8 @@ test("the registration for the organization's country decides: registered elsewh
   assert.equal((await eligibility(a)).status, "eligible");
   assert.deepEqual([(await eligibility(b)).status, (await eligibility(b)).registrationNumber], ["ineligible", "72011"]);
   const none = await eligibility(n);
-  assert.equal(none.status, "unknown");
-  assert.match(none.reason, /several registrations in CA with different statuses/);
+  assert.deepEqual([none.status, none.correctable], ["unknown", true]);
+  assert.match(none.reason, /several registrations in CA\. The chemical's registration number isn't recorded/);
 });
 
 test("each registration status and archive reason: legal restrictions block, commercial discontinuation doesn't", async () => {
@@ -522,15 +522,23 @@ test("an open job whose product becomes ineligible: no new tank, but finished wo
   await setStatus(product, "cancelled");
   const second = await mix(job.body.id, c, 2, "active");
   assert.equal(second.status, 400);
-  assert.match(second.body.message, /No new tank can be started for this job: Its registration in CA is cancelled\. Record tanks already applied as finished/);
+  assert.match(second.body.message, /No new tank can be added to this job: Its registration in CA is cancelled\. Close the tank in use/);
   // Nothing recorded changed.
   assert.deepEqual(await rows(`select * from pest_job_mixes where todo_id = $1`, [job.body.id]), before);
-  // The tank already in progress is closed, and a tank applied before the change is recorded as finished.
+  // Recording a tank as already finished isn't a way around the hold either.
+  const sentFinished = await mix(job.body.id, c, 2, "completed", 80);
+  assert.equal(sentFinished.status, 400);
+  assert.match(sentFinished.body.message, /No new tank can be added/);
+  // The tank already in progress is closed, and an owner records a tank applied before the change.
   const close = await pest("POST", `/todos/${job.body.id}/mixes`, vOwner(), {
     client_key: before[0].client_key, water_l: 100, chemicals: [{ chemical_id: c, amount: 100, unit: "ml" }], leftover_l: 0, status: "completed"
   });
   assert.equal(close.status, 200, JSON.stringify(close.body));
-  assert.equal((await mix(job.body.id, c, 2, "completed", 80)).status, 201);
+  const applied = await pest("POST", `/todos/${job.body.id}/mixes/applied`, vOwner(), {
+    client_key: crypto.randomUUID(), mix_number: 2, water_l: 100, chemicals: [{ chemical_id: c, amount: 80, unit: "ml" }],
+    applied_at: new Date(Date.now() - 3600_000).toISOString(), reason: "Sprayed this morning before the cancellation was published"
+  });
+  assert.equal(applied.status, 201, JSON.stringify(applied.body));
   // The open job shows the hold to the planners and mobile.
   const open = await pest("GET", "/todos?status=active", vOwner());
   const held = open.body.find((t: any) => t.id === job.body.id);
@@ -547,7 +555,7 @@ test("an open job whose product becomes ineligible: no new tank, but finished wo
   assert.equal((await newJob(c)).status, 400);
 });
 
-test("a cancelled job can't be reopened while its product is ineligible; legacy mixes from before 0158 still load", async () => {
+test("a cancelled job can't be reopened while its product is ineligible; a held job loads without importing old mixes", async () => {
   await setCountry(VALLEY, "CA");
   const product = await publishedProduct({ name: "Reopen", number: "75001" });
   const c = await chemical(VALLEY, "Reopen", { registration_number: "75001" });
@@ -562,9 +570,20 @@ test("a cancelled job can't be reopened while its product is ineligible; legacy 
   const reopen = await pest("PATCH", `/todos/${cancelled.body.id}/status`, vOwner(), { status: "in_progress" });
   assert.equal(reopen.status, 400);
   assert.match(reopen.body.message, /can't be used on a job/);
+  // While on hold the job still loads, but its progress record's old mixes aren't brought in as
+  // tanks (the crew can write that record); they stay there.
   const loaded = await pest("GET", `/todos/${legacy.body.id}/mixes`, vOwner());
   assert.equal(loaded.status, 200, JSON.stringify(loaded.body));
-  assert.equal((await rows(`select amount_source from pest_job_mixes where todo_id = $1`, [legacy.body.id]))[0].amount_source, "planned_estimate");
+  assert.deepEqual(loaded.body.mixes, []);
+  assert.equal((await rows(`select count(*)::int n from pest_job_mixes where todo_id = $1`, [legacy.body.id]))[0].n, 0);
+  assert.equal((await rows(`select jsonb_array_length(progress_snapshot->'mixes') n from pest_control_todos where id = $1`, [legacy.body.id]))[0].n, 1);
+  // An unlinked chemical's legacy mixes still come in as before.
+  const unlinked = await chemical(VALLEY, "Unlinked Legacy");
+  const old = await newJob(unlinked);
+  await db.query(`update pest_control_todos set progress_snapshot = $2 where id = $1`, [old.body.id,
+    JSON.stringify({ mixes: [{ mixNumber: 1, waterVolumeL: 100, chemicalAmountMl: 60, status: "completed" }] })]);
+  assert.equal((await pest("GET", `/todos/${old.body.id}/mixes`, vOwner())).status, 200);
+  assert.equal((await rows(`select amount_source from pest_job_mixes where todo_id = $1`, [old.body.id]))[0].amount_source, "planned_estimate");
   // Cancelling an open held job works.
   assert.equal((await pest("PATCH", `/todos/${legacy.body.id}/status`, vOwner(), { status: "cancelled" })).status, 200);
 });
@@ -579,8 +598,11 @@ test("unlinking, relinking, editing the number, deactivating and reactivating ca
   assert.equal((await link(c, blocked, { reason: "Looked like the same product" })).status, 200);
   const caught = await chemical(VALLEY, "Blocked", { registration_number: "76001" });
   assert.equal((await link(caught, blocked)).status, 200);
+  // Its own number isn't one of the linked product's registrations: unknown, never judged by 76001.
+  assert.deepEqual([(await eligibility(c)).status, (await eligibility(c)).correctable], ["unknown", true]);
   await setStatus(blocked, "suspended");
-  assert.equal((await eligibility(c)).status, "ineligible");
+  assert.equal((await eligibility(c)).status, "unknown");
+  assert.equal((await eligibility(caught)).status, "ineligible");
 
   for (const chem of [c, caught]) {
     const unlink = await links("POST", `/${chem}/unlink`, both(), { expectedVersion: 1, reason: "Get it working again" });
@@ -644,4 +666,205 @@ test("the planners get each chemical's eligibility; the links pages show it for 
   assert.equal((await links("GET", `/${held}`, token(H_OWNER))).status, 404);
   const harborList = await pest("GET", "/chemicals", token(H_OWNER));
   assert.equal(harborList.body.length, 0);
+});
+
+// ── review follow-ups: the applicable registration, corrections, tanks, offline times ──
+
+const correct = async (chemicalId: string, registrationNumber: string, reason: string, tok = vOwner()) => {
+  const detail = await links("GET", `/${chemicalId}`, tok);
+  return links("POST", `/${chemicalId}/registration-correction`, tok, { expectedVersion: detail.body.linkVersion ?? 1, registrationNumber, reason });
+};
+
+test("a chemical is judged only by its own registration in the country, never by another registration of the same product", async () => {
+  await setCountry(VALLEY, "CA");
+  // One Canadian registration, but the chemical carries a different number (linked with a reason, 0184).
+  const single = await publishedProduct({ name: "Single Reg", number: "78001" });
+  const mismatched = await chemical(VALLEY, "Single Reg, other number", { registration_number: "78999" });
+  const unnumbered = await chemical(VALLEY, "Single Reg, no number");
+  assert.equal((await link(mismatched, single, { reason: "Same trade name on the jug" })).status, 200);
+  assert.equal((await link(unnumbered, single)).status, 200);
+  const m = await eligibility(mismatched);
+  assert.deepEqual([m.status, m.allowed, m.correctable, m.registrationStatus ?? null], ["unknown", false, true, null]);
+  assert.match(m.reason, /registration number \(78999\) isn't one of this product's registrations in CA/);
+  assert.equal((await newJob(mismatched)).status, 400);
+  const u = await eligibility(unnumbered);
+  assert.deepEqual([u.status, u.registrationNumber, u.registrationBasis], ["eligible", "78001", "only_registration"]);
+
+  // Two Canadian registrations: the suspended one the chemical carries applies, even though the other is registered.
+  const pair = await registeredProduct("Split Reg", "78010", [{ status: "suspended", number: "78010" }, { status: "registered", number: "78011" }]);
+  const onSuspended = await chemical(VALLEY, "Split Reg", { registration_number: "78010" });
+  assert.equal((await link(onSuspended, pair)).status, 200);
+  const s = await eligibility(onSuspended);
+  assert.deepEqual([s.status, s.registrationNumber, s.registrationBasis, s.correctable], ["ineligible", "78010", "number", false]);
+
+  // Commercial archiving keeps a product usable only when the chemical's own registration is registered.
+  const sold = await publishedProduct({ name: "Sold Out", number: "78020" });
+  const soldRight = await chemical(VALLEY, "Sold Out", { registration_number: "78020" });
+  const soldWrong = await chemical(VALLEY, "Sold Out, other number", { registration_number: "78021" });
+  assert.equal((await link(soldRight, sold)).status, 200);
+  assert.equal((await link(soldWrong, sold, { reason: "Same trade name on the jug" })).status, 200);
+  await archiveAs(sold, "commercial");
+  assert.equal((await eligibility(soldRight)).status, "commercially_discontinued");
+  assert.equal((await eligibility(soldWrong)).status, "unknown");
+  assert.equal((await newJob(soldWrong)).status, 400);
+});
+
+test("a wrong or missing registration number is corrected by an owner or admin, audited, and never overrides a registration's status", async () => {
+  await setCountry(VALLEY, "CA");
+  const pair = await registeredProduct("Two Regs", "79010", [{ status: "suspended", number: "79010" }, { status: "registered", number: "79011" }]);
+  const typo = await chemical(VALLEY, "Two Regs typo", { registration_number: "79101" });
+  const blank = await chemical(VALLEY, "Two Regs blank");
+  const genuine = await chemical(VALLEY, "Two Regs genuine", { registration_number: "79010" });
+  for (const c of [typo, blank, genuine]) assert.equal((await link(c, pair, { reason: "Same product, checked the label" })).status, 200);
+  assert.equal((await eligibility(typo)).status, "unknown");
+  assert.equal((await eligibility(blank)).status, "unknown");
+
+  // Only owners and admins, with a reason, to one of the product's registrations in the country.
+  assert.equal((await correct(typo, "79011", "Typo when the chemical was added", both())).status, 403);
+  assert.equal((await correct(typo, "79011", "typo")).status, 400);
+  const notOnProduct = await correct(typo, "79999", "Typo when the chemical was added");
+  assert.equal(notOnProduct.status, 400);
+  assert.match(notOnProduct.body.message, /isn't a registration in CA of any product in the catalog/);
+  // A number that already matches a registration: that registration's status applies, no correction.
+  const refused = await correct(genuine, "79011", "Use the registered one instead");
+  assert.equal(refused.status, 409);
+  assert.equal(refused.body.code, "ineligible");
+  assert.equal((await rows(`select registration_number from pest_chemicals where id = $1`, [genuine]))[0].registration_number, "79010");
+
+  // Correcting to the suspended registration keeps it blocked: no override.
+  const toSuspended = await correct(blank, "79010", "The jug says PCP 79010, it was left blank");
+  assert.equal(toSuspended.status, 200, JSON.stringify(toSuspended.body));
+  assert.deepEqual([toSuspended.body.eligibility.status, toSuspended.body.eligibility.allowed], ["ineligible", false]);
+  assert.equal((await newJob(blank)).status, 400);
+  // Correcting to the registered one allows it, and the history keeps what changed and why.
+  const before = await links("GET", `/${typo}`, vOwner());
+  const fixed = await correct(typo, "79011", "Digits swapped when the chemical was added");
+  assert.equal(fixed.status, 200, JSON.stringify(fixed.body));
+  assert.equal(fixed.body.linkVersion, before.body.linkVersion + 1);
+  assert.equal((await newJob(typo)).status, 201);
+  const [event] = await rows(`select action, reason, actor_user_id, details from pest_chemical_catalog_link_events where chemical_id = $1 order by seq desc limit 1`, [typo]);
+  assert.deepEqual([event.action, event.reason, event.actor_user_id], ["registration_corrected", "Digits swapped when the chemical was added", V_OWNER]);
+  assert.deepEqual([event.details.previousNumber, event.details.number, event.details.eligibilityBefore.status, event.details.eligibilityAfter.status],
+    ["79101", "79011", "unknown", "eligible"]);
+  // A stale page can't save over it, and an allowed chemical is edited the usual way.
+  assert.equal((await links("POST", `/${typo}/registration-correction`, vOwner(), { expectedVersion: before.body.linkVersion, registrationNumber: "79011", reason: "Digits swapped again" })).status, 409);
+  assert.equal((await correct(typo, "79011", "Nothing to correct here")).status, 400);
+  // The usual edit is still refused for a blocked chemical.
+  const edit = await pest("PUT", `/chemicals/${blank}`, vOwner(), { name: "Two Regs blank", registration_number: "79011", inventory_qty: 12.5, inventory_unit: "L" });
+  assert.equal(edit.status, 409);
+  // Unlinking stays refused.
+  assert.equal((await links("POST", `/${blank}/unlink`, vOwner(), { expectedVersion: (await links("GET", `/${blank}`, vOwner())).body.linkVersion, reason: "Remove it" })).status, 409);
+});
+
+test("on hold, no tank can be added in any form; an owner or admin records a tank applied before the hold, with when and why", async () => {
+  await setCountry(VALLEY, "CA");
+  const product = await publishedProduct({ name: "Held Tanks", number: "79501" });
+  const c = await chemical(VALLEY, "Held Tanks", { registration_number: "79501" });
+  assert.equal((await link(c, product)).status, 200);
+  const job = await newJob(c);
+  const started = await mix(job.body.id, c, 1, "active", 100);
+  assert.equal(started.status, 201);
+  // While allowed, the after-the-fact route isn't used.
+  const early = await pest("POST", `/todos/${job.body.id}/mixes/applied`, vOwner(), {
+    client_key: crypto.randomUUID(), mix_number: 2, water_l: 100, chemicals: [], applied_at: new Date().toISOString(), reason: "Not on hold yet, should fail"
+  });
+  assert.equal(early.status, 409);
+  await setStatus(product, "suspended");
+
+  for (const status of ["active", "completed"] as const) {
+    const r = await mix(job.body.id, c, 2, status);
+    assert.equal(r.status, 400, `${status}: ${JSON.stringify(r.body)}`);
+  }
+  const body = (extra: Record<string, unknown> = {}) => ({
+    client_key: crypto.randomUUID(), mix_number: 2, water_l: 100, chemicals: [{ chemical_id: c, amount: 60, unit: "ml" }],
+    leftover_l: 5, applied_at: new Date(Date.now() - 7200_000).toISOString(), reason: "Phone was offline, tank applied at 8:00", ...extra
+  });
+  const applied = (payload: Record<string, unknown>, tok = vOwner()) => pest("POST", `/todos/${job.body.id}/mixes/applied`, tok, payload);
+  assert.equal((await applied(body(), both())).status, 403);
+  assert.equal((await applied(body())).status, 409, "the tank in use is closed first");
+  const close = await pest("POST", `/todos/${job.body.id}/mixes`, vOwner(), {
+    client_key: started.body.mix.client_key, water_l: 100, chemicals: [{ chemical_id: c, amount: 100, unit: "ml" }], leftover_l: 0, status: "completed"
+  });
+  assert.equal(close.status, 200, JSON.stringify(close.body));
+  assert.equal((await applied(body({ reason: "short" }))).status, 400);
+  assert.equal((await applied(body({ applied_at: new Date(Date.now() + 3600_000).toISOString() }))).status, 400);
+  assert.equal((await applied(body({ applied_at: "2020-01-01T00:00:00Z" }))).status, 400);
+  assert.equal((await applied(body({ applied_at: undefined }))).status, 400);
+  const payload = body();
+  const recorded = await applied(payload);
+  assert.equal(recorded.status, 201, JSON.stringify(recorded.body));
+  const m = recorded.body.mix;
+  assert.deepEqual([m.status, m.entry_kind, m.mix_number, m.eligibility_snapshot.status], ["completed", "applied_record", 2, "ineligible"]);
+  assert.equal(new Date(m.device_started_at).toISOString(), payload.applied_at);
+  assert.ok(new Date(m.started_at).getTime() > new Date(payload.applied_at as string).getTime(), "GrowLink's own time is when it was recorded");
+  // A retry returns the same entry; nothing doubles.
+  const retry = await applied(payload);
+  assert.deepEqual([retry.status, retry.body.mix.id], [200, m.id]);
+  const [rev] = await rows(`select action, reason, changed_by from pest_job_mix_revisions where mix_id = $1`, [m.id]);
+  assert.deepEqual(rev, { action: "created", reason: "Phone was offline, tank applied at 8:00", changed_by: V_OWNER });
+  // Its key can't be reused as a crew tank, and nothing else was added.
+  assert.equal((await rows(`select count(*)::int n from pest_job_mixes where todo_id = $1`, [job.body.id]))[0].n, 2);
+});
+
+test("an offline tank keeps when it was done on the device, when GrowLink received it, and that it was queued offline", async () => {
+  await setCountry(VALLEY, "CA");
+  const c = await chemical(VALLEY, "Unlinked Offline");
+  const job = await newJob(c);
+  const startedOnPhone = new Date(Date.now() - 5400_000).toISOString();
+  const key = crypto.randomUUID();
+  const start = await pest("POST", `/todos/${job.body.id}/mixes`, vOwner(), {
+    client_key: key, mix_number: 1, water_l: 100, chemicals: [{ chemical_id: c, amount: 50, unit: "ml" }],
+    device_recorded_at: startedOnPhone, recorded_offline: true
+  });
+  assert.equal(start.status, 201, JSON.stringify(start.body));
+  const closedOnPhone = new Date(Date.now() - 1800_000).toISOString();
+  const close = await pest("POST", `/todos/${job.body.id}/mixes`, vOwner(), {
+    client_key: key, water_l: 100, chemicals: [{ chemical_id: c, amount: 50, unit: "ml" }], leftover_l: 2, status: "completed",
+    device_recorded_at: closedOnPhone, recorded_offline: true
+  });
+  assert.equal(close.status, 200, JSON.stringify(close.body));
+  const [m] = await rows(`select * from pest_job_mixes where client_key = $1`, [key]);
+  assert.equal(new Date(m.device_started_at).toISOString(), startedOnPhone);
+  assert.equal(new Date(m.device_ended_at).toISOString(), closedOnPhone);
+  assert.ok(new Date(m.started_at).getTime() > new Date(startedOnPhone).getTime());
+  const revs = await rows(`select action, device_recorded_at, recorded_offline, changed_at, changed_by from pest_job_mix_revisions where mix_id = $1 order by revision`, [m.id]);
+  assert.deepEqual(revs.map((r) => [r.action, new Date(r.device_recorded_at).toISOString(), r.recorded_offline, r.changed_by]),
+    [["created", startedOnPhone, true, V_OWNER], ["leftover", closedOnPhone, true, V_OWNER]]);
+  for (const r of revs) assert.ok(new Date(r.changed_at).getTime() > new Date(r.device_recorded_at).getTime(), "changed_at is when it synced");
+
+  // An online change without device times still works and keeps them empty; a clock far ahead is refused.
+  const plain = await mix(job.body.id, c, 2, "active");
+  assert.equal(plain.status, 201);
+  assert.equal(plain.body.mix.device_started_at, null);
+  const ahead = await pest("POST", `/todos/${job.body.id}/mixes`, vOwner(), {
+    client_key: crypto.randomUUID(), mix_number: 3, water_l: 100, chemicals: [], device_recorded_at: new Date(Date.now() + 3 * 86400_000).toISOString()
+  });
+  assert.equal(ahead.status, 400);
+  assert.match(ahead.body.message, /clock is ahead/);
+  assert.equal((await pest("POST", `/todos/${job.body.id}/mixes`, vOwner(), {
+    client_key: crypto.randomUUID(), mix_number: 3, water_l: 100, chemicals: [], device_recorded_at: "yesterday"
+  })).status, 400);
+});
+
+test("linked to the wrong product and carrying a wrong number: correct the number, then relink; each step is recorded and nothing unblocks early", async () => {
+  await setCountry(VALLEY, "CA");
+  const wrong = await publishedProduct({ name: "Wrong Pick", number: "79601" });
+  const right = await publishedProduct({ name: "Right Pick", number: "79602" });
+  const c = await chemical(VALLEY, "Right Pick (typo)", { registration_number: "79620" });
+  assert.equal((await link(c, wrong, { reason: "Picked from a similar name" })).status, 200);
+  assert.equal((await eligibility(c)).status, "unknown");
+  // Relinking straight away is refused: the chemical's number matches neither.
+  assert.equal((await link(c, right, { reason: "It is Right Pick" })).status, 409);
+  // The number is corrected to Right Pick's registration: still blocked on Wrong Pick.
+  const corrected = await correct(c, "79602", "Typo: the label says 79602");
+  assert.equal(corrected.status, 200, JSON.stringify(corrected.body));
+  assert.deepEqual([corrected.body.onLinkedProduct, corrected.body.eligibility.allowed], [false, false]);
+  assert.equal((await newJob(c)).status, 400);
+  // Then relinked through the usual link: allowed now that the numbers match.
+  const relinked = await link(c, right, { reason: "Label says Right Pick 79602" });
+  assert.equal(relinked.status, 200, JSON.stringify(relinked.body));
+  assert.equal((await eligibility(c)).status, "eligible");
+  assert.equal((await newJob(c)).status, 201);
+  const history = await rows(`select action, registration_match from pest_chemical_catalog_link_events where chemical_id = $1 order by seq`, [c]);
+  assert.deepEqual(history.map((h) => [h.action, h.registration_match]), [["linked", "conflict"], ["registration_corrected", "conflict"], ["relinked", "match"]]);
 });

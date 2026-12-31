@@ -303,6 +303,90 @@ export function MixForm({
   );
 }
 
+// ── A tank applied before a hold (owners and admins, 0185) ───────────────────
+
+export type AppliedTankValues = { water_l: number; chemical_amount: number; leftover_l: number | null; applied_at: string; reason: string };
+
+/** "2026-12-31T08:05" for a datetime-local input, in the device's time zone. */
+function localInputValue(d: Date): string {
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+export function AppliedTankForm({
+  mixNumber,
+  chemicalName,
+  chemicalUnit,
+  initial,
+  busy,
+  onSubmit,
+  onCancel
+}: {
+  mixNumber: number;
+  chemicalName: string;
+  chemicalUnit: string;
+  initial: { water_l: number; chemical_amount: number };
+  busy?: boolean;
+  onSubmit: (v: AppliedTankValues) => void;
+  onCancel: () => void;
+}) {
+  const [water, setWater] = useState(String(initial.water_l));
+  const [amount, setAmount] = useState(String(initial.chemical_amount));
+  const [leftover, setLeftover] = useState("");
+  const [leftoverUnknown, setLeftoverUnknown] = useState(false);
+  const [appliedAt, setAppliedAt] = useState(() => localInputValue(new Date()));
+  const [reason, setReason] = useState("");
+  const [err, setErr] = useState<string | null>(null);
+
+  function submit() {
+    const w = Number(water);
+    const a = Number(amount);
+    if (!water.trim() || !Number.isFinite(w) || w < 0) return setErr("Enter the water put in the tank (0 L or more).");
+    if (!amount.trim() || !Number.isFinite(a) || a < 0) return setErr(`Enter the ${chemicalName || "chemical"} added (0 ${chemicalUnit} or more).`);
+    const parsed = parseLeftover(leftover, leftoverUnknown, w);
+    if (!parsed.ok) return setErr(parsed.error);
+    const when = new Date(appliedAt);
+    if (!appliedAt || Number.isNaN(when.getTime())) return setErr("Enter when the tank was applied.");
+    if (when.getTime() > Date.now()) return setErr("The time the tank was applied can't be in the future.");
+    if (reason.trim().length < 10) return setErr("Say why this tank is being recorded now (at least 10 characters).");
+    setErr(null);
+    onSubmit({ water_l: w, chemical_amount: a, leftover_l: parsed.value, applied_at: when.toISOString(), reason: reason.trim() });
+  }
+
+  return (
+    <div className="pest-section-form pest-mix-form" data-testid="applied-tank-form">
+      <p style={{ margin: "0 0 0.3rem", fontWeight: 600 }}>Record Mix #{mixNumber}, applied before the hold</p>
+      <p className="pest-mix-progress-note" style={{ margin: "0 0 0.55rem" }}>
+        Only for a tank that was already applied but isn&apos;t in GrowLink, for example one started on a phone that was offline. It is saved as finished, with your name, the time and your reason.
+      </p>
+      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0.5rem" }}>
+        <label>
+          Water (L)
+          <input type="number" inputMode="decimal" min={0} step="any" value={water} onChange={(e) => setWater(e.target.value)} />
+        </label>
+        <label>
+          {chemicalName || "Chemical"} ({chemicalUnit})
+          <input type="number" inputMode="decimal" min={0} step="any" value={amount} onChange={(e) => setAmount(e.target.value)} />
+        </label>
+        <LeftoverInput label="Left over (L): drained or not sprayed" value={leftover} unknown={leftoverUnknown} onValue={setLeftover} onUnknown={setLeftoverUnknown} />
+        <label style={{ gridColumn: "1 / -1" }}>
+          Applied at
+          <input type="datetime-local" value={appliedAt} onChange={(e) => setAppliedAt(e.target.value)} />
+        </label>
+        <label style={{ gridColumn: "1 / -1" }}>
+          Why it&apos;s recorded now
+          <textarea rows={2} value={reason} onChange={(e) => setReason(e.target.value)} placeholder="e.g. phone was offline; tank applied at 8:00 before the hold" />
+        </label>
+      </div>
+      {err ? <p className="form-error" style={{ margin: "0.5rem 0 0" }}>{err}</p> : null}
+      <div style={{ display: "flex", gap: "0.5rem", marginTop: "0.65rem" }}>
+        <button type="button" disabled={busy} style={{ flex: 1 }} onClick={submit}>Save Mix #{mixNumber}</button>
+        <button type="button" className="secondary" onClick={onCancel}>Cancel</button>
+      </div>
+    </div>
+  );
+}
+
 // ── Leftover (closing a tank, or recording one that was missed) ──────────────
 
 export function LeftoverForm({

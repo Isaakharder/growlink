@@ -9,9 +9,12 @@ import { summarizeMixes, planFromTodo } from "../../lib/pestMixSummary";
 
 const apiFetch = vi.fn();
 vi.mock("../../lib/api", () => ({ apiFetch: (...a: unknown[]) => apiFetch(...a) }));
-vi.mock("../../hooks/useOnlineStatus", () => ({ useOnlineStatus: () => ({ isOnline: true }) }));
-vi.mock("../../services/offlineQueue", () => ({ enqueue: vi.fn() }));
-vi.mock("../../contexts/MembershipContext", () => ({ useMembership: () => ({ role: "owner", permissions: {} }) }));
+let mockOnline = true;
+const enqueue = vi.fn();
+vi.mock("../../hooks/useOnlineStatus", () => ({ useOnlineStatus: () => ({ isOnline: mockOnline }) }));
+vi.mock("../../services/offlineQueue", () => ({ enqueue: (...a: unknown[]) => enqueue(...a) }));
+let mockRole = "owner";
+vi.mock("../../contexts/MembershipContext", () => ({ useMembership: () => ({ role: mockRole, permissions: {} }) }));
 
 import { MobilePestLogPage } from "../MobilePestLogPage";
 
@@ -32,6 +35,7 @@ let patches: Array<Record<string, any>>;
 let failNextPost: boolean;
 let rejectNextPost: boolean;
 let failNextComplete: "error" | "lost" | null;
+let appliedPosts: Array<Record<string, any>>;
 let completeCalls: number;
 let records: number;
 let deductions: number;
@@ -58,6 +62,10 @@ function setup(opts: { rows: number; doneRows?: number; mixesMade?: number; phas
   }));
   revisions = mixes.map((m) => ({ mix_id: m.id, revision: 1, action: "created", before: null, after: { ...m }, reason: null, changed_at: m.started_at }));
   posts = [];
+  appliedPosts = [];
+  mockRole = "owner";
+  mockOnline = true;
+  enqueue.mockReset();
   patches = [];
   failNextPost = false;
   rejectNextPost = false;
@@ -77,6 +85,15 @@ function fakeServer(path: string, init?: { method?: string; body?: string }) {
   if (path === "/api/pest/todos?status=completed" && todo.status === "completed") return json([structuredClone(todo)]);
   if (path === "/api/pest/todos?status=completed") return json([]);
   if (path.endsWith("/mixes") && method === "GET") return json({ available: true, mixes, revisions });
+  if (path.endsWith("/mixes/applied") && method === "POST") {
+    appliedPosts.push(body);
+    const m = { id: `m${body.mix_number}`, client_key: body.client_key, mix_number: body.mix_number, status: "completed", is_extra: false,
+      planned_water_l: null, planned_chemicals: [], water_l: body.water_l, chemicals: body.chemicals, leftover_l: body.leftover_l,
+      amount_source: "recorded", started_at: "2026-11-27T10:00:00Z", ended_at: "2026-11-27T10:00:00Z", revision: 1,
+      entry_kind: "applied_record", device_started_at: body.applied_at };
+    mixes.push(m);
+    return json({ mix: m, created: true, changed: true }, 201);
+  }
   if (path.endsWith("/mixes") && method === "POST") {
     posts.push(body);
     if (rejectNextPost) {
@@ -182,6 +199,9 @@ describe("Mobile Pest Log mixes", () => {
 
     await waitFor(() => expect(posts).toHaveLength(1));
     expect(posts[0]).toMatchObject({ mix_number: 17, water_l: 450, previous_leftover_l: 20, chemicals: [{ chemical_id: CHEM, amount: 264, unit: "ml" }] });
+    // When it was done on the phone, and that it wasn't queued offline (0185).
+    expect(posts[0].device_recorded_at).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
+    expect(posts[0].recorded_offline).toBe(false);
     expect(await screen.findByText("+1 extra")).toBeInTheDocument();
     expect(screen.getByText("Mix #17")).toBeInTheDocument();
     // The plan baseline was never edited.
@@ -418,6 +438,27 @@ describe("Finish job / Save record", () => {
   });
 });
 
+describe("Mobile Pest Log offline tanks (0185)", () => {
+  it("a tank started offline is queued with when it was started on the phone and that it was offline", async () => {
+    setup({ rows: 4, mixesMade: 1 });
+    const user = userEvent.setup();
+    await openJob(user);
+    // The phone loses its connection; the next render sees it.
+    mockOnline = false;
+    await user.click(screen.getByRole("button", { name: "Start Mix #2" }));
+    await user.type(screen.getByLabelText(/Left over in Mix #1/), "0");
+    const before = Date.now();
+    await user.click(screen.getByRole("button", { name: "Save Mix #2" }));
+    await waitFor(() => expect(enqueue).toHaveBeenCalledTimes(1));
+    const queued = enqueue.mock.calls[0][0] as { url: string; body: string };
+    expect(queued.url).toBe("/api/pest/todos/todo-1/mixes");
+    const body = JSON.parse(queued.body);
+    expect(body).toMatchObject({ mix_number: 2, recorded_offline: true });
+    expect(new Date(body.device_recorded_at).getTime()).toBeGreaterThanOrEqual(before - 1000);
+    expect(posts).toHaveLength(0);
+  });
+});
+
 describe("Mobile Pest Log regulatory hold (0185)", () => {
   it("tells the crew an open job's product can't start new tanks, while work already done can be finished", async () => {
     setup({ rows: 4, mixesMade: 1 });
@@ -427,7 +468,45 @@ describe("Mobile Pest Log regulatory hold (0185)", () => {
     const hold = screen.getByRole("alert");
     expect(hold).toHaveTextContent("On hold: no new tanks");
     expect(hold).toHaveTextContent("Its registration in CA is suspended.");
-    expect(hold).toHaveTextContent(/Record tanks already applied and finish them, then complete or cancel the job/);
+    expect(hold).toHaveTextContent(/Close the tank in use and record its leftover, then complete or cancel the job/);
+    // No new tank is offered; the tank in use can still be corrected.
+    expect(screen.queryByRole("button", { name: /Start Mix/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Tank ran out mid-row" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Correct Mix #1" })).toBeInTheDocument();
+  });
+
+  it("an owner records a tank applied before the hold, with when it was applied and why; it is saved finished", async () => {
+    setup({ rows: 4, mixesMade: 1 });
+    mixes[0].status = "completed";
+    todo.chemical_eligibility = { status: "ineligible", allowed: false, reason: "Its registration in CA is suspended.", country: "CA" };
+    const user = userEvent.setup();
+    await openJob(user);
+    expect(screen.getByRole("alert")).toHaveTextContent(/can be recorded below/);
+    await user.click(screen.getByRole("button", { name: "Record a tank applied before the hold" }));
+    const form = screen.getByTestId("applied-tank-form");
+    await user.type(within(form).getByLabelText(/Left over/), "0");
+    await user.click(within(form).getByRole("button", { name: "Save Mix #2" }));
+    expect(within(form).getByText(/Say why this tank is being recorded now/)).toBeInTheDocument();
+    expect(appliedPosts).toHaveLength(0);
+    await user.type(within(form).getByLabelText(/Why it's recorded now/), "Phone was offline, applied at 8:00");
+    await user.click(within(form).getByRole("button", { name: "Save Mix #2" }));
+    await waitFor(() => expect(appliedPosts).toHaveLength(1));
+    expect(appliedPosts[0]).toMatchObject({ mix_number: 2, leftover_l: 0, reason: "Phone was offline, applied at 8:00", chemicals: [{ chemical_id: CHEM, unit: "ml" }] });
+    expect(appliedPosts[0].applied_at).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
+    expect(posts).toHaveLength(0);
+    await waitFor(() => expect(screen.queryByTestId("applied-tank-form")).not.toBeInTheDocument());
+  });
+
+  it("a crew member on a held job is told to ask an owner or admin, and isn't offered the form", async () => {
+    setup({ rows: 4, mixesMade: 1 });
+    mixes[0].status = "completed";
+    mockRole = "member";
+    todo.chemical_eligibility = { status: "ineligible", allowed: false, reason: "Its registration in CA is suspended.", country: "CA" };
+    const user = userEvent.setup();
+    await openJob(user);
+    expect(screen.getByRole("alert")).toHaveTextContent(/ask an owner or admin to record it/);
+    expect(screen.queryByRole("button", { name: "Record a tank applied before the hold" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Start Mix/ })).not.toBeInTheDocument();
   });
 
   it("shows no hold for an allowed product", async () => {

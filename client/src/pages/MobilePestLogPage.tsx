@@ -7,12 +7,14 @@ import { useMembership } from "../contexts/MembershipContext";
 import { getDefaultRoute } from "../utils/getDefaultRoute";
 import { planFromTodo, summarizeMixes, type MixChemicalLine } from "../lib/pestMixSummary";
 import {
+  AppliedTankForm,
   LeftoverForm,
   MixForm,
   MixHistory,
   MixProgressCard,
   PlannedVsActual,
   type JobMix,
+  type AppliedTankValues,
   type MixFormValues,
   type MixRevision
 } from "../components/pest/PestMixPanel";
@@ -209,7 +211,8 @@ type MixFormState =
   | { kind: "start"; clientKey: string }
   | { kind: "confirm"; mix: JobMix }
   | { kind: "leftover"; mix: JobMix }
-  | { kind: "correct"; mix: JobMix };
+  | { kind: "correct"; mix: JobMix }
+  | { kind: "applied"; clientKey: string };
 
 function normalizeMix(m: JobMix): JobMix {
   return {
@@ -707,7 +710,9 @@ export function MobilePestLogPage() {
   ): Promise<boolean> {
     setSavingProgress(true);
     setError(null);
-    const body = JSON.stringify(payload);
+    // When it was done on this device, and whether it waited in the offline
+    // queue: kept next to the time GrowLink receives it (0185).
+    const body = JSON.stringify({ ...payload, device_recorded_at: new Date().toISOString(), recorded_offline: !isOnline });
     try {
       if (!isOnline) {
         await enqueue({ module: "pest", url: `/api/pest/todos/${todo.id}/mixes`, method: "POST", body });
@@ -758,6 +763,37 @@ export function MobilePestLogPage() {
       if (todo.status === "pending") {
         setTodos((prev) => prev.map((t) => (t.id === todo.id ? { ...t, status: "in_progress" as TodoStatus } : t)));
       }
+    }
+  }
+
+  // Owners and admins: a tank applied before the job's chemical was put on
+  // hold that never reached GrowLink. Online only; saved finished.
+  async function submitAppliedTank(todo: PestTodo, values: AppliedTankValues, clientKey: string, mixNumber: number) {
+    if (!isOnline) {
+      setError("Connect to the internet to record a tank applied before the hold.");
+      return;
+    }
+    setSavingProgress(true);
+    setError(null);
+    try {
+      const res = await apiFetch(`/api/pest/todos/${todo.id}/mixes/applied`, {
+        method: "POST",
+        body: JSON.stringify({
+          client_key: clientKey, mix_number: mixNumber, water_l: values.water_l, chemicals: chemicalLines(todo, values.chemical_amount),
+          leftover_l: values.leftover_l, applied_at: values.applied_at, reason: values.reason
+        })
+      });
+      if (!res.ok) {
+        const resBody = (await res.json().catch(() => null)) as { message?: string } | null;
+        setError(resBody?.message ?? "Failed to record the tank. Please try again.");
+        return;
+      }
+      setMixForm(null);
+      await reloadMixes(todo.id);
+    } catch {
+      setError("Failed to record the tank. Check your connection and try again; retrying won't add it twice.");
+    } finally {
+      setSavingProgress(false);
     }
   }
 
@@ -1076,6 +1112,9 @@ export function MobilePestLogPage() {
     const tankPlan = tankPlanFor(selectedTodo);
     const hasTankMix = isSpray && tankPlan.hasPlan && mixData?.available !== false;
     const isOpenJob = selectedTodo.status === "pending" || selectedTodo.status === "in_progress";
+    // On hold (0185): no new tank; the tank in use can still be closed.
+    const onHold = isOpenJob && selectedTodo.chemical_eligibility?.allowed === false;
+    const canRecordApplied = onHold && (role === "owner" || role === "admin");
     const chemUnit = chemicalUnitFor(selectedTodo);
 
     const mixes = mixData?.mixes ?? [];
@@ -1134,11 +1173,16 @@ export function MobilePestLogPage() {
           {savingProgress ? " · Saving…" : ""}
         </p>
 
-        {isOpenJob && selectedTodo.chemical_eligibility?.allowed === false ? (
+        {onHold ? (
           <div className="pest-job-hold" role="alert">
             <strong>On hold: no new tanks</strong>
-            <p>{selectedTodo.chemical_eligibility.reason ?? "This product can't be used here."}</p>
-            <p>Record tanks already applied and finish them, then complete or cancel the job.</p>
+            <p>{selectedTodo.chemical_eligibility?.reason ?? "This product can't be used here."}</p>
+            <p>
+              Close the tank in use and record its leftover, then complete or cancel the job.
+              {canRecordApplied
+                ? " A tank applied before the hold that isn't shown here can be recorded below."
+                : " If a tank applied before the hold isn't shown here, ask an owner or admin to record it."}
+            </p>
           </div>
         ) : null}
 
@@ -1197,18 +1241,22 @@ export function MobilePestLogPage() {
                 </p>
                 {isOpenJob && !mixForm ? (
                   <div className="pest-mix-actions">
-                    <button
-                      type="button"
-                      className="mobile-action-button mobile-action-button--next"
-                      disabled={savingProgress || mixData.loadFailed}
-                      onClick={() => setMixForm({ kind: "start", clientKey: newClientKey() })}
-                    >
-                      Start Mix #{nextMixNumber}
-                    </button>
-                    <div style={{ display: "flex", gap: "0.4rem" }}>
-                      <button type="button" className="secondary" disabled={savingProgress} onClick={() => { setSplitRowOpen((v) => !v); setSplitRowId(""); }}>
-                        Tank ran out mid-row
+                    {onHold ? null : (
+                      <button
+                        type="button"
+                        className="mobile-action-button mobile-action-button--next"
+                        disabled={savingProgress || mixData.loadFailed}
+                        onClick={() => setMixForm({ kind: "start", clientKey: newClientKey() })}
+                      >
+                        Start Mix #{nextMixNumber}
                       </button>
+                    )}
+                    <div style={{ display: "flex", gap: "0.4rem" }}>
+                      {onHold ? null : (
+                        <button type="button" className="secondary" disabled={savingProgress} onClick={() => { setSplitRowOpen((v) => !v); setSplitRowId(""); }}>
+                          Tank ran out mid-row
+                        </button>
+                      )}
                       {activeMix.amount_source === "planned_estimate" ? (
                         <button type="button" className="secondary" aria-label={`Confirm Mix #${activeMix.mix_number}`} disabled={savingProgress} onClick={() => setMixForm({ kind: "confirm", mix: activeMix })}>
                           Confirm amounts
@@ -1241,6 +1289,21 @@ export function MobilePestLogPage() {
                   </div>
                 ) : null}
               </div>
+            ) : isOpenJob && !mixForm && onHold ? (
+              <div className="pest-mix-card" style={{ marginTop: "0.6rem" }}>
+                <p style={{ margin: 0, color: "var(--text-muted)", fontSize: "0.88em" }}>No tank in use. No new tank can be started while the job is on hold.</p>
+                {canRecordApplied ? (
+                  <button
+                    type="button"
+                    className="secondary"
+                    style={{ marginTop: "0.5rem", width: "100%" }}
+                    disabled={savingProgress || mixData.loadFailed}
+                    onClick={() => setMixForm({ kind: "applied", clientKey: newClientKey() })}
+                  >
+                    Record a tank applied before the hold
+                  </button>
+                ) : null}
+              </div>
             ) : isOpenJob && !mixForm ? (
               <div className="pest-mix-card" style={{ marginTop: "0.6rem" }}>
                 <p style={{ margin: 0, color: "var(--text-muted)", fontSize: "0.88em" }}>
@@ -1258,7 +1321,18 @@ export function MobilePestLogPage() {
             ) : null}
 
             {/* Start / correct / finish forms */}
-            {mixForm?.kind === "start" ? (
+            {mixForm?.kind === "applied" ? (
+              <AppliedTankForm
+                key={mixForm.clientKey}
+                mixNumber={nextMixNumber}
+                chemicalName={chem.name ?? "Chemical"}
+                chemicalUnit={chemUnit}
+                initial={{ water_l: roundTo(nextDefaults.water_l, 1), chemical_amount: roundTo(nextDefaults.chemical_amount, 1) }}
+                busy={savingProgress}
+                onSubmit={(v) => void submitAppliedTank(selectedTodo, v, mixForm.clientKey, nextMixNumber)}
+                onCancel={() => setMixForm(null)}
+              />
+            ) : mixForm?.kind === "start" ? (
               <MixForm
                 key={mixForm.clientKey}
                 title={`Mix #${nextMixNumber}${tankPlan.count > 0 && nextMixNumber > tankPlan.count ? " — extra mix" : ""}`}

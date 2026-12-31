@@ -41,6 +41,10 @@ export type Eligibility = {
   country?: string | null;
   registrationNumber?: string | null;
   registrationStatus?: string | null;
+  /** number: the chemical's own number; only_registration: it has none and the product has one registration there. */
+  registrationBasis?: "number" | "only_registration" | null;
+  /** Blocked only because the chemical's own number is wrong or missing: an owner or admin can correct it. */
+  correctable?: boolean;
 };
 
 export const ELIGIBILITY_TEXT: Record<Eligibility["status"], string> = {
@@ -66,10 +70,11 @@ export type Overview = {
 export type LinkSettings = { regulatoryCountry: string | null; countries: { code: string; authority: string; name: string }[] };
 
 export type HistoryEvent = {
-  action: "linked" | "relinked" | "updated" | "unlinked" | "requested"; productId: string | null; tradeName: string | null;
+  action: "linked" | "relinked" | "updated" | "unlinked" | "requested" | "registration_corrected"; productId: string | null; tradeName: string | null;
   versionNumber: number | null; packageKey: string | null; previousTradeName: string | null; previousVersionNumber: number | null;
   previousPackageKey: string | null; registrationMatch: RegistrationMatch | null; reason: string | null;
-  details: { enabled?: "created" | "re_enabled" | "already"; acknowledged?: boolean; requestId?: string }; actorName: string; createdAt: string;
+  details: { enabled?: "created" | "re_enabled" | "already"; acknowledged?: boolean; requestId?: string; previousNumber?: string | null; number?: string };
+  actorName: string; createdAt: string;
 };
 
 export type Detail = {
@@ -112,6 +117,8 @@ export const chemicalLinksApi = {
     request<{ action: string; linkVersion: number; registrationMatch: RegistrationMatch }>(`/${chemicalId}/link`, post(body)),
   unlink: (chemicalId: string, expectedVersion: number, reason: string) =>
     request<{ linkVersion: number }>(`/${chemicalId}/unlink`, post({ expectedVersion, reason })),
+  correctRegistration: (chemicalId: string, expectedVersion: number, registrationNumber: string, reason: string) =>
+    request<{ linkVersion: number; onLinkedProduct: boolean; eligibility: Eligibility }>(`/${chemicalId}/registration-correction`, post({ expectedVersion, registrationNumber, reason })),
   requestProduct: (chemicalId: string, body: { subject: string; registrationNumber: string; manufacturerName: string; details: string }) =>
     request<{ requestId: string }>(`/${chemicalId}/request`, post(body))
 };
