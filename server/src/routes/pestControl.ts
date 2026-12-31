@@ -581,7 +581,11 @@ pestControlRouter.get("/pest/chemicals", canMobileView, async (req, res) => {
     );
   }
 
-  return res.json(data ?? []);
+  // Linked chemicals carry their regulatory eligibility (0185); the planners
+  // offer only allowed ones.
+  const eligibility = await loadChemicalEligibility(organizationId as string);
+  return res.json(((data ?? []) as Array<Record<string, unknown>>).map((c) =>
+    eligibility[c.id as string] ? { ...c, eligibility: eligibility[c.id as string] } : c));
 });
 
 pestControlRouter.post("/pest/chemicals", canEdit, async (req, res) => {
@@ -1307,8 +1311,35 @@ pestControlRouter.get("/pest/todos", canMobileView, async (req, res) => {
   if (error) {
     return sendSafeError(res, 500, "Failed to load todos.", "Todos fetch error:", error);
   }
-  return res.json(data ?? []);
+  // Open jobs carry their chemical's eligibility (0185): a job whose linked
+  // product isn't allowed is on hold (no new tank), shown in the planners and
+  // on mobile. The database enforces it either way.
+  const rows = (data ?? []) as Array<Record<string, unknown>>;
+  const open = rows.filter((t) => (t.status === "pending" || t.status === "in_progress") && typeof t.chemical_id === "string");
+  if (open.length === 0) return res.json(rows);
+  const eligibility = await loadChemicalEligibility(organizationId as string);
+  return res.json(rows.map((t) => {
+    const e = typeof t.chemical_id === "string" ? eligibility[t.chemical_id] : undefined;
+    return (t.status === "pending" || t.status === "in_progress") && e ? { ...t, chemical_eligibility: e } : t;
+  }));
 });
+
+type ChemicalEligibility = { status: string; allowed: boolean; reason: string | null; country: string | null } & Record<string, unknown>;
+
+/**
+ * Eligibility of the organization's linked chemicals, by chemical id (0185).
+ * Unlinked chemicals aren't listed (they are allowed). If it can't be read
+ * (for example before 0185 is applied) nothing is added: the database still
+ * refuses jobs and tanks for chemicals that aren't allowed.
+ */
+async function loadChemicalEligibility(organizationId: string): Promise<Record<string, ChemicalEligibility>> {
+  const { data, error } = await supabase.rpc("pest_chemicals_eligibility", { p_org: organizationId });
+  if (error) {
+    console.warn("[pest] chemical eligibility unavailable:", error.message);
+    return {};
+  }
+  return (data ?? {}) as Record<string, ChemicalEligibility>;
+}
 
 type TodoPlanFields = {
   type: "spray" | "drench";

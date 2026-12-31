@@ -32,6 +32,7 @@ import {
   type SprayMethod,
   type Tank
 } from "../lib/pestPlanner/plan";
+import { HeldChemicalsNote } from "../components/pest/HeldChemicalsNote";
 import {
   formatJobDate as formatTodoDate,
   jobProductQuantity as todoChemQuantity,
@@ -634,6 +635,7 @@ export function PestPlannerPage() {
                 ))}
               </select>
             </label>
+            <HeldChemicalsNote chemicals={chemicals} />
 
             <label style={{ marginTop: "0.75rem" }}>
               Application rate

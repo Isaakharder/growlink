@@ -86,6 +86,7 @@ function StatusLine({ product }: { product: ProductDetail }) {
 function ProductActions({ product, onChanged }: { product: ProductDetail; onChanged: (message: string) => void }) {
   const { can } = useLibrary();
   const [dialog, setDialog] = useState<null | "publish" | "archive" | "restore" | "discard">(null);
+  const [archiveKind, setArchiveKind] = useState<"commercial" | "regulatory" | null>(null);
   const [blocked, setBlocked] = useState<LibraryError | null>(null);
   const hasDraft = Boolean(product.draft);
   const run = async (fn: () => Promise<unknown>, message: string) => {
@@ -126,9 +127,29 @@ function ProductActions({ product, onChanged }: { product: ProductDetail; onChan
           onConfirm={(reason) => run(() => libraryApi.discard(product.id, reason, product.version), "Draft discarded.")} />
       ) : null}
       {dialog === "archive" ? (
-        <ReasonDialog title="Archive product" confirmLabel="Archive" danger mfa="Archiving a product" onClose={() => setDialog(null)}
-          description="Archived products stay in the library with every version, so records that refer to them keep working. They can be restored."
-          onConfirm={(reason) => run(() => libraryApi.archive(product.id, reason, product.version), "Archived.")} />
+        <ReasonDialog title="Archive product" confirmLabel="Archive" danger mfa="Archiving a product" onClose={() => { setDialog(null); setArchiveKind(null); }}
+          description={
+            <>
+              <p style={{ margin: "0 0 0.5rem" }}>
+                Archived products stay in the library with every version, so records that refer to them keep working. They can be restored.
+              </p>
+              <fieldset style={{ border: 0, padding: 0, margin: 0 }}>
+                <legend style={{ fontWeight: 600, fontSize: "0.85rem" }}>Why is it archived?</legend>
+                <label style={{ display: "block" }}>
+                  <input type="radio" name="archive-kind" checked={archiveKind === "commercial"} onChange={() => setArchiveKind("commercial")} />{" "}
+                  No longer sold. Growers&apos; linked chemicals stay usable while the product is still registered in their country.
+                </label>
+                <label style={{ display: "block" }}>
+                  <input type="radio" name="archive-kind" checked={archiveKind === "regulatory"} onChange={() => setArchiveKind("regulatory")} />{" "}
+                  A regulatory reason. Linked chemicals can&apos;t be used on new jobs.
+                </label>
+              </fieldset>
+            </>
+          }
+          onConfirm={async (reason) => {
+            if (!archiveKind) throw new Error("Say whether the product is archived for commercial or regulatory reasons.");
+            await run(() => libraryApi.archive(product.id, reason, product.version, archiveKind), "Archived.");
+          }} />
       ) : null}
       {dialog === "restore" ? (
         <ReasonDialog title="Restore product" confirmLabel="Restore" mfa="Restoring a product" onClose={() => setDialog(null)}

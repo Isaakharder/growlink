@@ -12,12 +12,14 @@ const PKG = "dddddddd-0000-4000-8000-000000000001";
 const REQ = "aaaaaaaa-0000-4000-8000-000000000001";
 
 let perms = new Set<string>();
+let ownerOrAdmin = false;
+let settings: { regulatoryCountry: string | null; countries: { code: string; authority: string; name: string }[] };
 let overview: Record<string, any>;
 let detail: Record<string, any>;
 let linkResponse: { status: number; body: unknown } = { status: 200, body: { action: "linked", linkVersion: 1, registrationMatch: "match" } };
 const requested: { method: string; path: string; body?: any }[] = [];
 
-vi.mock("../../../hooks/usePermissions", () => ({ usePermissions: () => ({ can: (k: string) => perms.has(k), loading: false }) }));
+vi.mock("../../../hooks/usePermissions", () => ({ usePermissions: () => ({ can: (k: string) => perms.has(k), isOwnerOrAdmin: ownerOrAdmin, loading: false }) }));
 vi.mock("../../../lib/supabase", () => ({ supabase: { auth: { getSession: async () => ({ data: { session: null }, error: null }) } } }));
 vi.mock("../../../lib/api", () => ({
   apiFetch: async (path: string, init?: RequestInit) => {
@@ -25,6 +27,10 @@ vi.mock("../../../lib/api", () => ({
     requested.push({ method, path, body: typeof init?.body === "string" ? JSON.parse(init.body) : undefined });
     const json = (code: number, body: unknown) => new Response(JSON.stringify(body), { status: code, headers: { "content-type": "application/json" } });
     if (path === "/api/pest/catalog-links") return json(200, overview);
+    if (path === "/api/pest/catalog-links/settings") {
+      if (method === "PUT") settings = { ...settings, regulatoryCountry: JSON.parse(String(init!.body)).regulatoryCountry };
+      return json(200, settings);
+    }
     if (path.startsWith(`/api/pest/catalog-links/${CHEM}/link`)) return json(linkResponse.status, linkResponse.body);
     if (path.startsWith(`/api/pest/catalog-links/${CHEM}/request`)) return json(201, { requestId: REQ });
     if (path.startsWith(`/api/pest/catalog-links/${CHEM}`)) return json(200, detail);
@@ -77,6 +83,8 @@ function renderAt(path: string) {
 beforeEach(() => {
   perms = new Set(["pest:view", "pest:edit", "ipm:view", "ipm:edit"]);
   requested.length = 0;
+  ownerOrAdmin = false;
+  settings = { regulatoryCountry: "CA", countries: [{ code: "CA", authority: "PMRA", name: "Pest Management Regulatory Agency" }] };
   linkResponse = { status: 200, body: { action: "linked", linkVersion: 1, registrationMatch: "match" } };
   detail = baseDetail();
   overview = { progress: { total: 0, linked: 0, suggested: 0, requested: 0, notInCatalog: 0 }, items: [] };
@@ -197,12 +205,16 @@ describe("Linking one chemical", () => {
     expect(await screen.findByText(/newer version was published/)).toBeInTheDocument();
   });
 
-  it("warns that linking an unregistered product doesn't make it available", async () => {
+  it("warns that linking a product that can't be used keeps the chemical off new jobs", async () => {
     const user = userEvent.setup();
-    detail = baseDetail({ suggestions: [candidate({ registered: false })] });
+    detail = baseDetail({
+      suggestions: [candidate({ registered: false })],
+      productEligibility: { [PRODUCT]: { status: "ineligible", allowed: false, country: "CA", reason: "Its registration in CA is suspended." } }
+    });
     renderAt(`/pest-control/products/links/${CHEM}`);
-    await user.click(await screen.findByRole("button", { name: "Compare Kontra 50 SC" }));
-    expect(screen.getByRole("note")).toHaveTextContent(/doesn't make it available for new applications/);
+    expect(await screen.findByText("Can't be used in CA")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Compare Kontra 50 SC" }));
+    expect(screen.getByRole("note")).toHaveTextContent(/suspended\. Linking records what the chemical is, and then keeps it off new jobs/);
   });
 
   it("with no match, offers a pre-filled request, and shows an open request instead of a second one", async () => {
@@ -256,5 +268,76 @@ describe("Linking one chemical", () => {
     await user.click(screen.getByRole("button", { name: "Remove link" }));
     const form = screen.getByRole("form", { name: "Remove link" });
     expect(within(form).getByRole("textbox")).toBeRequired();
+  });
+});
+
+describe("Regulatory eligibility (0185)", () => {
+  it("shows each linked chemical's eligibility in the overview, and the country being checked", async () => {
+    overview = {
+      progress: { total: 2, linked: 2, suggested: 0, requested: 0, notInCatalog: 0 },
+      regulatoryCountry: "CA",
+      items: [
+        { chemical: chemical({ id: "c1", name: "Alpha" }), status: "linked", linkVersion: 1, suggestionCount: 0, topSuggestion: null, openRequest: null,
+          link: { productId: PRODUCT, productStatus: "published", tradeName: "Alpha SC", linkedVersionNumber: 1, currentVersionNumber: 1, newerVersion: false },
+          eligibility: { status: "eligible", allowed: true, country: "CA", reason: null } },
+        { chemical: chemical({ id: "c2", name: "Beta" }), status: "linked", linkVersion: 1, suggestionCount: 0, topSuggestion: null, openRequest: null,
+          link: { productId: PRODUCT, productStatus: "published", tradeName: "Beta EC", linkedVersionNumber: 1, currentVersionNumber: 1, newerVersion: false },
+          eligibility: { status: "ineligible", allowed: false, country: "CA", reason: "Its registration in CA is cancelled." } }
+      ]
+    };
+    renderAt("/pest-control/products/links");
+    const rows = await screen.findAllByRole("row");
+    expect(within(rows[1]).getByText("Can be used in CA")).toBeInTheDocument();
+    expect(within(rows[2]).getByText("Can't be used in CA")).toBeInTheDocument();
+    expect(within(rows[2]).getByTitle("Its registration in CA is cancelled.")).toBeInTheDocument();
+    expect(await screen.findByRole("region", { name: "Registration country" })).toHaveTextContent(/checked for CA \(PMRA\)/);
+    expect(screen.queryByRole("combobox", { name: "Registration country" })).not.toBeInTheDocument();
+  });
+
+  it("lets an owner or admin set the country when it isn't set; others are told to ask", async () => {
+    settings = { ...settings, regulatoryCountry: null };
+    const { unmount } = renderAt("/pest-control/products/links");
+    expect(await screen.findByRole("note")).toHaveTextContent(/isn't set, so linked chemicals can't be used on jobs yet\. Ask an owner or admin/);
+    expect(screen.queryByRole("combobox", { name: "Registration country" })).not.toBeInTheDocument();
+    unmount();
+
+    ownerOrAdmin = true;
+    const user = userEvent.setup();
+    renderAt("/pest-control/products/links");
+    const select = await screen.findByRole("combobox", { name: "Registration country" });
+    expect(screen.getByRole("button", { name: "Save country" })).toBeDisabled();
+    await user.selectOptions(select, "CA");
+    await user.click(screen.getByRole("button", { name: "Save country" }));
+    await waitFor(() => expect(screen.getByRole("region", { name: "Registration country" })).toHaveTextContent(/checked for CA/));
+    expect(requested.find((r) => r.method === "PUT")).toMatchObject({ path: "/api/pest/catalog-links/settings", body: { regulatoryCountry: "CA" } });
+  });
+
+  it("explains a held link, and offers relinking but not removal", async () => {
+    detail = baseDetail({
+      linkVersion: 1,
+      link: { productId: PRODUCT, productStatus: "published", tradeName: "Kontra 50 SC", linkedVersionNumber: 2, currentVersionNumber: 2,
+              newerVersion: false, packageInCurrentVersion: true, registered: false, package: null },
+      linked: candidate(),
+      eligibility: { status: "ineligible", allowed: false, country: "CA", reason: "Its registration in CA is suspended." }
+    });
+    renderAt(`/pest-control/products/links/${CHEM}`);
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(/Can't be used in CA\. Its registration in CA is suspended\. It can't be put on new jobs/);
+    expect(alert).toHaveTextContent(/link it to the product its registration number belongs to/);
+    expect(screen.queryByRole("button", { name: "Remove link" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Review current version" })).toBeInTheDocument();
+  });
+
+  it("says a commercially discontinued product's stock can still be used", async () => {
+    detail = baseDetail({
+      linkVersion: 1,
+      link: { productId: PRODUCT, productStatus: "archived", tradeName: "Kontra 50 SC", linkedVersionNumber: 2, currentVersionNumber: 2,
+              newerVersion: false, packageInCurrentVersion: true, registered: true, package: null },
+      linked: candidate({ status: "archived" }),
+      eligibility: { status: "commercially_discontinued", allowed: true, country: "CA", reason: "It is no longer sold, but it is still registered in CA: stock you have can be used." }
+    });
+    renderAt(`/pest-control/products/links/${CHEM}`);
+    expect(await screen.findByText(/stock you have can be used/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Remove link" })).toBeInTheDocument();
   });
 });

@@ -417,3 +417,24 @@ describe("Finish job / Save record", () => {
     expect(records).toBe(1);
   });
 });
+
+describe("Mobile Pest Log regulatory hold (0185)", () => {
+  it("tells the crew an open job's product can't start new tanks, while work already done can be finished", async () => {
+    setup({ rows: 4, mixesMade: 1 });
+    todo.chemical_eligibility = { status: "ineligible", allowed: false, reason: "Its registration in CA is suspended.", country: "CA" };
+    const user = userEvent.setup();
+    await openJob(user);
+    const hold = screen.getByRole("alert");
+    expect(hold).toHaveTextContent("On hold: no new tanks");
+    expect(hold).toHaveTextContent("Its registration in CA is suspended.");
+    expect(hold).toHaveTextContent(/Record tanks already applied and finish them, then complete or cancel the job/);
+  });
+
+  it("shows no hold for an allowed product", async () => {
+    setup({ rows: 4, mixesMade: 1 });
+    todo.chemical_eligibility = { status: "eligible", allowed: true, reason: null, country: "CA" };
+    const user = userEvent.setup();
+    await openJob(user);
+    expect(screen.queryByText("On hold: no new tanks")).not.toBeInTheDocument();
+  });
+});

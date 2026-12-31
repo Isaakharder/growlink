@@ -89,6 +89,7 @@ vi.mock("../../../lib/api", () => ({
     if (lib === `/products/${P}/publish`) {
       return aal === "aal2" ? json(200, { result: { version: 6 } }) : json(403, { code: "mfa_required", message: "Verify with your authenticator app to continue." });
     }
+    if (lib === `/products/${P}/archive`) return json(200, { result: { version: 6 } });
     if (lib.startsWith("/manufacturers") || lib.startsWith("/suppliers")) return json(200, { items: [] });
     if (lib.startsWith("/history")) return json(200, { total: 0, events: [] });
     return json(404, {});
@@ -200,6 +201,23 @@ describe("Product Libraries", () => {
     await user.type(await screen.findByRole("textbox", { name: /Reason/ }), "Amended label");
     await user.click(screen.getByRole("button", { name: "Publish" }));
     await waitFor(() => expect(libraryRequests().find((r) => r.path.endsWith("/publish"))?.body).toEqual({ reason: "Amended label", expectedVersion: 5 }));
+  });
+
+  it("archiving says whether the reason is commercial or regulatory, which decides whether growers' stock can be used", async () => {
+    me = staff("catalog:archive");
+    aal = "aal2";
+    const user = userEvent.setup();
+    renderAt(`/admin/libraries/products/${P}`);
+    await user.click(await screen.findByRole("button", { name: "Archive" }));
+    const dialog = await screen.findByRole("dialog");
+    await user.type(within(dialog).getByRole("textbox", { name: /Reason/ }), "Withdrawn by the registrant");
+    await user.click(within(dialog).getByRole("button", { name: "Archive" }));
+    expect(await within(dialog).findByText("Say whether the product is archived for commercial or regulatory reasons.")).toBeTruthy();
+    expect(libraryRequests().some((r) => r.path.endsWith("/archive"))).toBe(false);
+    await user.click(within(dialog).getByRole("radio", { name: /A regulatory reason/ }));
+    await user.click(within(dialog).getByRole("button", { name: "Archive" }));
+    await waitFor(() => expect(libraryRequests().find((r) => r.path.endsWith("/archive"))?.body)
+      .toEqual({ reason: "Withdrawn by the registrant", expectedVersion: 5, archiveKind: "regulatory" }));
   });
 
   it("directory changes need Manage directory", async () => {

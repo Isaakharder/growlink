@@ -7304,6 +7304,33 @@ body.keyboard-open .mobile-bottom-nav {
   border-top: 1px solid var(--border);
 }
 
+/* Chemicals linked to a product that can't be used here (0185). */
+.pest-held-chemicals,
+.iosws-pest-held,
+.pest-job-hold {
+  margin-top: 0.5rem;
+  padding: 0.6rem 0.75rem;
+  border: 1px solid #e7c98a;
+  border-radius: 8px;
+  background: #fff8e6;
+  color: #6b4a07;
+  font-size: 0.86rem;
+}
+
+.pest-held-chemicals ul,
+.iosws-pest-held ul {
+  margin: 0.3rem 0 0;
+  padding-left: 1.1rem;
+}
+
+.pest-job-hold {
+  margin-top: 0.75rem;
+}
+
+.pest-job-hold p {
+  margin: 0.3rem 0 0;
+}
+
 @media (max-width: 640px) {
   .pest-inventory-page {
     padding: 0.35rem 0.75rem 1rem;

@@ -148,6 +148,8 @@ type PestTodo = {
   instructions: string | null;
   created_at: string;
   completed_at: string | null;
+  /** Open jobs whose chemical is linked to the catalog (0185). */
+  chemical_eligibility?: { status: string; allowed: boolean; reason: string | null } | null;
 };
 
 type SetupRow = {
@@ -1131,6 +1133,14 @@ export function MobilePestLogPage() {
           Saved {formatDate(selectedTodo.created_at)}
           {savingProgress ? " · Saving…" : ""}
         </p>
+
+        {isOpenJob && selectedTodo.chemical_eligibility?.allowed === false ? (
+          <div className="pest-job-hold" role="alert">
+            <strong>On hold: no new tanks</strong>
+            <p>{selectedTodo.chemical_eligibility.reason ?? "This product can't be used here."}</p>
+            <p>Record tanks already applied and finish them, then complete or cancel the job.</p>
+          </div>
+        ) : null}
 
         {error ? <p className="form-error" style={{ marginTop: "0.75rem" }}>{error}</p> : null}
 

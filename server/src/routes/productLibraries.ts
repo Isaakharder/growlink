@@ -589,9 +589,20 @@ productLibrariesRouter.post("/platform/library/products/:productId/publish", can
 
 async function setProductStatus(req: Request, res: Response, status: "archived" | "published") {
   const raw = body(req);
+  // Why it is archived (0185): 'regulatory' makes linked chemicals unusable;
+  // 'commercial' (no longer sold) leaves existing stock usable while it stays
+  // registered. Not given = not stated, which counts as unknown.
+  let archiveKind: string | null = null;
+  if (status === "archived" && raw.archiveKind !== undefined && raw.archiveKind !== null) {
+    if (raw.archiveKind !== "commercial" && raw.archiveKind !== "regulatory") {
+      throw new BadInput("Say whether the product is archived for commercial or regulatory reasons.");
+    }
+    archiveKind = raw.archiveKind;
+  }
   const { data: result, error } = await rpc("input_product_set_status", {
     ...actor(req), p_product_id: id(req.params.productId, "Product"), p_status: status,
-    p_expected_version: readVersion(raw), p_reason: readReason(raw)
+    p_expected_version: readVersion(raw), p_reason: readReason(raw),
+    ...(archiveKind ? { p_archive_kind: archiveKind } : {})
   });
   if (error) return sendRpcError(res, error, "Library status error:");
   return res.json({ result });
