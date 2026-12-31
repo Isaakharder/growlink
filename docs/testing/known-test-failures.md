@@ -3,14 +3,23 @@
 This is the baseline to compare against when you run the full suites. A
 failure listed here is not caused by your change. Anything else is.
 
-Recorded on 2026-12-28 at `main` = 9e80353 (after #85), on Windows 11 with
-Node 24. The baseline was confirmed by running the same suites on a clean
-`main` worktree.
+Last recorded on 2026-12-31 at `main` = bf6a09c (after #92), on Windows 11
+with Node 24, running the suites one after the other on a clean `main`
+worktree. First recorded on 2026-12-28 at 9e80353 (after #85).
 
-| Suite | Command | Result |
-|---|---|---|
-| Server | `cd server && node --require tsx/cjs --test "src/**/__tests__/**/*.test.ts"` | 958 / 978 pass: 19 known failures + 1 flake |
-| Client | `cd client && npx vitest run` | 1122 / 1145 pass: 15 known failures + up to 8 timing flakes |
+| Suite | Command | 2026-12-31 (bf6a09c) | 2026-12-28 (9e80353) |
+|---|---|---|---|
+| Server | `cd server && node --require tsx/cjs --test "src/**/__tests__/**/*.test.ts"` | 1045 / 1065 pass: 19 known failures + 1 flake | 958 / 978 pass: 19 known + 1 flake |
+| Client | `cd client && npx vitest run` | 1176 / 1184 pass: 8 failures (LF `index.css`, see below) | 1122 / 1145 pass: 15 known + up to 8 timing flakes |
+
+**Why the client count dropped from 15 to 8 or 9.** Nothing was fixed. Six of
+the 15 are the CSS contract tests below, and they depend on how
+`client/src/index.css` is checked out. In the worktree used on 2026-12-31,
+`index.css` had LF line endings (it had been rewritten with LF), so all six
+passed. Converting the same file to CRLF and re-running the four files brought
+all six failures back. With a CRLF checkout, expect 14 or 15. The ninth
+failure seen on a feature branch the same day (`IosWorkspaceShell`) passed on
+`main`, so it is intermittent; see below.
 
 Run the server suite **without** a `server/.env`. Never point it at the
 production project; see "Tests never touch production" in `CLAUDE.md`.
@@ -66,6 +75,8 @@ so diagnose these before relying on the strict limiter for CSV templates.
 
 ## Server: flaky (1)
 
+Seen again on 2026-12-31 at bf6a09c; the file passed 8/8 on its own.
+
 - `src/routes/__tests__/pencilPeppers.http.test.ts`: *Pencil Peppers can be
   turned off once its varieties are inactive…* sometimes fails in the full
   run with `fetch failed` / `ECONNRESET`, a connection reset under load. It
@@ -73,11 +84,13 @@ so diagnose these before relying on the strict limiter for CSV templates.
 
 ## Client: known failures (15)
 
-### CSS contract tests and Windows line endings (6)
+### CSS contract tests and Windows line endings (6, only with CRLF)
 
-These tests read CSS files with regular expressions. On Windows checkouts
-with `core.autocrlf=true`, the CSS has CRLF line endings and the rules aren't
-found (`No rule for …`, or an empty match). They pass with LF checkouts.
+These tests read `client/src/index.css` with regular expressions. On Windows
+checkouts with `core.autocrlf=true`, the CSS has CRLF line endings and the
+rules aren't found (`No rule for …`, or an empty match). They pass when
+`index.css` has LF line endings (confirmed 2026-12-31 by running them against
+both). Check with `git ls-files --eol client/src/index.css`.
 
 - `src/pages/__tests__/yieldAnalyticsPage.styles.test.ts` (2 tests)
 - `src/pages/maintenance/__tests__/tabBarStyles.test.ts` (1)
@@ -95,19 +108,22 @@ and which isn't in the repository: `ENOENT`. These pass after a sync.
 These fail the same way on `main`:
 
 - `PestPlannerPage.test.tsx`, *creating a plan…*: expects the text "planned for
-  November". It depends on the date and fails outside November.
+  November". It depends on the date and fails outside November (still failing
+  in December 2026).
 - `OverviewYieldByColor.test.tsx`: 3 tests (*loading state…*, *keeps the last
   data…*, *shows the last data at once…*). The text content doesn't match.
   Not yet diagnosed.
 - `IosWorkspaceShell.test.tsx`, *navigates and closes itself after each pick…*:
-  the "Yield" heading isn't found. Not yet diagnosed.
+  the "Yield" heading isn't found. Not yet diagnosed. **Intermittent:** it
+  failed in a full run on 2026-12-31 on a feature branch but passed in the
+  full run on `main` (bf6a09c) the same day.
 
 ### `src/lib/__tests__/testNetworkGuard.test.ts` (1)
 
 *the app's Supabase client is built against the local test address* times
 out (5 s) in full runs, on `main` as well.
 
-## Client: timing flakes (up to 8)
+## Client: timing flakes (up to 8; none on 2026-12-31)
 
 These time out at Vitest's 5-second limit when the whole suite runs at once.
 They pass when their files run alone:
