@@ -95,6 +95,15 @@ const RPC_ERRORS: [RegExp, number, string][] = [
   [/^Not a member/, 403, "forbidden"]
 ];
 
+// What reaches the server log about a failed pricing query: its code and
+// message with every number masked. A database error's details can quote the
+// row ("Failing row contains (...)"), which would put a price in the log.
+export function redactedPricingError(error: unknown): { code?: string; message: string } {
+  const e = error as { code?: string; message?: string } | null;
+  const message = typeof e?.message === "string" ? e.message : String(error);
+  return { code: e?.code, message: message.replace(/\d+(?:\.\d+)?/g, "#") };
+}
+
 function sendRpcError(res: Response, error: { message: string; code?: string }, context: string) {
   const message = error.message ?? "";
   for (const [pattern, status, code] of RPC_ERRORS) {
@@ -107,7 +116,7 @@ function sendRpcError(res: Response, error: { message: string; code?: string }, 
   if (error.code && /^(22|23)/.test(error.code)) {
     return res.status(400).json({ code: "invalid_value", message: "Some values aren't valid. Check them and try again." });
   }
-  return sendSafeError(res, 500, "Prices couldn't be saved. Please try again.", context, error);
+  return sendSafeError(res, 500, "Prices couldn't be saved. Please try again.", context, redactedPricingError(error));
 }
 
 async function rpc<T>(fn: string, args: Record<string, unknown>) {
@@ -121,7 +130,7 @@ function handle(context: string, fn: (req: Request, res: Response) => Promise<un
       await fn(req, res);
     } catch (error) {
       if (error instanceof BadInput) return res.status(400).json({ code: error.code, message: error.message });
-      return sendSafeError(res, 500, "Prices couldn't be loaded. Please try again.", context, error);
+      return sendSafeError(res, 500, "Prices couldn't be loaded. Please try again.", context, redactedPricingError(error));
     }
   };
 }

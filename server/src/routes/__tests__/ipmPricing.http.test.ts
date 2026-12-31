@@ -6,7 +6,7 @@
 // product, company, number and price here is fictional and exists only in
 // this test database.
 // Run: node --require tsx/cjs --test src/routes/__tests__/ipmPricing.http.test.ts
-import { test, before, after, beforeEach } from "node:test";
+import { test, before, after, beforeEach, mock } from "node:test";
 import crypto from "crypto";
 import assert from "node:assert/strict";
 import type { AddressInfo } from "net";
@@ -687,4 +687,128 @@ test("each price keeps its package snapshot when the catalog changes; a removed 
   // Still listed in 2027 because it has prices; not in 2028.
   assert.ok((await price("GET", "/?year=2027", vOwner())).body.items.some((i: any) => i.optionId === drum && i.optionStatus === "inactive"));
   assert.ok(!(await price("GET", "/?year=2028", vOwner())).body.items.some((i: any) => i.optionId === drum));
+});
+
+// ── pre-deployment review ────────────────────────────────────────────────────
+
+/** Copy `sourceId` into `date` as an unconfirmed price, as A4b's copy will (directly: the copy tool isn't built yet). */
+async function copyAsUnconfirmed(sourceId: string, date: string): Promise<string> {
+  const [r] = await rows<{ id: string }>(`
+    insert into organization_input_price_entries (organization_id, option_id, organization_product_id, product_id, supplier_id, package_key,
+      effective_from, kind, amount, currency, product_version_id, package_size_value, package_size_unit, package_canonical_quantity,
+      package_canonical_unit, package_container_type, source, copied_from_entry_id, needs_confirmation, created_by, created_by_name)
+    select organization_id, option_id, organization_product_id, product_id, supplier_id, package_key, $2::date, 'price', amount + 1, currency,
+      product_version_id, package_size_value, package_size_unit, package_canonical_quantity, package_canonical_unit, package_container_type,
+      'copied', id, true, created_by, created_by_name
+      from organization_input_price_entries where id = $1 returning id`, [sourceId, date]);
+  await db.query(`insert into organization_input_price_slots (option_id, organization_id, effective_from, entry_id)
+                  select option_id, organization_id, effective_from, id from organization_input_price_entries where id = $1`, [r.id]);
+  return r.id;
+}
+
+test("'today' and the default year are the organization's calendar date, and a future-dated price isn't in force before its date", async () => {
+  await enableIpm(VALLEY);
+  const p = await publishedProduct();
+  const [drum] = await combinations(p, [{ supplierId: await makeSupplier("Northfield Supply"), packageKey: p.packageKeys[1] }]);
+  assert.equal((await setPrice(drum, "2026-06-01", "380")).status, 201);
+  assert.equal((await setPrice(drum, "2027-01-01", "400")).status, 201, "a price can be entered ahead of its date");
+  try {
+    // 03:30 UTC on 1 January 2027 is still 31 December 2026 in Ontario.
+    mock.timers.enable({ apis: ["Date"], now: new Date("2027-01-01T03:30:00Z") });
+    const year = await price("GET", "/", vOwner());
+    assert.deepEqual([year.body.today, year.body.currentYear, year.body.year], ["2026-12-31", 2026, 2026]);
+    const now = await price("GET", `/options/${drum}/at`, vOwner());
+    assert.deepEqual([now.body.status, now.body.date, now.body.entry.amount], ["priced", "2026-12-31", "380"]);
+    mock.timers.setTime(new Date("2027-01-01T05:30:00Z").getTime()); // 00:30 in Ontario
+    const next = await price("GET", `/options/${drum}/at`, vOwner());
+    assert.deepEqual([next.body.status, next.body.date, next.body.entry.amount], ["priced", "2027-01-01", "400"]);
+    assert.equal((await price("GET", "/", vOwner())).body.currentYear, 2027);
+  } finally {
+    mock.timers.reset();
+  }
+  // A later price never applies to an earlier date.
+  await setPrice(drum, "2027-09-01", "430");
+  assert.equal((await at(drum, "2027-08-31")).entry.amount, "400");
+});
+
+test("an unconfirmed copied price is never 'priced', and never falls back to an older confirmed price", async () => {
+  await enableIpm(VALLEY);
+  const p = await publishedProduct();
+  const [drum] = await combinations(p, [{ supplierId: await makeSupplier("Northfield Supply"), packageKey: p.packageKeys[1] }]);
+  const jan = (await setPrice(drum, "2027-01-01", "400")).body.entry;
+  assert.equal((await at(drum, "2027-03-01")).status, "priced");
+  const copy = await copyAsUnconfirmed(jan.id, "2027-06-01");
+  const july = await at(drum, "2027-07-01");
+  assert.deepEqual([july.status, july.entry.id, july.entry.amount, july.entry.confirmed], ["unconfirmed_price", copy, "401", false]);
+  assert.equal((await at(drum, "2027-05-31")).entry.amount, "400", "before the copy's date the confirmed price applies");
+  const year = await price("GET", "/?year=2027", vOwner());
+  assert.equal(year.body.items[0].unconfirmed, 1);
+  // Withdrawing the unconfirmed copy leaves its period without a price; January's doesn't run on.
+  assert.equal((await price("POST", `/entries/${copy}/withdraw`, vOwner(), { reason: "Not this year's price" })).status, 200);
+  assert.equal((await at(drum, "2027-07-01")).status, "missing_price");
+});
+
+test("volume, mass and count stay apart: per litre from mL, L and US gallons; per kg from g, kg and lb; per item from counts", async () => {
+  await enableIpm(VALLEY);
+  const p0 = await publishedProduct();
+  const p = await republish(p0, (d) => ({
+    ...d,
+    packages: [
+      { sizeValue: 250, sizeUnit: "mL", containerType: "Bottle" }, { sizeValue: 2.5, sizeUnit: "US_gal", containerType: "Jug" },
+      { sizeValue: 2, sizeUnit: "kg", containerType: "Bag" }, { sizeValue: 5, sizeUnit: "lb", containerType: "Pail" },
+      { sizeValue: 100, sizeUnit: "count", containerType: "Box" }
+    ]
+  }));
+  const north = await makeSupplier("Northfield Supply");
+  const ids = await combinations(p, p.packageKeys.map((k) => ({ supplierId: north, packageKey: k })));
+  const amounts = ["12.3456", "100", "50", "45", "30"];
+  const per: [string, string][] = [];
+  for (let i = 0; i < ids.length; i++) {
+    const r = await setPrice(ids[i], "2027-01-01", amounts[i]);
+    assert.equal(r.status, 201, JSON.stringify(r.body));
+    per.push([r.body.entry.perUnit.unit, r.body.entry.perUnit.amount]);
+    assert.equal(r.body.entry.amount, amounts[i], "the price itself is exact");
+  }
+  // Exact decimal arithmetic in the database, rounded to 6 places for display only.
+  assert.deepEqual(per, [["L", "49.3824"], ["L", "10.566882"], ["kg", "25"], ["kg", "19.841604"], ["item", "0.3"]]);
+  // A cost per unit only ever comes from the package's own size: none without one.
+  const [noSize] = await combinations(p, [{ supplierId: north, packageKey: null }]);
+  const none = await setPrice(noSize, "2027-01-01", "10");
+  assert.equal(none.status, 400, "a price needs a package");
+});
+
+test("pricing never creates or changes stock, catalog choices or products: only price tables are written", async () => {
+  await enableIpm(VALLEY);
+  const p = await publishedProduct();
+  const [jug, drum] = await combinations(p, [{ supplierId: await makeSupplier("Northfield Supply"), packageKey: p.packageKeys[0] },
+                                             { supplierId: null, packageKey: p.packageKeys[1] }]);
+  const snapshot = async () => ({
+    products: await rows(`select * from input_products order by id`),
+    mine: await rows(`select * from organization_input_products order by id`),
+    options: await rows(`select * from organization_input_product_options order by id`),
+    events: await rows(`select * from organization_input_product_events order by id`)
+  });
+  const before = await snapshot();
+  const a = (await setPrice(jug, "2027-01-01", "20")).body.entry;
+  await setPrice(drum, "2027-01-01", "400");
+  const fixed = (await setPrice(jug, "2027-01-01", "21", "CAD", vOwner(), { replacesEntryId: a.id, reason: "Quote revised" })).body.entry;
+  await price("POST", `/entries/${fixed.id}/withdraw`, vOwner(), { reason: "Quote withdrawn" });
+  await price("POST", "/confirm", vOwner(), { entryIds: [await copyAsUnconfirmed((await at(drum, "2027-01-02")).entry.id, "2027-05-01")] });
+  assert.deepEqual(await snapshot(), before);
+  // The price functions don't mention stock or Pest Control at all.
+  const touching = await rows<{ proname: string }>(`select proname from pg_proc where pronamespace = 'public'::regnamespace
+     and (proname like 'input_price%' or proname like 'organization_input_price%') and prosrc ~* '(inventory|pest_|stock)'`);
+  assert.deepEqual(touching, []);
+});
+
+test("a failed pricing query is logged without amounts: the row a database error quotes is never written to the log", async () => {
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const { redactedPricingError } = require("../ipmPricing") as typeof import("../ipmPricing");
+  const logged = redactedPricingError({
+    code: "23514", message: "new row for relation \"organization_input_price_entries\" violates check constraint \"x\" (amount 12345.6789)",
+    details: "Failing row contains (..., 12345.6789, CAD, ...)", hint: null
+  });
+  assert.deepEqual(Object.keys(logged).sort(), ["code", "message"]);
+  assert.doesNotMatch(JSON.stringify(logged), /12345|6789/);
+  assert.equal(logged.code, "23514");
 });

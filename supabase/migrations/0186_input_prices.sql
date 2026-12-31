@@ -262,9 +262,13 @@ as $$
                                   'organisms', public.input_price_text(e.package_organisms)),
     -- Per litre / kilogram / item from the package snapshot; per organism only
     -- with a verified count. Rounded for display; the amount stays exact.
-    'perUnit', case when e.amount is null or e.package_canonical_quantity is null then null
+    -- Volume, mass and count stay apart: mL packages give a cost per litre,
+    -- g packages per kilogram, counted packages per item. Nothing converts
+    -- between them (no densities), and any other unit gives no unit cost.
+    'perUnit', case when e.amount is null or e.package_canonical_quantity is null
+                         or e.package_canonical_unit is null or e.package_canonical_unit not in ('mL', 'g', 'count') then null
                     else jsonb_build_object(
-                      'unit', case e.package_canonical_unit when 'mL' then 'L' when 'g' then 'kg' else 'item' end,
+                      'unit', case e.package_canonical_unit when 'mL' then 'L' when 'g' then 'kg' when 'count' then 'item' end,
                       'amount', public.input_price_text(round(e.amount * case when e.package_canonical_unit = 'count' then 1 else 1000 end
                                                               / e.package_canonical_quantity, 6))) end,
     'perMillionOrganisms', case when e.amount is null or e.package_organisms is null then null
