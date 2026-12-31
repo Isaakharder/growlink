@@ -14,11 +14,16 @@
 // package that isn't in it, an unexplained registration conflict and a stale
 // edit. Enabling the product and acknowledging its version are separate
 // choices sent explicitly with each link; neither happens otherwise.
+//
+// Regulatory eligibility (0185): every read carries each linked chemical's
+// eligibility in the organization's regulatory country; the database refuses
+// jobs and new tanks for chemicals that aren't allowed, and refuses unlinking
+// or relinking them to get around it. Owners and admins set the country here.
 import { Router, type Request, type Response } from "express";
 import { supabase } from "../config/supabase";
 import { sendSafeError } from "../utils/safeError";
 import { requireAnyPermission, requirePermission } from "../middleware/requirePermission";
-import { requireIpmEnabled } from "./ipm";
+import { requireIpmEnabled, requireOrgAdmin } from "./ipm";
 import { createRequestWriteLimiter } from "./ipmCatalogRequests";
 import { resolveActor } from "./foodSafety/services/actorIdentity";
 
@@ -85,7 +90,8 @@ const RPC_ERRORS: [RegExp, number, string][] = [
   [/already linked|already open/, 409, "conflict"],
   [/^Limit: /, 429, "limit"],
   [/^Not found/, 404, "not_found"],
-  [/^Not a member/, 403, "forbidden"]
+  [/^Not a member/, 403, "forbidden"],
+  [/can't be unlinked|can only be relinked/, 409, "ineligible"]
 ];
 
 function sendRpcError(res: Response, error: { message: string; code?: string }, context: string) {
@@ -129,13 +135,64 @@ async function actor(req: Request) {
   return { p_org: req.organizationId, p_actor: req.userId, p_actor_name: name };
 }
 
+type Eligibility = { status: string; allowed: boolean; reason: string | null; country: string | null } & Record<string, unknown>;
+
+async function regulatoryCountry(organizationId: string): Promise<string | null> {
+  const { data, error } = await supabase
+    .from("organization_settings")
+    .select("regulatory_country")
+    .eq("organization_id", organizationId)
+    .maybeSingle();
+  if (error) throw error;
+  return ((data as { regulatory_country?: string | null } | null)?.regulatory_country) ?? null;
+}
+
+async function countryOptions(): Promise<{ code: string; authority: string; name: string }[]> {
+  const { data, error } = await supabase
+    .from("input_regulatory_authorities")
+    .select("country_code, authority_code, name")
+    .order("country_code");
+  if (error) throw error;
+  return ((data ?? []) as { country_code: string; authority_code: string; name: string }[])
+    .map((a) => ({ code: a.country_code, authority: a.authority_code, name: a.name }));
+}
+
 // ── reads ────────────────────────────────────────────────────────────────────
 
 pestChemicalCatalogRouter.get("/pest/catalog-links", ...canView, handle("Chemical links overview error:", async (req, res) => {
-  const { data, error } = await rpc<Record<string, unknown>>("pest_chemical_links_overview", { p_org: req.organizationId });
+  const [{ data, error }, eligibility, country] = await Promise.all([
+    rpc<{ items?: Record<string, any>[] } & Record<string, unknown>>("pest_chemical_links_overview", { p_org: req.organizationId }),
+    rpc<Record<string, Eligibility>>("pest_chemicals_eligibility", { p_org: req.organizationId }),
+    regulatoryCountry(req.organizationId)
+  ]);
   if (error) throw error;
-  return res.json(data);
+  if (eligibility.error) throw eligibility.error;
+  const byChemical = eligibility.data ?? {};
+  const items = (data?.items ?? []).map((item) => ({ ...item, eligibility: byChemical[item.chemical?.id] ?? null }));
+  return res.json({ ...data, items, regulatoryCountry: country });
 }));
+
+pestChemicalCatalogRouter.get("/pest/catalog-links/settings", ...canView, handle("Chemical link settings error:", async (req, res) => {
+  const [country, countries] = await Promise.all([regulatoryCountry(req.organizationId), countryOptions()]);
+  return res.json({ regulatoryCountry: country, countries });
+}));
+
+// The country whose registrations decide eligibility. Owners and admins only;
+// recorded in organization_settings_events. It can be changed, not cleared.
+pestChemicalCatalogRouter.put("/pest/catalog-links/settings", ...canEdit, requireOrgAdmin,
+  handle("Chemical link settings save error:", async (req, res) => {
+    const code = body(req).regulatoryCountry;
+    const countries = await countryOptions();
+    if (typeof code !== "string" || !countries.some((c) => c.code === code)) {
+      throw new BadInput(`Choose a country GrowLink checks registrations for: ${countries.map((c) => c.code).join(", ")}.`);
+    }
+    const { error } = await supabase.from("organization_settings").upsert(
+      { organization_id: req.organizationId, regulatory_country: code, updated_by: req.userId, updated_at: new Date().toISOString() },
+      { onConflict: "organization_id" }
+    );
+    if (error) throw error;
+    return res.json({ regulatoryCountry: code, countries });
+  }));
 
 pestChemicalCatalogRouter.get("/pest/catalog-links/:chemicalId", ...canView, handle("Chemical link detail error:", async (req, res) => {
   const chemicalId = chemicalParam(req, res);
@@ -146,7 +203,19 @@ pestChemicalCatalogRouter.get("/pest/catalog-links/:chemicalId", ...canView, han
   });
   if (error) throw error;
   if (!data) return res.status(404).json({ code: "not_found", message: "Chemical not found." });
-  return res.json(data);
+  const detail = data as Record<string, any>;
+  const productIds = [
+    ...((detail.suggestions ?? []) as { productId?: string }[]).map((s) => s.productId),
+    detail.candidate?.productId, detail.linked?.productId, detail.link?.productId
+  ].filter((id): id is string => typeof id === "string");
+  const [current, candidates, country] = await Promise.all([
+    rpc<Eligibility>("pest_chemical_eligibility", { p_org: req.organizationId, p_chemical: chemicalId, p_lock: false }),
+    rpc<Record<string, Eligibility>>("pest_products_eligibility", { p_org: req.organizationId, p_chemical: chemicalId, p_products: [...new Set(productIds)] }),
+    regulatoryCountry(req.organizationId)
+  ]);
+  if (current.error) throw current.error;
+  if (candidates.error) throw candidates.error;
+  return res.json({ ...detail, eligibility: current.data, productEligibility: candidates.data ?? {}, regulatoryCountry: country });
 }));
 
 // ── writes ───────────────────────────────────────────────────────────────────

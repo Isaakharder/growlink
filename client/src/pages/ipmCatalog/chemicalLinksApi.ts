@@ -33,15 +33,37 @@ export type Candidate = {
 export type OpenRequest = { id: string; status: RequestStatus; subject: string; createdAt: string; madeForChemical: boolean };
 export type LinkStatus = "linked" | "suggested" | "requested" | "not_in_catalog";
 
+/** Whether the organization may use a product, in its regulatory country (0185). */
+export type Eligibility = {
+  status: "eligible" | "commercially_discontinued" | "ineligible" | "unknown" | "unlinked";
+  allowed: boolean;
+  reason: string | null;
+  country?: string | null;
+  registrationNumber?: string | null;
+  registrationStatus?: string | null;
+};
+
+export const ELIGIBILITY_TEXT: Record<Eligibility["status"], string> = {
+  eligible: "Can be used",
+  commercially_discontinued: "No longer sold: stock can be used",
+  ineligible: "Can't be used",
+  unknown: "Can't be used until confirmed",
+  unlinked: "Not linked"
+};
+
 export type OverviewItem = {
   chemical: LegacyChemical; status: LinkStatus; linkVersion: number | null; link: LinkInfo | null; suggestionCount: number;
   topSuggestion: { productId: string; tradeName: string; signals: Signal[]; registrationMatch: RegistrationMatch } | null;
   openRequest: OpenRequest | null;
+  eligibility?: Eligibility | null;
 };
 export type Overview = {
   progress: { total: number; linked: number; suggested: number; requested: number; notInCatalog: number };
   items: OverviewItem[];
+  regulatoryCountry?: string | null;
 };
+
+export type LinkSettings = { regulatoryCountry: string | null; countries: { code: string; authority: string; name: string }[] };
 
 export type HistoryEvent = {
   action: "linked" | "relinked" | "updated" | "unlinked" | "requested"; productId: string | null; tradeName: string | null;
@@ -55,6 +77,9 @@ export type Detail = {
   candidate: Candidate | null; openRequest: OpenRequest | null;
   requests: { id: string; status: RequestStatus; subject: string; createdAt: string; linkedProductId: string | null }[];
   history: HistoryEvent[];
+  eligibility?: Eligibility;
+  productEligibility?: Record<string, Eligibility>;
+  regulatoryCountry?: string | null;
 };
 
 export type LinkBody = {
@@ -78,6 +103,9 @@ const post = (body: unknown): RequestInit => ({ method: "POST", headers: { "Cont
 
 export const chemicalLinksApi = {
   overview: () => request<Overview>(""),
+  settings: () => request<LinkSettings>("/settings"),
+  saveCountry: (regulatoryCountry: string) =>
+    request<LinkSettings>("/settings", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ regulatoryCountry }) }),
   detail: (chemicalId: string, productId?: string | null) =>
     request<Detail>(`/${chemicalId}${productId ? `?productId=${encodeURIComponent(productId)}` : ""}`),
   link: (chemicalId: string, body: LinkBody) =>

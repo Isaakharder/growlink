@@ -9,8 +9,8 @@ import { Pill, formatWhen } from "../productLibraries/LibraryShell";
 import { catalogTabs } from "./CatalogPage";
 import { catalogApi, type CatalogItem } from "./catalogApi";
 import {
-  SIGNAL_TEXT, STATUS_TEXT, chemicalLinksApi, compareRows, packageText,
-  type Candidate, type CompareState, type Detail, type LinkStatus, type Overview
+  ELIGIBILITY_TEXT, SIGNAL_TEXT, STATUS_TEXT, chemicalLinksApi, compareRows, packageText,
+  type Candidate, type CompareState, type Detail, type Eligibility, type LinkSettings, type LinkStatus, type Overview
 } from "./chemicalLinksApi";
 import { STATUS_LABELS, STATUS_PILL } from "./requestsApi";
 
@@ -19,6 +19,10 @@ import { STATUS_LABELS, STATUS_PILL } from "./requestsApi";
 // after comparing the two side by side. Nothing is linked automatically and
 // linking never changes the chemical, its stock, jobs or spray records.
 // Chemicals that aren't linked keep working as they always have.
+//
+// Regulatory eligibility (0185): a linked chemical may be used only while its
+// product is registered in the organization's country (set here by owners and
+// admins). Pages show it; the database enforces it.
 
 const textareaStyle: CSSProperties = { ...inputStyle, minHeight: 70, resize: "vertical", fontFamily: "inherit" };
 const STATUS_KIND: Record<LinkStatus, string> = { linked: "published", suggested: "warning", requested: "draft", not_in_catalog: "archived" };
@@ -31,8 +35,68 @@ const STATE_STYLE: Record<CompareState, CSSProperties> = {
 const STATE_TEXT: Record<CompareState, string> = { same: "Same", different: "Differs", missing: "Not recorded", info: "" };
 
 function useCanView() {
-  const { can } = usePermissions();
-  return { canView: can("pest:view") || can("pest:edit"), canEdit: can("pest:edit") && can("ipm:edit") };
+  const perms = usePermissions();
+  const { can } = perms;
+  return {
+    canView: can("pest:view") || can("pest:edit"),
+    canEdit: can("pest:edit") && can("ipm:edit"),
+    isOwnerOrAdmin: perms.isOwnerOrAdmin === true
+  };
+}
+
+function EligibilityPill({ e }: { e: Eligibility | null | undefined }) {
+  if (!e || e.status === "unlinked") return null;
+  const kind = !e.allowed ? "error" : e.status === "commercially_discontinued" ? "warning" : "verified";
+  return <span title={e.reason ?? undefined}><Pill kind={kind}>{ELIGIBILITY_TEXT[e.status]}{e.country ? ` in ${e.country}` : ""}</Pill></span>;
+}
+
+/** The country whose registrations decide whether linked chemicals may be used. */
+function CountrySetting({ canChange }: { canChange: boolean }) {
+  const [settings, setSettings] = useState<LinkSettings | null>(null);
+  const [choice, setChoice] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [saved, setSaved] = useState(false);
+  useEffect(() => {
+    chemicalLinksApi.settings().then((s) => { setSettings(s); setChoice(s.regulatoryCountry ?? ""); })
+      .catch((e) => setError(e instanceof Error ? e.message : "Couldn't load the country."));
+  }, []);
+  if (!settings) return error ? <p role="alert" style={errorBannerStyle}>{error}</p> : null;
+  const current = settings.countries.find((c) => c.code === settings.regulatoryCountry);
+  async function save(e: FormEvent) {
+    e.preventDefault();
+    setError(null);
+    setSaved(false);
+    try {
+      const next = await chemicalLinksApi.saveCountry(choice);
+      setSettings(next);
+      setSaved(true);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "The country couldn't be saved.");
+    }
+  }
+  return (
+    <section style={cardStyle} aria-label="Registration country">
+      {current ? (
+        <p style={{ margin: 0 }}>Registrations are checked for <strong>{current.code}</strong> ({current.authority}). Linked chemicals can be used only while their product is registered there.</p>
+      ) : (
+        <p role="note" style={{ ...noticeBannerStyle, margin: 0 }}>
+          Your organization&apos;s country for registrations isn&apos;t set, so linked chemicals can&apos;t be used on jobs yet.
+          {canChange ? "" : " Ask an owner or admin to set it."} Chemicals that aren&apos;t linked keep working.
+        </p>
+      )}
+      {canChange ? (
+        <form onSubmit={save} style={{ display: "flex", gap: "0.5rem", alignItems: "center", flexWrap: "wrap", marginTop: "0.5rem" }}>
+          <select aria-label="Registration country" value={choice} onChange={(e) => setChoice(e.target.value)} style={{ ...inputStyle, width: "auto" }}>
+            <option value="" disabled>Choose a country…</option>
+            {settings.countries.map((c) => <option key={c.code} value={c.code}>{c.code}: {c.name}</option>)}
+          </select>
+          <button type="submit" style={secondaryButtonStyle} disabled={!choice || choice === settings.regulatoryCountry}>Save country</button>
+          {saved ? <span role="status" style={mutedTextStyle}>Saved.</span> : null}
+        </form>
+      ) : null}
+      {error ? <p role="alert" style={errorBannerStyle}>{error}</p> : null}
+    </section>
+  );
 }
 
 function stock(qty: number, unit: string) {
@@ -42,7 +106,7 @@ function stock(qty: number, unit: string) {
 // ── overview ─────────────────────────────────────────────────────────────────
 
 export function ChemicalLinksPage() {
-  const { canView } = useCanView();
+  const { canView, canEdit, isOwnerOrAdmin } = useCanView();
   const [data, setData] = useState<Overview | null>(null);
   const [filter, setFilter] = useState<LinkStatus | "all">("all");
   const [error, setError] = useState<string | null>(null);
@@ -65,6 +129,7 @@ export function ChemicalLinksPage() {
       {catalogTabs}
       {!canView ? <p role="alert" style={errorBannerStyle}>You need access to Pest Control to see its chemicals.</p> : null}
       {error ? <p role="alert" style={errorBannerStyle}>{error}</p> : null}
+      {canView ? <CountrySetting canChange={canEdit && isOwnerOrAdmin} /> : null}
       {p ? (
         <section style={cardStyle} aria-label="Progress">
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: "1rem", flexWrap: "wrap" }}>
@@ -110,7 +175,10 @@ export function ChemicalLinksPage() {
                   </td>
                   <td style={tdStyle}>{i.chemical.registrationNumber ?? "—"}</td>
                   <td style={tdStyle}>{stock(i.chemical.inventoryQty, i.chemical.inventoryUnit)}</td>
-                  <td style={tdStyle}><Pill kind={STATUS_KIND[i.status]}>{STATUS_TEXT[i.status]}</Pill></td>
+                  <td style={tdStyle}>
+                    <Pill kind={STATUS_KIND[i.status]}>{STATUS_TEXT[i.status]}</Pill>{" "}
+                    <EligibilityPill e={i.eligibility} />
+                  </td>
                   <td style={tdStyle}>
                     {i.link ? (
                       <>
@@ -211,12 +279,19 @@ function LinkForm({ detail, candidate, onDone }: { detail: Detail; candidate: Ca
 
   return (
     <form onSubmit={submit} aria-label="Link this chemical" style={{ marginTop: "0.8rem", display: "grid", gap: "0.6rem" }}>
-      {!candidate.registered ? (
-        <p role="note" style={noticeBannerStyle}>
-          This product has no current registration in the catalog. Linking records what the chemical is; it doesn&apos;t make it
-          available for new applications.
-        </p>
-      ) : null}
+      {(() => {
+        const e = detail.productEligibility?.[candidate.productId];
+        if (e && !e.allowed) {
+          return (
+            <p role="note" style={noticeBannerStyle}>
+              {ELIGIBILITY_TEXT[e.status]}{e.country ? ` in ${e.country}` : ""}: {e.reason} Linking records what the chemical is, and then
+              keeps it off new jobs until the product may be used.
+            </p>
+          );
+        }
+        if (e?.status === "commercially_discontinued") return <p role="note" style={noticeBannerStyle}>{e.reason}</p>;
+        return null;
+      })()}
       <label>
         <span style={{ fontWeight: 600, fontSize: "0.85rem" }}>Package (optional)</span>
         <select value={packageKey} onChange={(e) => setPackageKey(e.target.value)} style={inputStyle} aria-label="Package">
@@ -410,15 +485,24 @@ export function ChemicalLinkPage() {
                   </p>
                 ) : null}
                 {detail.link.productStatus === "archived" ? <p role="note" style={noticeBannerStyle}>GrowLink has archived this product. The link is kept.</p> : null}
-                {!detail.link.registered ? (
-                  <p role="note" style={noticeBannerStyle}>This product has no current registration in the catalog. The link doesn&apos;t make it available for new applications.</p>
+                {detail.eligibility && detail.eligibility.status !== "unlinked" && !detail.eligibility.allowed ? (
+                  <div role="alert" style={errorBannerStyle}>
+                    <strong>{ELIGIBILITY_TEXT[detail.eligibility.status]}{detail.eligibility.country ? ` in ${detail.eligibility.country}` : ""}.</strong>{" "}
+                    {detail.eligibility.reason} It can&apos;t be put on new jobs, and open jobs can&apos;t start new tanks; work already done can
+                    still be recorded and completed. The link can&apos;t be removed meanwhile: if it is wrong, link it to the product its
+                    registration number belongs to.
+                  </div>
+                ) : detail.eligibility?.status === "commercially_discontinued" ? (
+                  <p role="note" style={noticeBannerStyle}>{detail.eligibility.reason}</p>
                 ) : null}
                 {canEdit ? (
                   <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
                     {detail.linked && detail.linked.status === "published" ? (
                       <button type="button" style={secondaryButtonStyle} onClick={() => setSelected(detail.linked!.productId)}>Review current version</button>
                     ) : null}
-                    <button type="button" style={secondaryButtonStyle} onClick={() => setUnlinking((u) => !u)}>Remove link</button>
+                    {detail.eligibility?.allowed !== false ? (
+                      <button type="button" style={secondaryButtonStyle} onClick={() => setUnlinking((u) => !u)}>Remove link</button>
+                    ) : null}
                   </div>
                 ) : null}
                 {unlinking ? (
@@ -448,7 +532,7 @@ export function ChemicalLinkPage() {
                   <span style={mutedTextStyle}>{x.version.manufacturerName ?? ""}</span>
                   {x.signals.map((s) => <Pill key={s} kind={s === "registration" ? "verified" : "warning"}>{SIGNAL_TEXT[s]}</Pill>)}
                   {x.registrationMatch === "conflict" ? <Pill kind="error">Registration differs</Pill> : null}
-                  {!x.registered ? <Pill kind="error">Not currently registered</Pill> : null}
+                  <EligibilityPill e={detail.productEligibility?.[x.productId]} />
                   <span style={{ flex: 1 }} />
                   <button type="button" style={secondaryButtonStyle} onClick={() => setSelected(x.productId)} aria-label={`Compare ${x.version.tradeName}`}>Compare</button>
                 </li>

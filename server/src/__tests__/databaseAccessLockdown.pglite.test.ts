@@ -49,6 +49,7 @@ const CUSTOMER_CATALOG = "0181_customer_catalog.sql";
 const CATALOG_REQUESTS = "0182_catalog_requests.sql";
 const CHEMICAL_DEACTIVATION = "0183_pest_chemical_deactivation.sql";
 const CHEMICAL_LINKS = "0184_pest_chemical_catalog_links.sql";
+const REGULATORY_ELIGIBILITY = "0185_pest_regulatory_eligibility.sql";
 // Organization-specific data imports (no schema changes, except 0139's two tables).
 const DATA_ONLY = new Set([
   "0135_import_mainlink_equipment_history.sql",
@@ -884,5 +885,23 @@ test("0184 (chemical catalog links) gives customers nothing, lets the server onl
 
   // Safe to re-run.
   await db.exec(readMigration(CHEMICAL_LINKS));
+  assert.deepEqual(await audit(), []);
+});
+
+test("0185 (regulatory eligibility) gives customers nothing new and leaves every table's privileges as they were", async () => {
+  const before = { anon: await tablePrivileges("anon"), authenticated: await tablePrivileges("authenticated"), service: await tablePrivileges("service_role") };
+  await db.exec(readMigration(REGULATORY_ELIGIBILITY));
+  assert.deepEqual(await audit(), []);
+  assert.deepEqual(await tablePrivileges("anon"), before.anon);
+  assert.deepEqual(await tablePrivileges("authenticated"), before.authenticated);
+  assert.deepEqual(await tablePrivileges("service_role"), before.service);
+  assert.deepEqual(await executableFunctions("anon"), []);
+  assert.deepEqual(await executableFunctions("authenticated"), ["is_org_member(uuid)"]);
+  await assert.rejects(as("authenticated", `select public.pest_chemicals_eligibility('${ORG_A}')`, USER_A), /permission denied/);
+  // Settings history stays append-only with the new column.
+  await assert.rejects(as("service_role", `update public.organization_settings_events set regulatory_country = 'CA'`), /permission denied|can't be changed/);
+
+  // Safe to re-run.
+  await db.exec(readMigration(REGULATORY_ELIGIBILITY));
   assert.deepEqual(await audit(), []);
 });

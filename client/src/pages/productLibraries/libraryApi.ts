@@ -167,7 +167,8 @@ export const libraryApi = {
   discard: (id: string, reason: string, expectedVersion: number) => request<Changed>(`/products/${encodeURIComponent(id)}/discard`, send("POST", { reason, expectedVersion })),
   reviewDuplicates: (id: string, reviews: Review[]) => request<{ duplicates: Candidate[] }>(`/products/${encodeURIComponent(id)}/duplicates`, send("POST", { reviews })),
   publish: (id: string, reason: string, expectedVersion: number) => request<Changed>(`/products/${encodeURIComponent(id)}/publish`, send("POST", { reason, expectedVersion })),
-  archive: (id: string, reason: string, expectedVersion: number) => request<Changed>(`/products/${encodeURIComponent(id)}/archive`, send("POST", { reason, expectedVersion })),
+  archive: (id: string, reason: string, expectedVersion: number, archiveKind: "commercial" | "regulatory") =>
+    request<Changed>(`/products/${encodeURIComponent(id)}/archive`, send("POST", { reason, expectedVersion, archiveKind })),
   restore: (id: string, reason: string, expectedVersion: number) => request<Changed>(`/products/${encodeURIComponent(id)}/restore`, send("POST", { reason, expectedVersion })),
   setSuppliers: (id: string, links: { supplierId: string; packageKey: string | null; supplierSku: string | null; notes: string | null }[], reason: string, expectedVersion: number) =>
     request<Changed>(`/products/${encodeURIComponent(id)}/suppliers`, send("PUT", { links, reason, expectedVersion })),

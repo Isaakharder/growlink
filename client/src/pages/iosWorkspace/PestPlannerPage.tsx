@@ -28,6 +28,7 @@ import {
   type PlannerSetup,
   type SavedPestJob
 } from "../../lib/pestPlanner/plan";
+import { HeldChemicalsNote } from "../../components/pest/HeldChemicalsNote";
 import { M2_TO_ACRES, RATE_UNIT_LABELS, TARGET_VOLUME_UNIT_OPTIONS, type RateUnit, type TargetVolumeUnit } from "../../utils/pestChemicalCalc";
 import { getWorkspaceJson, useWorkspaceResource } from "./workspaceData";
 import { WorkspacePageFrame } from "./WorkspacePageFrame";
@@ -339,6 +340,7 @@ function PlanForm({ setup, input, onChange, onReview, onCancel, editing }: {
             </select>
           )}
         </Field>
+        <HeldChemicalsNote chemicals={setup.chemicals} className="iosws-pest-held" />
         <div className="iosws-pest-pair">
           <Field label="Rate">
             {(id) => <input id={id} type="number" inputMode="decimal" min="0" step="any" value={input.rateValue} onChange={(e) => set({ rateValue: e.target.value })} />}

@@ -100,6 +100,16 @@ export type Chemical = {
   active_ingredients: string | null;
   registration_number: string | null;
   label_pdf_path: string | null;
+  /** Present for chemicals linked to the catalog (0185): whether its product may be used. */
+  eligibility?: ChemicalEligibility;
+};
+
+/** A linked chemical's regulatory eligibility, from the server (0185). */
+export type ChemicalEligibility = {
+  status: "eligible" | "commercially_discontinued" | "ineligible" | "unknown" | "unlinked" | string;
+  allowed: boolean;
+  reason: string | null;
+  country: string | null;
 };
 
 export type PlannerSetup = {
@@ -247,10 +257,17 @@ export function speedOptionsFor(sprayer: Sprayer | null): number[] {
   return [];
 }
 
-/** Products that can be planned: active and in stock, by name. */
+/** Products that can be planned: active, in stock and allowed (0185), by name. */
 export function availableChemicalsFor(chemicals: Chemical[]): Chemical[] {
   return chemicals
-    .filter((c) => c.active && c.inventory_qty > 0)
+    .filter((c) => c.active && c.inventory_qty > 0 && c.eligibility?.allowed !== false)
+    .sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()));
+}
+
+/** Active chemicals left out because their catalog product isn't allowed, with the reason. */
+export function heldChemicalsFor(chemicals: Chemical[]): Chemical[] {
+  return chemicals
+    .filter((c) => c.active && c.eligibility?.allowed === false)
     .sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()));
 }
 

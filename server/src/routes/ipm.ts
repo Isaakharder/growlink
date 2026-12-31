@@ -89,7 +89,7 @@ const canView = requirePermission("ipm:view");
 const canEdit = requirePermission("ipm:edit");
 
 /** Organization-wide IPM configuration: owners and admins only. */
-async function requireOrgAdmin(req: Request, res: Response, next: NextFunction) {
+export async function requireOrgAdmin(req: Request, res: Response, next: NextFunction) {
   const { data, error } = await supabase
     .from("memberships")
     .select("role")

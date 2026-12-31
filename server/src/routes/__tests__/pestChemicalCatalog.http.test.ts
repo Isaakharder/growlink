@@ -1,6 +1,6 @@
 // Linking Pest Control chemicals to the published catalog (A3d, migration
 // 0184) through the REAL app.ts, on PGlite with the Pest Control migrations,
-// 0169–0171, the 0173 truncate guard and 0178–0184 applied verbatim, every
+// 0169–0171, the 0173 truncate guard, 0177's settings and 0178–0185 applied verbatim, every
 // query as service_role (as PostgREST runs the server's), so grants count.
 // Products are created and published through the platform library routes, as
 // GrowLink staff would. Every product, company, chemical and number here is
@@ -46,6 +46,17 @@ const truncateGuard = m0173.slice(
   m0173.indexOf("create or replace function public.prevent_history_truncate()"),
   m0173.indexOf("$$;", m0173.indexOf("create or replace function public.prevent_history_truncate()")) + 3
 );
+// Organization settings from 0177 (its other parts need the greenhouse tables),
+// with 0177's grants for them: the server reads and writes settings and may
+// only add to their history.
+const m0177 = migration("0177_ipm_foundation.sql");
+const settingsPart = m0177.slice(m0177.indexOf("-- ── settings ──"), m0177.indexOf("create table if not exists public.user_display_preferences")) + `
+  alter table public.organization_settings enable row level security;
+  alter table public.organization_settings_events enable row level security;
+  revoke all on table public.organization_settings, public.organization_settings_events from anon, authenticated, public, service_role;
+  grant select, insert, update, delete on table public.organization_settings to service_role;
+  grant select, insert on table public.organization_settings_events to service_role;
+`;
 
 let db: PGlite;
 let server: Server;
@@ -103,10 +114,11 @@ async function resetDatabase() {
   ]) await db.exec(migration(name));
   await db.exec(`grant all on table pest_chemicals to service_role`);
   await db.exec(truncateGuard);
+  await db.exec(settingsPart);
   for (const name of [
     "0178_platform_staff_delegation.sql", "0179_product_libraries.sql", "0180_library_csv_import.sql",
     "0181_customer_catalog.sql", "0182_catalog_requests.sql", "0183_pest_chemical_deactivation.sql",
-    "0184_pest_chemical_catalog_links.sql"
+    "0184_pest_chemical_catalog_links.sql", "0185_pest_regulatory_eligibility.sql"
   ]) await db.exec(migration(name));
   for (const [user, perms] of STAFF) {
     await db.query(`insert into platform_staff (user_id, status, permissions, granted_by, updated_by) values ($1, 'active', $2, $3, $3)`, [user, perms, OWNER]);
@@ -114,6 +126,8 @@ async function resetDatabase() {
   for (const org of [VALLEY, HARBOR]) {
     await db.query(`insert into organization_features (organization_id, feature_key, enabled) values ($1, 'ipm', true)`, [org]);
   }
+  // Registrations are checked for Canada (0185), where these fictional products are registered.
+  await db.query(`insert into organization_settings (organization_id, regulatory_country) values ($1, 'CA'), ($2, 'CA')`, [VALLEY, HARBOR]);
 }
 
 function fakeSupabase() {
