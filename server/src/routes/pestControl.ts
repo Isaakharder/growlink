@@ -3,6 +3,7 @@ import { Router } from "express";
 import { supabase } from "../config/supabase";
 import { sendSafeError } from "../utils/safeError";
 import { requirePermission, requireAnyPermission } from "../middleware/requirePermission";
+import { resolveActor } from "./foodSafety/services/actorIdentity";
 import { planFromTodo, summarizeMixes, type MixChemicalLine, type MixInput, type RowInput } from "../utils/pestMixSummary";
 
 type SprayerPayload = {
@@ -459,9 +460,10 @@ pestControlRouter.put("/pest/sprayers/:sprayerId/calibration", canEdit, async (r
 const CHEMICAL_TYPES = ["fungicide", "insecticide", "herbicide", "pesticide"] as const;
 type ChemicalType = (typeof CHEMICAL_TYPES)[number];
 
+// A chemical's status (active) is never set by create or edit: a new
+// chemical starts active, and only deactivate / reactivate change it (0183).
 type ChemicalPayload = {
   name: string;
-  active: boolean;
   inventory_qty: number;
   inventory_unit: string;
   pest_target: string;
@@ -526,9 +528,10 @@ function validateChemicalPayload(input: unknown): ChemicalPayload {
     );
   }
 
+  if (body.active !== undefined && body.active !== null) parseBoolean(body.active, "active");
+
   return {
     name,
-    active: parseBoolean(body.active, "active"),
     inventory_qty,
     inventory_unit,
     pest_target: typeof body.pest_target === "string" ? body.pest_target.trim() : "",
@@ -592,9 +595,13 @@ pestControlRouter.post("/pest/chemicals", canEdit, async (req, res) => {
     return res.status(400).json({ message });
   }
 
+  if ((req.body as Record<string, unknown>).active === false) {
+    return res.status(400).json({ message: "A new chemical starts active." });
+  }
+
   const { data, error } = await supabase
     .from("pest_chemicals")
-    .insert({ ...payload, organization_id: organizationId })
+    .insert({ ...payload, active: true, organization_id: organizationId })
     .select("*")
     .single();
 
@@ -623,6 +630,23 @@ pestControlRouter.put("/pest/chemicals/:id", canEdit, async (req, res) => {
     return res.status(400).json({ message });
   }
 
+  const { data: current, error: currentError } = await supabase
+    .from("pest_chemicals")
+    .select("id, active")
+    .eq("id", id)
+    .eq("organization_id", organizationId)
+    .maybeSingle();
+  if (currentError) {
+    return sendSafeError(res, 500, "Failed to update chemical.", "Chemical update fetch error:", currentError);
+  }
+  if (!current) {
+    return res.status(404).json({ message: "Chemical not found" });
+  }
+  const requestedActive = (req.body as Record<string, unknown>).active;
+  if (typeof requestedActive === "boolean" && requestedActive !== current.active) {
+    return res.status(400).json({ message: STATUS_CHANGE_MESSAGE });
+  }
+
   const { data, error } = await supabase
     .from("pest_chemicals")
     .update({ ...payload, updated_at: new Date().toISOString() })
@@ -632,6 +656,8 @@ pestControlRouter.put("/pest/chemicals/:id", canEdit, async (req, res) => {
     .single();
 
   if (error) {
+    const mapped = mixErrorStatus(error);
+    if (mapped) return res.status(mapped.status).json({ message: mapped.message });
     return sendSafeError(
       res,
       500,
@@ -705,58 +731,82 @@ pestControlRouter.post("/pest/chemicals/:id/restock", canEdit, async (req, res) 
   return res.json(data);
 });
 
-pestControlRouter.delete("/pest/chemicals/:id", canEdit, async (req, res) => {
+// Chemicals are never deleted (0183): their id stays on spray records, jobs
+// and mixes. Kept so an older page that still offers Delete gets a clear answer.
+pestControlRouter.delete("/pest/chemicals/:id", canEdit, (_req, res) => {
+  return res.status(409).json({ message: "Chemicals can't be deleted. Deactivate it instead." });
+});
+
+const STATUS_CHANGE_MESSAGE = "Use Deactivate or Reactivate to change a chemical's status.";
+
+function parseStatusReason(body: unknown): string {
+  const reason = typeof (body as { reason?: unknown } | null)?.reason === "string"
+    ? ((body as { reason: string }).reason).trim()
+    : "";
+  if (reason.length < 3) throw new Error("Give a reason (at least 3 characters).");
+  if (reason.length > 500) throw new Error("The reason can be at most 500 characters.");
+  return reason;
+}
+
+async function setChemicalActive(req: import("express").Request, res: import("express").Response, active: boolean) {
+  const organizationId = req.organizationId;
+  const userId = req.userId;
+  let reason: string;
+  try {
+    reason = parseStatusReason(req.body);
+  } catch (error) {
+    return res.status(400).json({ message: error instanceof Error ? error.message : "Invalid request body" });
+  }
+  if (!userId) {
+    return res.status(401).json({ message: "Sign in again to continue." });
+  }
+
+  let actorName = "Unknown";
+  try {
+    actorName = (await resolveActor(userId)).name;
+  } catch {
+    // The history keeps the user id; the name is only for display.
+  }
+
+  const { data, error } = await supabase.rpc("pest_chemical_set_active", {
+    p_org: organizationId,
+    p_chemical: req.params.id,
+    p_active: active,
+    p_reason: reason,
+    p_user: userId,
+    p_actor_name: actorName
+  });
+  if (error) {
+    const mapped = mixErrorStatus(error);
+    if (mapped) return res.status(mapped.status).json({ message: mapped.message });
+    if ((error as { code?: string }).code === "22P02") return res.status(404).json({ message: "Chemical not found" });
+    return sendSafeError(res, 500, active ? "Failed to reactivate chemical." : "Failed to deactivate chemical.",
+      "Chemical status change error:", error);
+  }
+  return res.json(data);
+}
+
+// POST /api/pest/chemicals/:id/deactivate  { reason }
+pestControlRouter.post("/pest/chemicals/:id/deactivate", canEdit, (req, res) => setChemicalActive(req, res, false));
+
+// POST /api/pest/chemicals/:id/reactivate  { reason }
+pestControlRouter.post("/pest/chemicals/:id/reactivate", canEdit, (req, res) => setChemicalActive(req, res, true));
+
+// GET /api/pest/chemicals/:id/status-history — newest first
+pestControlRouter.get("/pest/chemicals/:id/status-history", canMobileView, async (req, res) => {
   const organizationId = req.organizationId;
   const { id } = req.params;
-
-  // Block delete when any active todos reference this chemical
-  const { data: activeTodos, error: todosError } = await supabase
-    .from("pest_control_todos")
-    .select("id")
+  const { data, error } = await supabase
+    .from("pest_chemical_status_events")
+    .select("id, action, reason, actor_name, created_at")
     .eq("organization_id", organizationId)
     .eq("chemical_id", id)
-    .in("status", ["pending", "in_progress"])
-    .limit(1);
-
-  if (todosError) {
-    return sendSafeError(res, 500, "Failed to check active jobs.", "Todos check error:", todosError);
-  }
-  if (activeTodos && activeTodos.length > 0) {
-    return res.status(409).json({ message: "Cannot delete: this chemical has pending or in-progress jobs." });
-  }
-
-  // Fetch label path before delete so we can clean up storage
-  const { data: chemical } = await supabase
-    .from("pest_chemicals")
-    .select("label_pdf_path")
-    .eq("id", id)
-    .eq("organization_id", organizationId)
-    .single();
-
-  const { error } = await supabase
-    .from("pest_chemicals")
-    .delete()
-    .eq("id", id)
-    .eq("organization_id", organizationId);
-
+    .order("seq", { ascending: false });
   if (error) {
-    return sendSafeError(
-      res,
-      500,
-      "Failed to delete chemical.",
-      "Chemical delete error:",
-      error
-    );
+    if ((error as { code?: string }).code === "22P02") return res.json([]);
+    return sendSafeError(res, 500, "Failed to load the chemical's history.", "Chemical status history error:", error);
   }
-
-  // Best-effort storage cleanup — row is already deleted, so don't fail on storage error
-  if (chemical?.label_pdf_path) {
-    await supabase.storage
-      .from("pest-chemical-labels")
-      .remove([chemical.label_pdf_path]);
-  }
-
-  return res.status(204).send();
+  return res.json(data ?? []);
 });
 
 // ── Chemical label PDF ────────────────────────────────────────────────────────
@@ -1279,7 +1329,8 @@ type TodoPlanFields = {
  */
 async function parseTodoPlan(
   organizationId: string,
-  body: Record<string, unknown>
+  body: Record<string, unknown>,
+  keptChemicalId: string | null = null
 ): Promise<{ ok: true; fields: TodoPlanFields } | { ok: false; message: string }> {
   const type = body.type;
   if (type !== "spray" && type !== "drench") {
@@ -1290,12 +1341,17 @@ async function parseTodoPlan(
   if (chemical_id) {
     const { data: chem } = await supabase
       .from("pest_chemicals")
-      .select("id")
+      .select("*")
       .eq("id", chemical_id)
       .eq("organization_id", organizationId)
       .maybeSingle();
     if (!chem) {
       return { ok: false, message: "Chemical not found" };
+    }
+    // An inactive chemical can't go on a new job; an open job that already
+    // uses it keeps it (the database enforces the same rule, 0183).
+    if (chem.active === false && chemical_id !== keptChemicalId) {
+      return { ok: false, message: INACTIVE_CHEMICAL_MESSAGE };
     }
   }
 
@@ -1357,6 +1413,8 @@ pestControlRouter.post("/pest/todos", canEdit, async (req, res) => {
     .single();
 
   if (error) {
+    const mapped = mixErrorStatus(error);
+    if (mapped) return res.status(mapped.status).json({ message: mapped.message });
     return sendSafeError(res, 500, "Failed to create todo.", "Todo insert error:", error);
   }
   return res.status(201).json(data);
@@ -1378,6 +1436,8 @@ function progressHasWork(progress: unknown): boolean {
   return false;
 }
 
+const INACTIVE_CHEMICAL_MESSAGE = "This chemical is inactive. Reactivate it in Pest Control Inventory to use it on a job.";
+
 const NOT_EDITABLE = "This job has already been started in Pest Log, so its plan can't be changed.";
 
 // Edit a planned job: replaces its whole plan, validated exactly as POST
@@ -1391,7 +1451,7 @@ pestControlRouter.put("/pest/todos/:id", canEdit, async (req, res) => {
 
   const { data: existing, error: fetchError } = await supabase
     .from("pest_control_todos")
-    .select("id, status, progress_snapshot")
+    .select("id, status, progress_snapshot, chemical_id")
     .eq("id", id)
     .eq("organization_id", organizationId)
     .maybeSingle();
@@ -1418,7 +1478,8 @@ pestControlRouter.put("/pest/todos/:id", canEdit, async (req, res) => {
     return res.status(409).json({ message: "A mix has already been recorded for this job in Pest Log, so its plan can't be changed." });
   }
 
-  const plan = await parseTodoPlan(organizationId, req.body as Record<string, unknown>);
+  const plan = await parseTodoPlan(organizationId, req.body as Record<string, unknown>,
+    (existing.chemical_id as string | null) ?? null);
   if (!plan.ok) {
     return res.status(400).json({ message: plan.message });
   }
@@ -1434,6 +1495,8 @@ pestControlRouter.put("/pest/todos/:id", canEdit, async (req, res) => {
     .maybeSingle();
 
   if (error) {
+    const mapped = mixErrorStatus(error);
+    if (mapped) return res.status(mapped.status).json({ message: mapped.message });
     return sendSafeError(res, 500, "Failed to update todo.", "Todo edit error:", error);
   }
   if (!data) {
@@ -1468,6 +1531,8 @@ pestControlRouter.patch("/pest/todos/:id/status", canMobileWrite, async (req, re
     .single();
 
   if (error) {
+    const mapped = mixErrorStatus(error);
+    if (mapped) return res.status(mapped.status).json({ message: mapped.message });
     return sendSafeError(res, 500, "Failed to update todo.", "Todo update error:", error);
   }
   if (!data) {

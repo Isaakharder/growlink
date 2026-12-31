@@ -45,7 +45,30 @@ type ChemicalFormState = {
   registration_number: string;
 };
 
+type StatusEvent = {
+  id: string;
+  action: "deactivated" | "reactivated";
+  reason: string;
+  actor_name: string;
+  created_at: string;
+};
+
 const CHEMICALS_URL = "/api/pest/chemicals";
+
+async function responseMessage(response: Response, fallback: string): Promise<string> {
+  try {
+    const body = (await response.json()) as { message?: string };
+    return body.message || fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function formatEventTime(value: string): string {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  return date.toLocaleString("en-CA", { dateStyle: "medium", timeStyle: "short" });
+}
 
 const INITIAL_FORM: ChemicalFormState = {
   name: "",
@@ -120,6 +143,14 @@ export function PestInventoryPage() {
   const [restockNote, setRestockNote] = useState<string>("");
   const [restockSaving, setRestockSaving] = useState(false);
   const [restockError, setRestockError] = useState<string | null>(null);
+
+  // Deactivate / reactivate (chemicals are never deleted)
+  const [statusChemicalId, setStatusChemicalId] = useState<string | null>(null);
+  const [statusReason, setStatusReason] = useState("");
+  const [statusSaving, setStatusSaving] = useState(false);
+  const [statusError, setStatusError] = useState<string | null>(null);
+  const [statusHistory, setStatusHistory] = useState<StatusEvent[] | null>(null);
+  const [statusHistoryError, setStatusHistoryError] = useState<string | null>(null);
 
   // PDF upload state
   const [pendingPdf, setPendingPdf] = useState<File | null>(null);
@@ -233,7 +264,6 @@ export function PestInventoryPage() {
         method,
         body: JSON.stringify({
           name,
-          active: form.active,
           inventory_qty,
           inventory_unit,
           pest_target: form.pest_target.trim(),
@@ -290,18 +320,58 @@ export function PestInventoryPage() {
     }
   }
 
-  async function deleteChemical(id: string) {
-    if (!window.confirm("Delete this chemical?")) return;
-    setError(null);
+  function openStatusModal(chemical: Chemical) {
+    setStatusChemicalId(chemical.id);
+    setStatusReason("");
+    setStatusError(null);
+    setStatusHistory(null);
+    setStatusHistoryError(null);
+    void (async () => {
+      try {
+        const res = await apiFetch(`${CHEMICALS_URL}/${chemical.id}/status-history`);
+        if (!res.ok) throw new Error(await responseMessage(res, "Couldn't load the history."));
+        setStatusHistory((await res.json()) as StatusEvent[]);
+      } catch (historyError) {
+        setStatusHistoryError(historyError instanceof Error ? historyError.message : "Couldn't load the history.");
+      }
+    })();
+  }
 
+  function closeStatusModal() {
+    setStatusChemicalId(null);
+    setStatusReason("");
+    setStatusError(null);
+    setStatusHistory(null);
+    setStatusHistoryError(null);
+  }
+
+  async function handleStatusSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const chemical = chemicals.find((c) => c.id === statusChemicalId);
+    if (!chemical) return;
+    const reason = statusReason.trim();
+    if (reason.length < 3) {
+      setStatusError("Give a reason (at least 3 characters).");
+      return;
+    }
+    setStatusSaving(true);
+    setStatusError(null);
     try {
-      const response = await apiFetch(`${CHEMICALS_URL}/${id}`, { method: "DELETE" });
-      if (!response.ok) throw new Error(`Delete failed (${response.status})`);
-      await fetchChemicals();
-    } catch (deleteError) {
-      setError(
-        deleteError instanceof Error ? deleteError.message : "Failed to delete chemical"
-      );
+      const action = chemical.active ? "deactivate" : "reactivate";
+      const response = await apiFetch(`${CHEMICALS_URL}/${chemical.id}/${action}`, {
+        method: "POST",
+        body: JSON.stringify({ reason })
+      });
+      if (!response.ok) {
+        throw new Error(await responseMessage(response, chemical.active ? "Deactivation failed" : "Reactivation failed"));
+      }
+      const updated = (await response.json()) as Chemical;
+      setChemicals((current) => current.map((c) => (c.id === updated.id ? updated : c)));
+      closeStatusModal();
+    } catch (submitError) {
+      setStatusError(submitError instanceof Error ? submitError.message : "Failed to change the status");
+    } finally {
+      setStatusSaving(false);
     }
   }
 
@@ -413,6 +483,9 @@ export function PestInventoryPage() {
   const editingChemical = editingId
     ? chemicals.find((c) => c.id === editingId) ?? null
     : null;
+  const statusChemical = statusChemicalId
+    ? chemicals.find((c) => c.id === statusChemicalId) ?? null
+    : null;
   const restockChemical = restockChemicalId
     ? chemicals.find((c) => c.id === restockChemicalId) ?? null
     : null;
@@ -515,6 +588,12 @@ export function PestInventoryPage() {
         {!loading && chemicals.length === 0 ? <p>No chemicals added yet.</p> : null}
 
         {chemicals.length > 0 ? (
+          <p className="pest-inventory-note">
+            Chemicals are never deleted. An inactive chemical keeps its stock and history but can&apos;t be planned on new jobs.
+          </p>
+        ) : null}
+
+        {chemicals.length > 0 ? (
           <div className="varieties-table-wrapper pest-inventory-table-wrapper">
             <table className="varieties-table pest-inventory-table">
               <thead>
@@ -588,10 +667,10 @@ export function PestInventoryPage() {
                         </button>
                         <button
                           type="button"
-                          className="danger pest-inventory-action pest-inventory-delete-button"
-                          onClick={() => void deleteChemical(c.id)}
+                          className={`pest-inventory-action ${c.active ? "pest-inventory-deactivate-button" : "pest-inventory-reactivate-button"}`}
+                          onClick={() => openStatusModal(c)}
                         >
-                          Delete
+                          {c.active ? "Deactivate" : "Reactivate"}
                         </button>
                       </div>
                     </td>
@@ -768,21 +847,12 @@ export function PestInventoryPage() {
                 />
               </label>
 
-              <label>
-                Status
-                <select
-                  value={form.active ? "true" : "false"}
-                  onChange={(event) =>
-                    setForm((current) => ({
-                      ...current,
-                      active: event.target.value === "true"
-                    }))
-                  }
-                >
-                  <option value="true">Active</option>
-                  <option value="false">Inactive</option>
-                </select>
-              </label>
+              {editingId ? (
+                <p className="pest-inventory-note" style={{ gridColumn: "1 / -1" }}>
+                  Status: <strong>{form.active ? "Active" : "Inactive"}</strong>. Use{" "}
+                  {form.active ? "Deactivate" : "Reactivate"} in the list to change it.
+                </p>
+              ) : null}
 
               {/* PDF label upload */}
               <div>
@@ -863,6 +933,72 @@ export function PestInventoryPage() {
                 </button>
               </div>
             </form>
+        </ModalOverlay>
+      ) : null}
+
+      {statusChemical ? (
+        <ModalOverlay onClose={closeStatusModal} contentClassName="variety-modal" titleId="pest-inventory-status-title">
+            <h2 id="pest-inventory-status-title">
+              {statusChemical.active ? "Deactivate" : "Reactivate"} {statusChemical.name}
+            </h2>
+
+            <form className="varieties-form" onSubmit={handleStatusSubmit}>
+              <p className="pest-inventory-note" style={{ gridColumn: "1 / -1" }}>
+                {statusChemical.active
+                  ? "It stays in the inventory with its stock, spray records and jobs, but can't be planned on new jobs until it is reactivated. A chemical on an open job can't be deactivated."
+                  : "It can be planned on new jobs again. Its stock is as it was."}
+              </p>
+
+              <label>
+                In stock
+                <input
+                  type="text"
+                  value={`${formatInventoryQuantity(statusChemical.inventory_qty)} ${statusChemical.inventory_unit}`}
+                  readOnly
+                />
+              </label>
+
+              <label style={{ gridColumn: "1 / -1" }}>
+                Reason
+                <textarea
+                  value={statusReason}
+                  rows={3}
+                  maxLength={500}
+                  style={{ fontFamily: "inherit" }}
+                  onChange={(event) => setStatusReason(event.target.value)}
+                  required
+                />
+              </label>
+
+              {statusError ? <p className="form-error" style={{ gridColumn: "1 / -1" }}>{statusError}</p> : null}
+
+              <div className="form-actions">
+                <button type="submit" disabled={statusSaving}>
+                  {statusSaving ? "Saving..." : statusChemical.active ? "Deactivate" : "Reactivate"}
+                </button>
+                <button type="button" className="secondary" onClick={closeStatusModal} disabled={statusSaving}>
+                  Cancel
+                </button>
+              </div>
+            </form>
+
+            <h3 className="pest-inventory-history-title">Status history</h3>
+            {statusHistoryError ? <p className="form-error">{statusHistoryError}</p> : null}
+            {statusHistory === null && !statusHistoryError ? <p className="pest-inventory-note">Loading...</p> : null}
+            {statusHistory && statusHistory.length === 0 ? (
+              <p className="pest-inventory-note">No status changes recorded.</p>
+            ) : null}
+            {statusHistory && statusHistory.length > 0 ? (
+              <ul className="pest-inventory-history" aria-label="Status history">
+                {statusHistory.map((e) => (
+                  <li key={e.id}>
+                    <strong>{e.action === "deactivated" ? "Deactivated" : "Reactivated"}</strong>{" "}
+                    by {e.actor_name} · {formatEventTime(e.created_at)}
+                    <div>{e.reason}</div>
+                  </li>
+                ))}
+              </ul>
+            ) : null}
         </ModalOverlay>
       ) : null}
 
