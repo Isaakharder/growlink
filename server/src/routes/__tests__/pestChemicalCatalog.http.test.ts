@@ -482,6 +482,75 @@ test("an organization product that is already enabled is reused with its setting
   assert.deepEqual(row, { status: "enabled", display_name: "Our name", notes: "Keep cool" });
 });
 
+test("supplier and package combinations, supplier accounts, private notes and label acknowledgements survive link, relink, unlink and re-enable", async () => {
+  const product = await publishedProduct({ name: "Combo Product", number: "94101" });
+  const otherProduct = await publishedProduct({ name: "Combo Other", number: "94102" });
+  const sup = await staff("POST", "/suppliers", token(DIRECTORY), { data: { name: "Fictional Supply Co 94101", countryCode: "CA" }, reason: "Test directory entry" });
+  assert.equal(sup.status, 201, JSON.stringify(sup.body));
+  const supplierId = sup.body.result.id as string;
+  const { versionId, packageKeys } = await current(product);
+
+  assert.equal((await cat("POST", `/products/${product}/enable`, vOwner(), {})).status, 200);
+  let mine = (await cat("GET", `/products/${product}`, vOwner())).body.mine;
+  const settings = await cat("PUT", `/products/${product}/settings`, vOwner(), { expectedVersion: mine.version, displayName: "Our combo", notes: "Private note" });
+  assert.equal(settings.status, 200, JSON.stringify(settings.body));
+  mine = (await cat("GET", `/products/${product}`, vOwner())).body.mine;
+  const options = await cat("PUT", `/products/${product}/options`, vOwner(), { expectedVersion: mine.version, options: [
+    { supplierId, packageKey: packageKeys[0], supplierProductCode: "FS-1L", notes: "Small orders", preferred: true },
+    { supplierId, packageKey: packageKeys[1], supplierProductCode: "FS-10L", notes: "Bulk" }
+  ] });
+  assert.equal(options.status, 200, JSON.stringify(options.body));
+  const account = await cat("PUT", `/supplier-accounts/${supplierId}`, vOwner(), { expectedVersion: null, accountReference: "ACCT-1", notes: "Net 30" });
+  assert.equal(account.status, 200, JSON.stringify(account.body));
+  assert.equal((await cat("POST", `/products/${product}/acknowledge`, vOwner(), { versionId })).status, 200);
+
+  const snapshot = async () => ({
+    product: await rows(`select * from organization_input_products where organization_id = $1 order by product_id`, [VALLEY]),
+    options: await rows(`select o.* from organization_input_product_options o join organization_input_products p on p.id = o.organization_product_id
+                          where p.organization_id = $1 order by o.id`, [VALLEY]),
+    accounts: await rows(`select * from organization_input_supplier_accounts where organization_id = $1 order by id`, [VALLEY])
+  });
+  const before = await snapshot();
+  assert.equal(before.options.length, 2);
+
+  const c1 = await chemical(VALLEY, "Combo jug", { registration_number: "94101" });
+  const c2 = await chemical(VALLEY, "Combo drum", { registration_number: "94101", inventory_qty: 40 });
+  // A different package from the preferred one, and acknowledging again: nothing changes.
+  assert.equal((await link(c1, product, { enable: false, packageKey: packageKeys[1], acknowledge: true })).status, 200);
+  assert.equal((await link(c2, product, { enable: false })).status, 200);
+  assert.deepEqual(await snapshot(), before);
+
+  // Relinking to another product and unlinking leave the first product's settings alone.
+  const relinked = await link(c1, otherProduct, { reason: "Wrong product picked" });
+  assert.equal(relinked.status, 200, JSON.stringify(relinked.body));
+  const unlink = await links("POST", `/${c2}/unlink`, both(), { expectedVersion: 1, reason: "Checking the label again" });
+  assert.equal(unlink.status, 200, JSON.stringify(unlink.body));
+  const after = await snapshot();
+  assert.deepEqual(after.options, before.options);
+  assert.deepEqual(after.accounts, before.accounts);
+  assert.deepEqual(after.product.find((r) => r.product_id === product), before.product.find((r) => r.product_id === product));
+
+  // Disabled, then re-enabled by linking: only the status (and row version) changes.
+  mine = (await cat("GET", `/products/${product}`, vOwner())).body.mine;
+  assert.equal((await cat("POST", `/products/${product}/disable`, vOwner(), { expectedVersion: mine.version })).status, 200);
+  assert.equal((await link(c2, product, { enable: true })).body.enabled, "re_enabled");
+  const reenabled = await snapshot();
+  const strip = (r: Record<string, any> | undefined) => { const { status, version, updated_at, updated_by, ...rest } = r ?? {}; return rest; };
+  assert.deepEqual(strip(reenabled.product.find((r) => r.product_id === product)), strip(before.product.find((r) => r.product_id === product)));
+  assert.equal(reenabled.product.find((r) => r.product_id === product)!.status, "enabled");
+  assert.equal(reenabled.product.find((r) => r.product_id === product)!.acknowledged_version_id, versionId);
+  assert.deepEqual(reenabled.options, before.options);
+  assert.deepEqual(reenabled.accounts, before.accounts);
+
+  // History keeps the exact version and package of every link.
+  const history = await rows(`select action, product_id, version_id, package_key, previous_product_id, previous_version_id, previous_package_key
+                                from pest_chemical_catalog_link_events where chemical_id = $1 order by seq`, [c1]);
+  assert.deepEqual(history.map((h) => [h.action, h.product_id, h.version_id, h.package_key, h.previous_product_id, h.previous_version_id, h.previous_package_key]), [
+    ["linked", product, versionId, packageKeys[1], null, null, null],
+    ["relinked", otherProduct, (await current(otherProduct)).versionId, null, product, versionId, packageKeys[1]]
+  ]);
+});
+
 test("packages are optional, must be in the compared version, and new versions are reviewed before relinking", async () => {
   const product = await publishedProduct({ name: "Packaged", number: "93001" });
   const kontos = await chemical(VALLEY, "Packaged", { registration_number: "93001", inventory_qty: 20, inventory_unit: "L" });
