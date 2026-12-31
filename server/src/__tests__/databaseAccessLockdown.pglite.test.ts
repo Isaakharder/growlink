@@ -48,6 +48,7 @@ const LIBRARY_IMPORT = "0180_library_csv_import.sql";
 const CUSTOMER_CATALOG = "0181_customer_catalog.sql";
 const CATALOG_REQUESTS = "0182_catalog_requests.sql";
 const CHEMICAL_DEACTIVATION = "0183_pest_chemical_deactivation.sql";
+const CHEMICAL_LINKS = "0184_pest_chemical_catalog_links.sql";
 // Organization-specific data imports (no schema changes, except 0139's two tables).
 const DATA_ONLY = new Set([
   "0135_import_mainlink_equipment_history.sql",
@@ -855,5 +856,33 @@ test("0183 (chemical deactivation) keeps chemicals from being deleted or truncat
 
   // Safe to re-run.
   await db.exec(readMigration(CHEMICAL_DEACTIVATION));
+  assert.deepEqual(await audit(), []);
+});
+
+test("0184 (chemical catalog links) gives customers nothing, lets the server only read, and keeps link history", async () => {
+  const chemicalsBefore = (await tablePrivileges("service_role")).pest_chemicals;
+  await db.exec(readMigration(CHEMICAL_LINKS));
+  assert.deepEqual(await audit(), []);
+  const tables = ["pest_chemical_catalog_links", "pest_chemical_catalog_link_events", "pest_chemical_catalog_requests"];
+  const anon = await tablePrivileges("anon");
+  const authenticated = await tablePrivileges("authenticated");
+  const service = await tablePrivileges("service_role");
+  for (const t of tables) {
+    assert.equal(anon[t], "", `anon on ${t}`);
+    assert.equal(authenticated[t], "", `authenticated on ${t}`);
+    assert.equal(service[t], "SELECT", `service_role on ${t}`);
+    await assert.rejects(as("service_role", `truncate public.${t}`), /permission denied|TRUNCATE is not allowed/, t);
+  }
+  // Pest Control's own tables keep their privileges.
+  assert.equal(service.pest_chemicals, chemicalsBefore);
+  assert.deepEqual(await executableFunctions("anon"), []);
+  assert.deepEqual(await executableFunctions("authenticated"), ["is_org_member(uuid)"]);
+  const A = "'" + USER_A + "'";
+  await assert.rejects(as("authenticated", `select public.pest_chemical_links_overview('${ORG_A}')`, USER_A), /permission denied/);
+  // The server's writer refuses someone outside the organization.
+  await assert.rejects(as("service_role", `select public.pest_chemical_unlink('${ORG_B}', ${A}, 'X', gen_random_uuid(), 1, 'Reason')`), /Not a member/);
+
+  // Safe to re-run.
+  await db.exec(readMigration(CHEMICAL_LINKS));
   assert.deepEqual(await audit(), []);
 });
