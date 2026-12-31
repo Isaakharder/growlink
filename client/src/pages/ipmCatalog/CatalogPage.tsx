@@ -15,6 +15,8 @@ import { requestsApi } from "./requestsApi";
 //   My Products:    the products this organization enabled, archived ones
 //                   included, with its own name, supplier and update status.
 //   Requests:       what the organization asked GrowLink to add or correct.
+//   Link chemicals: link the chemicals already in Pest Control to catalog
+//                   products (A3d), one confirmed link at a time.
 // Enabling only adds the product to My Products: no inventory, no price and
 // no supplier or package has to be chosen.
 
@@ -22,6 +24,8 @@ const PAGE_SIZE = 50;
 
 /** Global Catalog · My Products · Requests (with how many requests have news). */
 function CatalogTabs() {
+  const { can } = usePermissions();
+  const showLinks = can("pest:view") || can("pest:edit");
   const [unread, setUnread] = useState(0);
   useEffect(() => {
     let cancelled = false;
@@ -34,7 +38,8 @@ function CatalogTabs() {
       {[
         { to: "/pest-control/products", label: "Global Catalog", end: true },
         { to: "/pest-control/products/mine", label: "My Products", end: true },
-        { to: "/pest-control/products/requests", label: "Requests", end: false, count: unread }
+        { to: "/pest-control/products/requests", label: "Requests", end: false, count: unread },
+        ...(showLinks ? [{ to: "/pest-control/products/links", label: "Link chemicals", end: false, count: 0 }] : [])
       ].map((t) => (
         <NavLink
           key={t.to}

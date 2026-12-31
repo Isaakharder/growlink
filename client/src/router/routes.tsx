@@ -24,6 +24,7 @@ import { PestPlannerPage } from "../pages/PestPlannerPage";
 import { CatalogPage } from "../pages/ipmCatalog/CatalogPage";
 import { CatalogProductPage } from "../pages/ipmCatalog/CatalogProductPage";
 import { CatalogRequestPage, CatalogRequestsPage, NewCatalogRequestPage } from "../pages/ipmCatalog/RequestsPages";
+import { ChemicalLinkPage, ChemicalLinksPage } from "../pages/ipmCatalog/ChemicalLinksPages";
 import { QualityCheckPage } from "../pages/QualityCheckPage";
 import { MobileQualityCheckPage } from "../pages/MobileQualityCheckPage";
 import { VarietiesSetupPage } from "../pages/VarietiesSetupPage";
@@ -381,6 +382,23 @@ export const appRouteConfig: RouteObject[] = [
             element: (
               <RequirePermission permission="ipm:view">
                 <CatalogRequestPage />
+              </RequirePermission>
+            )
+          },
+          // Linking Pest Control chemicals to the catalog (A3d); the pages also check Pest Control access.
+          {
+            path: "pest-control/products/links",
+            element: (
+              <RequirePermission permission="ipm:view">
+                <ChemicalLinksPage />
+              </RequirePermission>
+            )
+          },
+          {
+            path: "pest-control/products/links/:chemicalId",
+            element: (
+              <RequirePermission permission="ipm:view">
+                <ChemicalLinkPage />
               </RequirePermission>
             )
           },

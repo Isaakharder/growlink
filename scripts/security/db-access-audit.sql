@@ -36,7 +36,8 @@ history_tables(table_name) as (
          ('organization_input_products'), ('organization_input_product_options'),
          ('organization_input_supplier_accounts'), ('organization_input_product_events'),
          ('organization_input_requests'), ('organization_input_request_files'), ('organization_input_request_events'),
-         ('pest_chemicals'), ('pest_chemical_status_events')
+         ('pest_chemicals'), ('pest_chemical_status_events'),
+         ('pest_chemical_catalog_links'), ('pest_chemical_catalog_link_events'), ('pest_chemical_catalog_requests')
 ),
 violations(category, object, detail) as (
   -- Table-level privileges for customers.
