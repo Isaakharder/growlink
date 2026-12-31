@@ -8,7 +8,7 @@ export type FeatureKey = "food_safety" | "ipm";
 
 export const FEATURE_PERMISSION_KEYS: Readonly<Record<FeatureKey, readonly string[]>> = {
   food_safety: ["food_safety:view", "food_safety:edit", "food_safety:delete_reports", "mobile:food_safety"],
-  ipm: ["ipm:view", "ipm:edit", "mobile:ipm"]
+  ipm: ["ipm:view", "ipm:edit", "mobile:ipm", "pricing:view", "pricing:edit"]
 };
 
 export const FEATURE_NAMES: Readonly<Record<FeatureKey, string>> = {

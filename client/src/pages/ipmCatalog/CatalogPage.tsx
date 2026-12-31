@@ -26,6 +26,7 @@ const PAGE_SIZE = 50;
 function CatalogTabs() {
   const { can } = usePermissions();
   const showLinks = can("pest:view") || can("pest:edit");
+  const showPrices = can("pricing:view");
   const [unread, setUnread] = useState(0);
   useEffect(() => {
     let cancelled = false;
@@ -39,7 +40,8 @@ function CatalogTabs() {
         { to: "/pest-control/products", label: "Global Catalog", end: true },
         { to: "/pest-control/products/mine", label: "My Products", end: true },
         { to: "/pest-control/products/requests", label: "Requests", end: false, count: unread },
-        ...(showLinks ? [{ to: "/pest-control/products/links", label: "Link chemicals", end: false, count: 0 }] : [])
+        ...(showLinks ? [{ to: "/pest-control/products/links", label: "Link chemicals", end: false, count: 0 }] : []),
+        ...(showPrices ? [{ to: "/pest-control/products/prices", label: "Prices", end: true, count: 0 }] : [])
       ].map((t) => (
         <NavLink
           key={t.to}

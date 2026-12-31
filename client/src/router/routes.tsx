@@ -25,6 +25,7 @@ import { CatalogPage } from "../pages/ipmCatalog/CatalogPage";
 import { CatalogProductPage } from "../pages/ipmCatalog/CatalogProductPage";
 import { CatalogRequestPage, CatalogRequestsPage, NewCatalogRequestPage } from "../pages/ipmCatalog/RequestsPages";
 import { ChemicalLinkPage, ChemicalLinksPage } from "../pages/ipmCatalog/ChemicalLinksPages";
+import { PricingPage } from "../pages/ipmCatalog/PricingPage";
 import { QualityCheckPage } from "../pages/QualityCheckPage";
 import { MobileQualityCheckPage } from "../pages/MobileQualityCheckPage";
 import { VarietiesSetupPage } from "../pages/VarietiesSetupPage";
@@ -399,6 +400,15 @@ export const appRouteConfig: RouteObject[] = [
             element: (
               <RequirePermission permission="ipm:view">
                 <ChemicalLinkPage />
+              </RequirePermission>
+            )
+          },
+          // Negotiated prices (A4a): only people who may see prices.
+          {
+            path: "pest-control/products/prices",
+            element: (
+              <RequirePermission permission="pricing:view">
+                <PricingPage />
               </RequirePermission>
             )
           },
