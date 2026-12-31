@@ -50,6 +50,7 @@ const CATALOG_REQUESTS = "0182_catalog_requests.sql";
 const CHEMICAL_DEACTIVATION = "0183_pest_chemical_deactivation.sql";
 const CHEMICAL_LINKS = "0184_pest_chemical_catalog_links.sql";
 const REGULATORY_ELIGIBILITY = "0185_pest_regulatory_eligibility.sql";
+const INPUT_PRICES = "0186_input_prices.sql";
 // Organization-specific data imports (no schema changes, except 0139's two tables).
 const DATA_ONLY = new Set([
   "0135_import_mainlink_equipment_history.sql",
@@ -903,5 +904,33 @@ test("0185 (regulatory eligibility) gives customers nothing new and leaves every
 
   // Safe to re-run.
   await db.exec(readMigration(REGULATORY_ELIGIBILITY));
+  assert.deepEqual(await audit(), []);
+});
+
+test("0186 (negotiated prices) gives customers nothing, lets the server only read, and keeps price history", async () => {
+  const optionsBefore = (await tablePrivileges("service_role")).organization_input_product_options;
+  await db.exec(readMigration(INPUT_PRICES));
+  assert.deepEqual(await audit(), []);
+  const tables = ["organization_input_price_entries", "organization_input_price_slots", "organization_input_price_confirmations"];
+  const anon = await tablePrivileges("anon");
+  const authenticated = await tablePrivileges("authenticated");
+  const service = await tablePrivileges("service_role");
+  for (const t of tables) {
+    assert.equal(anon[t], "", `anon on ${t}`);
+    assert.equal(authenticated[t], "", `authenticated on ${t}`);
+    assert.equal(service[t], "SELECT", `service_role on ${t}`);
+    await assert.rejects(as("service_role", `truncate public.${t}`), /permission denied|TRUNCATE is not allowed/, t);
+  }
+  assert.equal(service.organization_input_product_options, optionsBefore);
+  assert.deepEqual(await executableFunctions("anon"), []);
+  assert.deepEqual(await executableFunctions("authenticated"), ["is_org_member(uuid)"]);
+  const A = "'" + USER_A + "'";
+  await assert.rejects(as("authenticated", `select public.input_prices_year('${ORG_A}', 2027)`, USER_A), /permission denied/);
+  await assert.rejects(as("service_role", `select public.input_price_lock_option('${ORG_A}', gen_random_uuid())`), /permission denied/);
+  // The server's writer refuses someone outside the organization.
+  await assert.rejects(as("service_role", `select public.input_price_set('${ORG_B}', ${A}, 'X', gen_random_uuid(), '2027-01-01', 10, 'CAD', null, null, null)`), /Not a member/);
+
+  // Safe to re-run.
+  await db.exec(readMigration(INPUT_PRICES));
   assert.deepEqual(await audit(), []);
 });
