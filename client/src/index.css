@@ -7269,16 +7269,39 @@ body.keyboard-open .mobile-bottom-nav {
   padding: 0.28rem 0.48rem;
 }
 
-.pest-inventory-page .pest-inventory-delete-button {
+.pest-inventory-page .pest-inventory-deactivate-button {
   border-color: #e7c9c5;
   background: #fff8f7;
   color: #a0443b;
 }
 
-.pest-inventory-page .pest-inventory-delete-button:hover:not(:disabled) {
+.pest-inventory-page .pest-inventory-deactivate-button:hover:not(:disabled) {
   border-color: #d9aaa4;
   background: #fdf0ee;
   color: #8e332c;
+}
+
+.pest-inventory-note {
+  margin: 0.25rem 0 0.75rem;
+  color: var(--text-muted);
+  font-size: 0.88rem;
+}
+
+.pest-inventory-history-title {
+  margin: 1.25rem 0 0.5rem;
+  font-size: 1rem;
+}
+
+.pest-inventory-history {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 0.88rem;
+}
+
+.pest-inventory-history li {
+  padding: 0.5rem 0;
+  border-top: 1px solid var(--border);
 }
 
 @media (max-width: 640px) {

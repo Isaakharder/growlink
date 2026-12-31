@@ -7,7 +7,8 @@
 --                  is_org_member(uuid)
 --   PUBLIC         nothing
 --   service_role   unrestricted by this audit (the server)
--- Append-only history tables must refuse TRUNCATE.
+-- Append-only history tables must refuse TRUNCATE (from 0183, pest_chemicals
+-- too: chemicals are deactivated, never deleted).
 --
 -- Run (read-only; nothing is changed):
 --   supabase db query --linked -o json -f scripts/security/db-access-audit.sql
@@ -34,7 +35,8 @@ history_tables(table_name) as (
          ('input_documents'), ('input_registrations'), ('input_imports'), ('input_import_groups'),
          ('organization_input_products'), ('organization_input_product_options'),
          ('organization_input_supplier_accounts'), ('organization_input_product_events'),
-         ('organization_input_requests'), ('organization_input_request_files'), ('organization_input_request_events')
+         ('organization_input_requests'), ('organization_input_request_files'), ('organization_input_request_events'),
+         ('pest_chemicals'), ('pest_chemical_status_events')
 ),
 violations(category, object, detail) as (
   -- Table-level privileges for customers.
@@ -155,6 +157,8 @@ violations(category, object, detail) as (
   select 'truncate guard', h.table_name, 'no BEFORE TRUNCATE guard trigger'
     from history_tables h
    where to_regclass('public.' || h.table_name) is not null
+     -- pest_chemicals is guarded from 0183 on (its status history marks it).
+     and (h.table_name <> 'pest_chemicals' or to_regclass('public.pest_chemical_status_events') is not null)
      and not exists (
        select 1 from pg_trigger tg
         where tg.tgrelid = to_regclass('public.' || h.table_name)
@@ -165,6 +169,8 @@ violations(category, object, detail) as (
   select 'truncate privilege', h.table_name, 'service_role can TRUNCATE'
     from history_tables h
    where to_regclass('public.' || h.table_name) is not null
+     -- pest_chemicals is guarded from 0183 on (its status history marks it).
+     and (h.table_name <> 'pest_chemicals' or to_regclass('public.pest_chemical_status_events') is not null)
      and has_table_privilege('service_role', to_regclass('public.' || h.table_name), 'TRUNCATE')
 
   union all

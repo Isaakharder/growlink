@@ -222,8 +222,10 @@ test("the app's chemical flows still work through the server, and REI is saved i
   assert.notEqual(fromOther.status, 200);
   assert.equal((await db.query<{ rei: string | null }>(`select rei from pest_chemicals where id = $1`, [id])).rows[0].rei, null);
 
+  // Chemicals are deactivated, never deleted (0183); the route says so.
   const removed = await call("DELETE", `/pest/chemicals/${id}`);
-  assert.ok(removed.status === 200 || removed.status === 204, JSON.stringify(removed.body));
+  assert.equal(removed.status, 409, JSON.stringify(removed.body));
+  assert.equal((await db.query(`select id from pest_chemicals where id = $1`, [id])).rows.length, 1);
 });
 
 test("inventory units match whatever case or spelling was typed", async () => {

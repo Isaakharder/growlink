@@ -47,6 +47,7 @@ const PRODUCT_LIBRARIES = "0179_product_libraries.sql";
 const LIBRARY_IMPORT = "0180_library_csv_import.sql";
 const CUSTOMER_CATALOG = "0181_customer_catalog.sql";
 const CATALOG_REQUESTS = "0182_catalog_requests.sql";
+const CHEMICAL_DEACTIVATION = "0183_pest_chemical_deactivation.sql";
 // Organization-specific data imports (no schema changes, except 0139's two tables).
 const DATA_ONLY = new Set([
   "0135_import_mainlink_equipment_history.sql",
@@ -825,5 +826,34 @@ test("0182 (catalog requests) gives customers nothing directly, lets the server 
 
   // Safe to re-run.
   await db.exec(readMigration(CATALOG_REQUESTS));
+  assert.deepEqual(await audit(), []);
+});
+
+test("0183 (chemical deactivation) keeps chemicals from being deleted or truncated and gives customers nothing new", async () => {
+  const serviceBefore = (await tablePrivileges("service_role")).pest_chemicals;
+  await db.exec(readMigration(CHEMICAL_DEACTIVATION));
+  assert.deepEqual(await audit(), []);
+  const anon = await tablePrivileges("anon");
+  const authenticated = await tablePrivileges("authenticated");
+  const service = await tablePrivileges("service_role");
+  assert.equal(anon.pest_chemical_status_events, "");
+  assert.equal(authenticated.pest_chemical_status_events, "");
+  assert.equal(service.pest_chemical_status_events, "SELECT");
+  assert.equal(anon.pest_chemicals, "");
+  assert.equal(authenticated.pest_chemicals, "");
+  // Only DELETE and TRUNCATE are taken from the server.
+  assert.equal(service.pest_chemicals,
+    serviceBefore.split(",").filter((p) => p !== "DELETE" && p !== "TRUNCATE").join(","));
+  assert.deepEqual(await executableFunctions("anon"), []);
+  assert.deepEqual(await executableFunctions("authenticated"), ["is_org_member(uuid)"]);
+  for (const role of ["service_role", "postgres"]) {
+    await assert.rejects(as(role, `truncate public.pest_chemicals cascade`), /permission denied|TRUNCATE is not allowed/, role);
+  }
+  await db.query(`insert into public.pest_chemicals (organization_id, name) values ($1, 'Kept')`, [ORG_A]);
+  await assert.rejects(as("postgres", `delete from public.pest_chemicals`), /can't be deleted/);
+  await assert.rejects(as("service_role", `delete from public.pest_chemicals`), /permission denied/);
+
+  // Safe to re-run.
+  await db.exec(readMigration(CHEMICAL_DEACTIVATION));
   assert.deepEqual(await audit(), []);
 });
